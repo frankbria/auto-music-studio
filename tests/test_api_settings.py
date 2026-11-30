@@ -316,7 +316,7 @@ class TestRunPodVolumeSettings:
     def test_rest_base_url_default(self):
         """The volume-management REST API is distinct from the serverless base URL."""
         settings = ApiSettings(_env_file=None)
-        assert settings.runpod_rest_base_url == "https://rest.runpod.io/v1"
+        assert settings.runpod_rest_base_url == "https://api.runpod.io/v2"
         # The serverless base URL (US-11.2) is a separate endpoint and untouched.
         assert settings.runpod_base_url == "https://api.runpod.ai/v2"
 
