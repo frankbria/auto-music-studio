@@ -86,6 +86,7 @@ class TestStartApiServer:
     def test_spawns_from_app_dir_with_api_key_and_hf_home(self, handler_mod, monkeypatch):
         monkeypatch.setenv("ACESTEP_API_KEY", "secret-key")
         monkeypatch.delenv("HF_HOME", raising=False)
+        monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", "/nonexistent-runpod-volume")
         popen = MagicMock()
         popen.return_value.poll.return_value = None
         with (
@@ -113,6 +114,56 @@ class TestStartApiServer:
         ):
             handler_mod.start_api_server()
         assert popen.call_args.kwargs["env"]["HF_HOME"] == "/custom/cache"
+
+    def _spawned_hf_home(self, handler_mod) -> str:
+        popen = MagicMock()
+        popen.return_value.poll.return_value = None
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", return_value=_resp({"data": {}})),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            handler_mod.start_api_server()
+        return popen.call_args.kwargs["env"]["HF_HOME"]
+
+    def test_serverless_mount_wins_over_image_default(self, handler_mod, monkeypatch, tmp_path):
+        # #799: serverless endpoints mount the volume at /runpod-volume, while the image
+        # ENV HF_HOME points under /workspace (container disk there). The handler must
+        # switch to the volume cache when the serverless mount exists.
+        volume = tmp_path / "runpod-volume"
+        volume.mkdir()
+        monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(volume))
+        monkeypatch.setenv("HF_HOME", handler_mod.POD_MODEL_CACHE)  # the Dockerfile ENV
+        assert self._spawned_hf_home(handler_mod) == f"{volume}/models/.cache"
+
+    def test_serverless_mount_used_when_hf_home_unset(self, handler_mod, monkeypatch, tmp_path):
+        volume = tmp_path / "runpod-volume"
+        volume.mkdir()
+        monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(volume))
+        monkeypatch.delenv("HF_HOME", raising=False)
+        assert self._spawned_hf_home(handler_mod) == f"{volume}/models/.cache"
+
+    def test_pod_keeps_workspace_cache_without_serverless_mount(self, handler_mod, monkeypatch, tmp_path):
+        monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(tmp_path / "absent"))
+        monkeypatch.setenv("HF_HOME", handler_mod.POD_MODEL_CACHE)
+        assert self._spawned_hf_home(handler_mod) == "/workspace/models/.cache"
+
+    def test_explicit_hf_home_beats_serverless_mount(self, handler_mod, monkeypatch, tmp_path):
+        volume = tmp_path / "runpod-volume"
+        volume.mkdir()
+        monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(volume))
+        monkeypatch.setenv("HF_HOME", "/custom/cache")
+        assert self._spawned_hf_home(handler_mod) == "/custom/cache"
+
+    def test_serverless_cache_matches_setup_script_layout(self, handler_mod, monkeypatch, tmp_path):
+        # runpod-setup.py writes models/.cache at the volume root (mounted at /workspace
+        # on its pod); serverless must read the same relative path under its mount.
+        assert handler_mod.POD_MODEL_CACHE == "/workspace/models/.cache"
+        assert handler_mod.SERVERLESS_VOLUME_ROOT == "/runpod-volume"
+        volume = tmp_path / "runpod-volume"
+        volume.mkdir()
+        monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(volume))
+        assert handler_mod.resolve_model_cache({}) == f"{volume}/models/.cache"
 
     def test_returns_false_when_never_healthy(self, handler_mod):
         with (

@@ -4,9 +4,11 @@
 WHAT THIS DOES
 ==============
 The platform's serverless workers (US-11.2/11.3) keep model weights *off* the
-Docker image and load them at runtime from a shared RunPod Network Volume mounted
-at ``/workspace`` (``HF_HOME=/workspace/models/.cache`` — see ``docker/Dockerfile``
-and ``model-deployment.md`` §5.3). This script provisions that volume once and
+Docker image and load them at runtime from a shared RunPod Network Volume. This
+script's pod mounts it at ``/workspace`` (``HF_HOME=/workspace/models/.cache``);
+serverless endpoints always mount it at ``/runpod-volume``, where the handler reads
+the same ``models/.cache`` tree (see ``docker/handler.py``, ``docker/Dockerfile`` and
+``model-deployment.md`` §5.3). This script provisions that volume once and
 populates it with weights so every future worker downloads nothing on cold start:
 
   1. Find-or-create the Network Volume (idempotent — safe to re-run).
