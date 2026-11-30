@@ -155,11 +155,15 @@ class TestStartApiServer:
         monkeypatch.setenv("HF_HOME", "/custom/cache")
         assert self._spawned_hf_home(handler_mod) == "/custom/cache"
 
-    def test_serverless_cache_matches_setup_script_layout(self, handler_mod):
+    def test_serverless_cache_matches_setup_script_layout(self, handler_mod, monkeypatch, tmp_path):
         # runpod-setup.py writes models/.cache at the volume root (mounted at /workspace
-        # on its pod); serverless must read the same relative path under /runpod-volume.
+        # on its pod); serverless must read the same relative path under its mount.
         assert handler_mod.POD_MODEL_CACHE == "/workspace/models/.cache"
-        assert handler_mod.SERVERLESS_MODEL_CACHE == "/runpod-volume/models/.cache"
+        assert handler_mod.SERVERLESS_VOLUME_ROOT == "/runpod-volume"
+        volume = tmp_path / "runpod-volume"
+        volume.mkdir()
+        monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(volume))
+        assert handler_mod.resolve_model_cache({}) == f"{volume}/models/.cache"
 
     def test_returns_false_when_never_healthy(self, handler_mod):
         with (

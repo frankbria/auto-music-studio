@@ -85,7 +85,6 @@ POD_MODEL_CACHE = "/workspace/models/.cache"
 SERVERLESS_VOLUME_ROOT = "/runpod-volume"
 # Cache path relative to the volume root, shared by both run modes.
 _VOLUME_CACHE_SUBDIR = "models/.cache"
-SERVERLESS_MODEL_CACHE = f"{SERVERLESS_VOLUME_ROOT}/{_VOLUME_CACHE_SUBDIR}"
 # Kept for callers and docs that predate the pod/serverless split.
 MODEL_CACHE = POD_MODEL_CACHE
 

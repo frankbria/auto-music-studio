@@ -282,7 +282,7 @@ API_BASE_URL = "http://localhost:8001"
 APP_DIR = "/app/ACE-Step-1.5"           # installed project (code + venv) — run from here
 POD_MODEL_CACHE = "/workspace/models/.cache"              # pods mount the volume at /workspace
 SERVERLESS_VOLUME_ROOT = "/runpod-volume"                  # endpoints always mount it here (#799)
-SERVERLESS_MODEL_CACHE = "/runpod-volume/models/.cache"
+_VOLUME_CACHE_SUBDIR = "models/.cache"                   # same relative path in both modes
 _STATUS_MAP = {0: "pending", 1: "completed", 2: "failed"}
 api_process = None
 
@@ -296,7 +296,7 @@ def resolve_model_cache(env: dict[str, str]) -> str:
     if preset and preset != POD_MODEL_CACHE:
         return preset
     if os.path.isdir(SERVERLESS_VOLUME_ROOT):
-        return SERVERLESS_MODEL_CACHE
+        return f"{SERVERLESS_VOLUME_ROOT}/{_VOLUME_CACHE_SUBDIR}"
     return POD_MODEL_CACHE
 
 
