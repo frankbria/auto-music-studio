@@ -237,11 +237,12 @@ Manual equivalent (for reference):
 #    Cost: ~$2.10/month
 
 # 2. Create a temporary pod with the volume mounted
-#    Mount path: /workspace/models
+#    Mount path: /workspace  (weights go to models/.cache at the volume root, the
+#    same layout scripts/runpod-setup.py uses; serverless sees it under /runpod-volume)
 
 # 3. SSH into the pod and download weights
 ssh root@pod-ip
-cd /workspace/models
+mkdir -p /workspace/models && cd /workspace/models
 git clone https://github.com/frankbria/ACE-Step-1.5.git
 cd ACE-Step-1.5
 uv venv && uv sync
@@ -279,7 +280,8 @@ import httpx
 
 API_BASE_URL = "http://localhost:8001"
 APP_DIR = "/app/ACE-Step-1.5"           # installed project (code + venv) — run from here
-MODEL_CACHE = "/workspace/models/.cache"  # Network Volume weights, via HF_HOME (§5.3)
+POD_MODEL_CACHE = "/workspace/models/.cache"              # pods mount the volume at /workspace
+SERVERLESS_MODEL_CACHE = "/runpod-volume/models/.cache"   # endpoints always mount it here (#799)
 _STATUS_MAP = {0: "pending", 1: "completed", 2: "failed"}
 api_process = None
 
@@ -293,7 +295,7 @@ def start_api_server() -> bool:
     if api_process is None or api_process.poll() is not None:
         env = os.environ.copy()
         env["ACESTEP_API_KEY"] = os.getenv("ACESTEP_API_KEY", "")
-        env.setdefault("HF_HOME", MODEL_CACHE)
+        env["HF_HOME"] = resolve_model_cache(env)  # explicit HF_HOME > /runpod-volume > /workspace
         api_process = subprocess.Popen(["uv", "run", "acestep-api"], cwd=APP_DIR, env=env)
     for _ in range(30):
         try:
@@ -499,8 +501,9 @@ base image tag, wrong pip install list) by the time anyone noticed, which is the
 against pasting it a second time.
 
 It builds on a CUDA/PyTorch base, clones ACE-Step-1.5, and ships `handler.py` for RunPod
-serverless. Model weights are **not** baked in — they come from the Network Volume mounted
-at `/workspace/models` (see §4).
+serverless. Model weights are **not** baked in — they come from the Network Volume
+(`models/.cache` at the volume root), mounted at `/workspace` on pods and always at
+`/runpod-volume` on serverless endpoints (see §4).
 
 Note this is the *inference* image only. The platform API and web app have their own
 images (`Dockerfile`, `web/Dockerfile`) and their own registry — see
@@ -522,8 +525,13 @@ docker push frankbria/ace-step:latest
 Create a template in the RunPod dashboard:
 - **Image:** `frankbria/ace-step:latest`
 - **Expose ports:** `8001/http`
-- **Volume mount:** `/workspace/models` (Network Volume)
-- **Environment variables:** `ACESTEP_API_KEY`, `HF_HOME=/workspace/models/.cache`
+- **Volume mount (pods):** `/workspace` (Network Volume). Serverless endpoints ignore
+  this and always mount network volumes at `/runpod-volume`; custom paths are not
+  supported there.
+- **Environment variables:** `ACESTEP_API_KEY`. Leave `HF_HOME` unset: the image
+  defaults it to `/workspace/models/.cache` for pods, and the serverless handler switches
+  to `/runpod-volume/models/.cache` when that mount exists. Set `HF_HOME` only to force
+  a different cache path.
 - **Start command (pod):** `uv run acestep-api`
 - **Start command (serverless):** `python /app/handler.py`
 

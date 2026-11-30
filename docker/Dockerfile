@@ -5,7 +5,9 @@
 #   - RunPod serverless worker: override the CMD to `python /app/handler.py`.
 #
 # Model weights are NOT baked in — they load at runtime from a RunPod Network Volume
-# mounted at /workspace/models (see model-deployment.md §3.3, §5.3). Keeping weights
+# (models/.cache at the volume root). Pods mount it at /workspace; serverless endpoints
+# always mount it at /runpod-volume, and handler.py switches HF_HOME to match (#799).
+# See model-deployment.md §3.3, §5.3. Keeping weights
 # out of the image holds it under the 10GB target and lets every worker share one
 # volume.
 FROM pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
@@ -35,8 +37,9 @@ RUN pip install --no-cache-dir runpod httpx boto3
 # Serverless handler (bridges RunPod events to the local ACE-Step API).
 COPY handler.py /app/handler.py
 
-# Load model weights from the Network Volume cache, never from the image (§5.3). The
-# RunPod template may override this; the handler also defaults to it.
+# Load model weights from the Network Volume cache, never from the image (§5.3). This is
+# the pod path; on serverless, handler.py uses /runpod-volume/models/.cache instead.
+# Setting HF_HOME to any other value in the RunPod env overrides both.
 ENV HF_HOME=/workspace/models/.cache
 
 EXPOSE 8001

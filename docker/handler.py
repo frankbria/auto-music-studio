@@ -4,8 +4,8 @@ Bridges RunPod's serverless interface to the ACE-Step REST API. On the first
 invocation it spawns the ACE-Step API server (``uv run acestep-api``) as a
 subprocess from the project installed in the image at ``/app/ACE-Step-1.5`` (so
 ``uv run`` finds its ``pyproject.toml`` + venv), with ``HF_HOME`` pointed at the
-RunPod Network Volume so model *weights* load from the mount and are never baked
-into the image. It waits for the server to become healthy, then proxies each
+RunPod Network Volume (``/runpod-volume`` on serverless, ``/workspace`` on pods) so
+model *weights* load from the mount and are never baked into the image. It waits for the server to become healthy, then proxies each
 generation request:
 
     RunPod event → POST /release_task → poll POST /query_result → audio URLs
@@ -73,8 +73,19 @@ APP_DIR = "/app/ACE-Step-1.5"
 
 # Model weights live on the RunPod Network Volume and are exposed to ACE-Step via
 # HF_HOME, so they load from the mount rather than the image (see model-deployment.md
-# §5.3). Used as the default when HF_HOME is not already set in the environment.
-MODEL_CACHE = "/workspace/models/.cache"
+# §5.3). ``scripts/runpod-setup.py`` writes them to ``models/.cache`` at the volume root.
+#
+# Where that volume root appears depends on how RunPod runs the image (#799):
+# - Pods mount it at the path we choose; the setup script uses ``/workspace``, so the
+#   cache is ``/workspace/models/.cache`` (also the image's ``ENV HF_HOME`` default).
+# - Serverless endpoints always mount network volumes at ``/runpod-volume``; RunPod's
+#   REST v2 docs say custom mount paths are not supported. The same tree is then at
+#   ``/runpod-volume/models/.cache``.
+POD_MODEL_CACHE = "/workspace/models/.cache"
+SERVERLESS_VOLUME_ROOT = "/runpod-volume"
+SERVERLESS_MODEL_CACHE = f"{SERVERLESS_VOLUME_ROOT}/models/.cache"
+# Kept for callers and docs that predate the pod/serverless split.
+MODEL_CACHE = POD_MODEL_CACHE
 
 # Health-check tuning: poll GET /v1/stats up to 30 times at 1s intervals while the
 # server loads models on cold start.
@@ -93,6 +104,24 @@ _STATUS_MAP = {0: "pending", 1: "completed", 2: "failed"}
 api_process: subprocess.Popen | None = None
 
 
+def resolve_model_cache(env: dict[str, str]) -> str:
+    """Pick the HF_HOME the ACE-Step server should load weights from.
+
+    An HF_HOME set to anything other than the image default is an explicit choice
+    (endpoint env vars or template) and wins. Otherwise, if the serverless volume mount
+    exists, use the cache on it; the image's ``ENV HF_HOME`` points under
+    ``/workspace``, which on a serverless worker is just container disk, so the weights
+    would be missing or re-downloaded on every cold start. Pods fall back to the
+    ``/workspace`` cache.
+    """
+    preset = env.get("HF_HOME")
+    if preset and preset != POD_MODEL_CACHE:
+        return preset
+    if os.path.isdir(SERVERLESS_VOLUME_ROOT):
+        return SERVERLESS_MODEL_CACHE
+    return POD_MODEL_CACHE
+
+
 class HandlerError(Exception):
     """Raised when the handler cannot fulfil a request (mapped to a failed output)."""
 
@@ -101,8 +130,8 @@ def start_api_server() -> bool:
     """Start the ACE-Step API server subprocess if needed and wait until it is healthy.
 
     Spawns ``uv run acestep-api`` from the installed project dir (``APP_DIR``) so the
-    venv resolves, with ``HF_HOME`` defaulted to the Network Volume cache so weights
-    load from the mount. Forwards ``ACESTEP_API_KEY``, then polls ``GET /v1/stats``
+    venv resolves, with ``HF_HOME`` set by :func:`resolve_model_cache` so weights load
+    from the Network Volume mount. Forwards ``ACESTEP_API_KEY``, then polls ``GET /v1/stats``
     until it answers 200. Returns ``True`` once healthy, ``False`` if the server never
     came up within the health-check budget. Reuses an already-running process across
     warm invocations.
@@ -111,9 +140,9 @@ def start_api_server() -> bool:
     if api_process is None or api_process.poll() is not None:
         env = os.environ.copy()
         env["ACESTEP_API_KEY"] = os.getenv("ACESTEP_API_KEY", "")
-        # Respect an explicitly-set HF_HOME (RunPod template / image ENV); otherwise
-        # point at the volume cache so weights come from the mount, not the image.
-        env.setdefault("HF_HOME", MODEL_CACHE)
+        # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
+        # weights come from the mount, not the image; an explicit override still wins.
+        env["HF_HOME"] = resolve_model_cache(env)
         api_process = subprocess.Popen(
             ["uv", "run", "acestep-api"],
             cwd=APP_DIR,
