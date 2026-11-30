@@ -13,7 +13,7 @@ populates it with weights so every future worker downloads nothing on cold start
   2. Spin up a *temporary* GPU pod from the US-11.3 image with the volume mounted,
      running a one-shot command that downloads the ACE-Step-1.5 weights into the
      volume, then exits.
-  3. Poll the pod until that command finishes, then stop and terminate the pod.
+  3. Poll the pod until that command finishes, then terminate the pod.
   4. Print the volume id to configure as ``ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID``.
 
 The volume PERSISTS after the temporary pod is gone (that is the whole point); the
@@ -61,7 +61,9 @@ import time
 
 import httpx
 
-DEFAULT_REST_BASE_URL = "https://rest.runpod.io/v1"
+# RunPod's management REST API v2. REST v1 (``https://rest.runpod.io/v1``) was
+# retired on 2026-11-15 (https://docs.runpod.io/api-reference-v2/migrate-from-v1).
+DEFAULT_REST_BASE_URL = "https://api.runpod.io/v2"
 DEFAULT_IMAGE = "frankbria/ace-step:latest"
 DEFAULT_VOLUME_NAME = "ace-step-models"
 DEFAULT_REGION = "EU-RO-1"
@@ -78,8 +80,10 @@ CONTAINER_DISK_GB = 50
 # Last verified: 2026-06-16.
 STORAGE_RATE_USD_PER_GB_MONTH = 0.07
 
-# Pod statuses that mean the one-shot download command has finished.
-_TERMINAL_POD_STATUSES = {"EXITED", "TERMINATED", "STOPPED"}
+# v2 pod ``status`` values that mean the one-shot download command has finished
+# (``ERROR`` = it finished badly). Other v2 statuses are PROVISIONING, STARTING, RUNNING.
+_FAILED_POD_STATUSES = {"ERROR"}
+_TERMINAL_POD_STATUSES = {"EXITED", "TERMINATED"} | _FAILED_POD_STATUSES
 
 # Default one-shot download: start the ACE-Step API (which pulls weights into
 # HF_HOME on the mounted volume), wait until it is healthy, then exit so the pod
@@ -111,11 +115,30 @@ class RunPodRestError(RuntimeError):
     """A RunPod management REST API call failed (transport error or non-2xx)."""
 
 
+def _problem_detail(response: httpx.Response) -> str:
+    """Best-effort text of a v2 RFC 9457 ``application/problem+json`` error body."""
+    try:
+        body = response.json()
+    except ValueError:
+        return response.text[:200]
+    if not isinstance(body, dict):
+        return str(body)[:200]
+    parts = [str(body[k]) for k in ("title", "detail") if body.get(k)]
+    errors = body.get("errors")
+    if isinstance(errors, list):
+        parts.extend(str(e) for e in errors)
+    return "; ".join(parts) or str(body)[:200]
+
+
 class RunPodRestClient:
-    """Thin synchronous wrapper over RunPod's management REST API.
+    """Thin synchronous wrapper over RunPod's management REST API (v2).
 
     Uses ``httpx`` (the platform's HTTP client) with Bearer auth, mirroring
     ``acemusic.runpod_client.RunPodClient`` rather than pulling in the RunPod SDK.
+    v2 differs from the retired v1 in more than the base URL: resource paths
+    (``/network-volumes``), request field names (``dataCenter``, ``image``,
+    ``gpu``, ``disk``, ``mounts``, ``cmd``), list envelopes with cursor pagination,
+    and ``status`` in place of ``desiredStatus``.
     """
 
     def __init__(self, api_key: str, base_url: str = DEFAULT_REST_BASE_URL, timeout: float = 30.0) -> None:
@@ -123,13 +146,18 @@ class RunPodRestClient:
         self._headers = {"Authorization": f"Bearer {api_key}"}
         self._timeout = timeout
 
-    def _request(self, method: str, path: str, json_body: dict | None = None) -> object:
+    def _request(self, method: str, path: str, json_body: dict | None = None, params: dict | None = None) -> object:
         url = f"{self.base_url}{path}"
         try:
-            response = httpx.request(method, url, headers=self._headers, json=json_body, timeout=self._timeout)
-            response.raise_for_status()
+            response = httpx.request(
+                method, url, headers=self._headers, json=json_body, params=params, timeout=self._timeout
+            )
         except httpx.HTTPError as exc:
             raise RunPodRestError(f"RunPod API {method} {path} failed: {exc}") from exc
+        if response.is_error:
+            raise RunPodRestError(
+                f"RunPod API {method} {path} failed: HTTP {response.status_code}: {_problem_detail(response)}"
+            )
         if not response.content:
             return {}
         try:
@@ -138,19 +166,25 @@ class RunPodRestClient:
             raise RunPodRestError(f"RunPod API {method} {path} returned non-JSON body") from exc
 
     def list_network_volumes(self) -> list[dict]:
-        payload = self._request("GET", "/networkvolumes")
-        if isinstance(payload, list):
-            return [v for v in payload if isinstance(v, dict)]
-        if isinstance(payload, dict):
-            for key in ("networkVolumes", "data", "volumes"):
-                value = payload.get(key)
-                if isinstance(value, list):
-                    return [v for v in value if isinstance(v, dict)]
-        return []
+        """All network volumes, following v2 cursor pagination to the last page."""
+        volumes: list[dict] = []
+        params: dict = {}
+        while True:
+            payload = self._request("GET", "/network-volumes", params=params or None)
+            if not isinstance(payload, dict):
+                raise RunPodRestError("RunPod API GET /network-volumes returned an unexpected body")
+            page = payload.get("networkVolumes")
+            if isinstance(page, list):
+                volumes.extend(v for v in page if isinstance(v, dict))
+            pagination = payload.get("pagination") or {}
+            cursor = pagination.get("nextCursor") if isinstance(pagination, dict) else None
+            if not (isinstance(pagination, dict) and pagination.get("hasNextPage") and cursor):
+                return volumes
+            params = {"cursor": cursor}
 
     def create_network_volume(self, name: str, size_gb: int, data_center_id: str) -> dict:
         result = self._request(
-            "POST", "/networkvolumes", json_body={"name": name, "size": size_gb, "dataCenterId": data_center_id}
+            "POST", "/network-volumes", json_body={"name": name, "size": size_gb, "dataCenter": data_center_id}
         )
         return result if isinstance(result, dict) else {}
 
@@ -162,10 +196,12 @@ class RunPodRestClient:
         result = self._request("GET", f"/pods/{pod_id}")
         return result if isinstance(result, dict) else {}
 
-    def stop_pod(self, pod_id: str) -> None:
-        self._request("POST", f"/pods/{pod_id}/stop")
-
     def terminate_pod(self, pod_id: str) -> None:
+        """Permanently delete the pod (204). Detaches, never deletes, a network volume.
+
+        Valid from any pod status, so no separate stop is needed first (a v2
+        ``stop`` action on an already-EXITED pod is rejected with 409).
+        """
         self._request("DELETE", f"/pods/{pod_id}")
 
 
@@ -204,36 +240,34 @@ def build_download_pod_payload(
     data_center_id: str,
     container_disk_gb: int = CONTAINER_DISK_GB,
 ) -> dict:
-    """Build the POST /pods body for the temporary weight-download pod.
+    """Build the v2 ``POST /pods`` body for the temporary weight-download pod.
 
     The pod is pinned to ``data_center_id`` — a network volume lives in exactly one
     data center, and a pod can only attach a volume in the same one, so placing the
-    pod elsewhere would fail to mount it.
+    pod elsewhere would fail to mount it. v2 requires an explicit mount ``path``
+    (no default). ``cmd`` is the exec-form container CMD (v1 ``dockerStartCmd``);
+    v2 rejects unknown fields with 422, so only documented fields are sent.
     """
     return {
         "name": name,
-        "imageName": image,
-        "gpuTypeIds": [gpu_type],
-        "gpuCount": 1,
+        "image": image,
+        "gpu": {"id": gpu_type, "count": 1},
         "dataCenterIds": [data_center_id],
-        "networkVolumeId": volume_id,
-        "volumeMountPath": VOLUME_MOUNT_PATH,
-        "containerDiskInGb": container_disk_gb,
-        "dockerStartCmd": download_cmd,
+        "disk": container_disk_gb,
+        "mounts": {"network": [{"volumeId": volume_id, "path": VOLUME_MOUNT_PATH}]},
+        "cmd": download_cmd,
     }
 
 
-def pod_is_finished(pod: dict) -> bool:
-    """True once the pod's one-shot download command has exited.
+def pod_status(pod: dict) -> str:
+    """The pod's v2 ``status`` upper-cased (``""`` when absent)."""
+    value = pod.get("status")
+    return value.upper() if isinstance(value, str) else ""
 
-    RunPod reports status under a few keys depending on API version; treat any
-    terminal status as "download done".
-    """
-    for key in ("desiredStatus", "currentStatus", "status", "lastStatus"):
-        value = pod.get(key)
-        if isinstance(value, str) and value.upper() in _TERMINAL_POD_STATUSES:
-            return True
-    return False
+
+def pod_is_finished(pod: dict) -> bool:
+    """True once the pod's one-shot download command has exited (cleanly or not)."""
+    return pod_status(pod) in _TERMINAL_POD_STATUSES
 
 
 def wait_for_pod_finish(
@@ -243,10 +277,10 @@ def wait_for_pod_finish(
     poll_interval: float,
     sleep=time.sleep,
     on_poll=None,
-) -> bool:
+) -> str | None:
     """Poll the pod until its download command finishes or ``timeout`` elapses.
 
-    Returns True if the pod reached a terminal status, False on timeout. ``sleep``
+    Returns the terminal v2 status (e.g. ``"EXITED"``), or ``None`` on timeout. ``sleep``
     is injectable so tests can drive the loop without real delays; ``on_poll`` (if
     given) is called with the elapsed seconds after each non-terminal poll so a
     long download (20-40 min) shows progress instead of hanging silently.
@@ -254,12 +288,13 @@ def wait_for_pod_finish(
     start = time.monotonic()
     deadline = start + timeout
     while time.monotonic() < deadline:
-        if pod_is_finished(client.get_pod(pod_id)):
-            return True
+        pod = client.get_pod(pod_id)
+        if pod_is_finished(pod):
+            return pod_status(pod)
         if on_poll is not None:
             on_poll(time.monotonic() - start)
         sleep(poll_interval)
-    return False
+    return None
 
 
 def _confirm(assume_yes: bool, prompt: str = "Proceed and create RunPod resources? [y/N] ") -> bool:
@@ -302,7 +337,7 @@ def run_setup(
         print(f"  1. Find-or-create volume {volume_name!r} ({size_gb} GB) in {region}.")
         print(f"  2. Launch temporary {gpu_type} pod from {image} with the volume mounted at {VOLUME_MOUNT_PATH}.")
         print(f"  3. Run download command: {download_cmd}")
-        print("  4. Wait for completion, then stop and terminate the pod (volume persists).")
+        print("  4. Wait for completion, then terminate the pod (volume persists).")
         return 0
 
     if not _confirm(assume_yes):
@@ -340,10 +375,17 @@ def run_setup(
             poll_interval=poll_interval,
             on_poll=lambda elapsed: print(f"  ...still downloading ({elapsed:.0f}s elapsed)"),
         )
-        if not finished:
+        if finished is None:
             print(
                 f"ERROR: download pod {pod_id} did not finish within {timeout:.0f}s. "
                 "The pod is being terminated; re-run after checking RunPod logs.",
+                file=sys.stderr,
+            )
+            return 1
+        if finished in _FAILED_POD_STATUSES:
+            print(
+                f"ERROR: download pod {pod_id} ended in status {finished}. "
+                "The pod is being terminated; check RunPod logs before re-running.",
                 file=sys.stderr,
             )
             return 1
@@ -363,12 +405,11 @@ def run_setup(
 
 
 def _cleanup_pod(client: RunPodRestClient, pod_id: str) -> None:
-    """Stop then terminate the temporary pod, tolerating partial failure."""
-    for action, fn in (("stop", client.stop_pod), ("terminate", client.terminate_pod)):
-        try:
-            fn(pod_id)
-        except RunPodRestError as exc:
-            print(f"WARNING: failed to {action} pod {pod_id}: {exc}", file=sys.stderr)
+    """Terminate the temporary pod, warning (not raising) if that fails."""
+    try:
+        client.terminate_pod(pod_id)
+    except RunPodRestError as exc:
+        print(f"WARNING: failed to terminate pod {pod_id}: {exc}. Delete it in the RunPod console.", file=sys.stderr)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -412,6 +453,15 @@ def main(argv: list[str] | None = None) -> int:
 
     download_cmd = ["bash", "-lc", args.download_cmd] if args.download_cmd else DEFAULT_DOWNLOAD_CMD
     client = RunPodRestClient(api_key=api_key or "")
+    try:
+        return _run_setup_from_args(client, args, download_cmd)
+    except RunPodRestError as exc:
+        # Any pod already created was terminated by run_setup's cleanup; volumes persist.
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_setup_from_args(client: RunPodRestClient, args: argparse.Namespace, download_cmd: list[str]) -> int:
     return run_setup(
         client,
         volume_name=args.volume_name,

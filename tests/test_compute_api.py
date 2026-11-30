@@ -4,9 +4,9 @@ Pure-logic / no-DB: RunPod's management REST API is mocked with respx. The
 endpoint is auth-gated (router-level ``get_current_user``), so a signed access
 token is minted directly like the sibling ``test_compute_status`` suite.
 
-RunPod's ``GET /v1/networkvolumes`` returns a bare JSON array of
-``{"id", "name", "size", "dataCenterId"}`` objects (size in GB; no usage field
-is exposed by the API).
+RunPod's REST v2 ``GET /v2/network-volumes/{id}`` returns the volume object
+``{"id", "name", "size", "dataCenter", "type"}`` (size in GB; no usage field is
+exposed by the API), or an RFC 9457 problem+json 404 when the id is unknown.
 """
 
 import httpx
@@ -26,15 +26,20 @@ from acemusic.api.services.volume import (
 from acemusic.api.settings import ApiSettings
 
 JWT_SECRET = "test-secret-key-at-least-32-bytes-long-xx"
-REST_BASE = "https://rest.runpod.io/v1"
-VOLUMES_URL = f"{REST_BASE}/networkvolumes"
+REST_BASE = "https://api.runpod.io/v2"
+VOLUME_URL = f"{REST_BASE}/network-volumes/vol-abc123"
 VOLUME_ENDPOINT = "/api/v1/compute/remote/volume"
 
-# A representative RunPod network-volumes payload (the API returns a bare array).
-SAMPLE_VOLUMES = [
-    {"id": "vol-abc123", "name": "ace-step-models", "size": 100, "dataCenterId": "EU-RO-1"},
-    {"id": "vol-other", "name": "scratch", "size": 20, "dataCenterId": "US-OR-1"},
-]
+# A representative RunPod v2 network-volume object (GET /v2/network-volumes/{id}).
+SAMPLE_VOLUME = {
+    "id": "vol-abc123",
+    "name": "ace-step-models",
+    "size": 100,
+    "dataCenter": "EU-RO-1",
+    "type": "STANDARD",
+}
+# v2 errors are RFC 9457 problem+json.
+NOT_FOUND = {"title": "Not Found", "status": 404, "detail": "network volume not found"}
 
 
 def _settings(**overrides) -> ApiSettings:
@@ -82,7 +87,7 @@ class TestGetRemoteVolumeService:
 
     @respx.mock
     async def test_returns_mapped_volume_when_found(self):
-        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=SAMPLE_VOLUMES))
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(200, json=SAMPLE_VOLUME))
         result = await get_remote_volume(_settings())
         assert isinstance(result, VolumeInfoResponse)
         assert result.id == "vol-abc123"
@@ -95,42 +100,52 @@ class TestGetRemoteVolumeService:
 
     @respx.mock
     async def test_sends_bearer_auth(self):
-        route = respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=SAMPLE_VOLUMES))
+        route = respx.get(VOLUME_URL).mock(return_value=httpx.Response(200, json=SAMPLE_VOLUME))
         await get_remote_volume(_settings())
         assert route.calls.last.request.headers["Authorization"] == "Bearer rp-key"
 
     @respx.mock
     async def test_raises_not_found_when_id_absent(self):
-        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=[SAMPLE_VOLUMES[1]]))
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(404, json=NOT_FOUND))
         with pytest.raises(VolumeNotFoundError):
             await get_remote_volume(_settings())
 
     @respx.mock
     async def test_raises_upstream_on_5xx(self):
-        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(500, text="boom"))
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(500, text="boom"))
         with pytest.raises(VolumeUpstreamError):
             await get_remote_volume(_settings())
 
     @respx.mock
     async def test_raises_upstream_on_connection_error(self):
-        respx.get(VOLUMES_URL).mock(side_effect=httpx.ConnectError("down"))
+        respx.get(VOLUME_URL).mock(side_effect=httpx.ConnectError("down"))
         with pytest.raises(VolumeUpstreamError):
             await get_remote_volume(_settings())
 
     @respx.mock
     async def test_uses_configured_rest_base_url(self):
-        staging = "https://staging.runpod.io/v1"
-        route = respx.get(f"{staging}/networkvolumes").mock(return_value=httpx.Response(200, json=SAMPLE_VOLUMES))
+        staging = "https://staging.runpod.io/v2"
+        route = respx.get(f"{staging}/network-volumes/vol-abc123").mock(
+            return_value=httpx.Response(200, json=SAMPLE_VOLUME)
+        )
         await get_remote_volume(_settings(runpod_rest_base_url=staging))
         assert route.called
 
     @respx.mock
-    async def test_tolerates_dict_wrapped_volume_list(self):
-        # Defensive: if RunPod ever wraps the array in a pagination envelope, the
-        # configured volume is still found rather than silently 404ing.
-        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json={"networkVolumes": SAMPLE_VOLUMES}))
-        result = await get_remote_volume(_settings())
-        assert result.id == "vol-abc123"
+    async def test_raises_upstream_on_unexpected_body(self):
+        # A 200 that is not the requested volume must not be reported as found.
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(200, json={"networkVolumes": [SAMPLE_VOLUME]}))
+        with pytest.raises(VolumeUpstreamError):
+            await get_remote_volume(_settings())
+
+    @respx.mock
+    async def test_upstream_on_403_scope_error(self):
+        # A scoped key without volumes:read gets 403 — that's an upstream/config
+        # failure (502), not a missing volume (404).
+        problem = {"title": "Forbidden", "status": 403, "detail": "missing scope volumes:read"}
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(403, json=problem))
+        with pytest.raises(VolumeUpstreamError):
+            await get_remote_volume(_settings())
 
 
 class TestVolumeEndpoint:
@@ -149,7 +164,7 @@ class TestVolumeEndpoint:
 
     @respx.mock
     def test_200_with_volume_info(self):
-        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=SAMPLE_VOLUMES))
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(200, json=SAMPLE_VOLUME))
         settings = _settings()
         resp = _client(settings).get(VOLUME_ENDPOINT, headers=_auth(settings))
         assert resp.status_code == 200
@@ -162,14 +177,14 @@ class TestVolumeEndpoint:
 
     @respx.mock
     def test_404_when_volume_absent(self):
-        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=[SAMPLE_VOLUMES[1]]))
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(404, json=NOT_FOUND))
         settings = _settings()
         resp = _client(settings).get(VOLUME_ENDPOINT, headers=_auth(settings))
         assert resp.status_code == 404
 
     @respx.mock
     def test_502_when_runpod_unreachable(self):
-        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(500, text="boom"))
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(500, text="boom"))
         settings = _settings()
         resp = _client(settings).get(VOLUME_ENDPOINT, headers=_auth(settings))
         assert resp.status_code == 502

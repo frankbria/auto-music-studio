@@ -141,7 +141,8 @@ class ApiSettings(BaseSettings):
     # *management* REST API (volumes/pods) — a different host from the serverless
     # ``runpod_base_url`` above — overridable only to point at a staging proxy.
     runpod_network_volume_id: str | None = None
-    runpod_rest_base_url: str = "https://rest.runpod.io/v1"
+    # REST v1 (rest.runpod.io/v1) was retired 2026-11-15; v2 lives on api.runpod.io.
+    runpod_rest_base_url: str = "https://api.runpod.io/v2"
 
     # Dolby.io Music Mastering (US-12.2). The credentials are optional: a
     # deployment without them runs with mastering disabled — ``dolby_enabled`` is
