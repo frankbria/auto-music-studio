@@ -281,9 +281,23 @@ import httpx
 API_BASE_URL = "http://localhost:8001"
 APP_DIR = "/app/ACE-Step-1.5"           # installed project (code + venv) — run from here
 POD_MODEL_CACHE = "/workspace/models/.cache"              # pods mount the volume at /workspace
-SERVERLESS_MODEL_CACHE = "/runpod-volume/models/.cache"   # endpoints always mount it here (#799)
+SERVERLESS_VOLUME_ROOT = "/runpod-volume"                  # endpoints always mount it here (#799)
+SERVERLESS_MODEL_CACHE = "/runpod-volume/models/.cache"
 _STATUS_MAP = {0: "pending", 1: "completed", 2: "failed"}
 api_process = None
+
+
+def resolve_model_cache(env: dict[str, str]) -> str:
+    """Explicit HF_HOME wins; else the serverless mount if present; else the pod path.
+
+    HF_HOME equal to the pod path counts as unset (it is also the image ENV default).
+    """
+    preset = env.get("HF_HOME")
+    if preset and preset != POD_MODEL_CACHE:
+        return preset
+    if os.path.isdir(SERVERLESS_VOLUME_ROOT):
+        return SERVERLESS_MODEL_CACHE
+    return POD_MODEL_CACHE
 
 
 def start_api_server() -> bool:
@@ -295,7 +309,7 @@ def start_api_server() -> bool:
     if api_process is None or api_process.poll() is not None:
         env = os.environ.copy()
         env["ACESTEP_API_KEY"] = os.getenv("ACESTEP_API_KEY", "")
-        env["HF_HOME"] = resolve_model_cache(env)  # explicit HF_HOME > /runpod-volume > /workspace
+        env["HF_HOME"] = resolve_model_cache(env)
         api_process = subprocess.Popen(["uv", "run", "acestep-api"], cwd=APP_DIR, env=env)
     for _ in range(30):
         try:
@@ -531,7 +545,8 @@ Create a template in the RunPod dashboard:
 - **Environment variables:** `ACESTEP_API_KEY`. Leave `HF_HOME` unset: the image
   defaults it to `/workspace/models/.cache` for pods, and the serverless handler switches
   to `/runpod-volume/models/.cache` when that mount exists. Set `HF_HOME` only to force
-  a different cache path.
+  a different cache path; setting it to exactly `/workspace/models/.cache` counts as
+  unset. The handler logs the `HF_HOME` it chose at startup.
 - **Start command (pod):** `uv run acestep-api`
 - **Start command (serverless):** `python /app/handler.py`
 

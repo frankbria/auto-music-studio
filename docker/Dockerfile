@@ -39,7 +39,8 @@ COPY handler.py /app/handler.py
 
 # Load model weights from the Network Volume cache, never from the image (§5.3). This is
 # the pod path; on serverless, handler.py uses /runpod-volume/models/.cache instead.
-# Setting HF_HOME to any other value in the RunPod env overrides both.
+# Setting HF_HOME to any other value in the RunPod env overrides both (this exact value
+# counts as unset, since it can't be told apart from this ENV).
 ENV HF_HOME=/workspace/models/.cache
 
 EXPOSE 8001

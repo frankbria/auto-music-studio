@@ -133,7 +133,6 @@ class TestStartApiServer:
         volume = tmp_path / "runpod-volume"
         volume.mkdir()
         monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(volume))
-        monkeypatch.setattr(handler_mod, "SERVERLESS_MODEL_CACHE", f"{volume}/models/.cache")
         monkeypatch.setenv("HF_HOME", handler_mod.POD_MODEL_CACHE)  # the Dockerfile ENV
         assert self._spawned_hf_home(handler_mod) == f"{volume}/models/.cache"
 
@@ -141,7 +140,6 @@ class TestStartApiServer:
         volume = tmp_path / "runpod-volume"
         volume.mkdir()
         monkeypatch.setattr(handler_mod, "SERVERLESS_VOLUME_ROOT", str(volume))
-        monkeypatch.setattr(handler_mod, "SERVERLESS_MODEL_CACHE", f"{volume}/models/.cache")
         monkeypatch.delenv("HF_HOME", raising=False)
         assert self._spawned_hf_home(handler_mod) == f"{volume}/models/.cache"
 

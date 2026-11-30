@@ -5,8 +5,8 @@ invocation it spawns the ACE-Step API server (``uv run acestep-api``) as a
 subprocess from the project installed in the image at ``/app/ACE-Step-1.5`` (so
 ``uv run`` finds its ``pyproject.toml`` + venv), with ``HF_HOME`` pointed at the
 RunPod Network Volume (``/runpod-volume`` on serverless, ``/workspace`` on pods) so
-model *weights* load from the mount and are never baked into the image. It waits for the server to become healthy, then proxies each
-generation request:
+model *weights* load from the mount and are never baked into the image. It waits
+for the server to become healthy, then proxies each generation request:
 
     RunPod event → POST /release_task → poll POST /query_result → audio URLs
 
@@ -83,7 +83,9 @@ APP_DIR = "/app/ACE-Step-1.5"
 #   ``/runpod-volume/models/.cache``.
 POD_MODEL_CACHE = "/workspace/models/.cache"
 SERVERLESS_VOLUME_ROOT = "/runpod-volume"
-SERVERLESS_MODEL_CACHE = f"{SERVERLESS_VOLUME_ROOT}/models/.cache"
+# Cache path relative to the volume root, shared by both run modes.
+_VOLUME_CACHE_SUBDIR = "models/.cache"
+SERVERLESS_MODEL_CACHE = f"{SERVERLESS_VOLUME_ROOT}/{_VOLUME_CACHE_SUBDIR}"
 # Kept for callers and docs that predate the pod/serverless split.
 MODEL_CACHE = POD_MODEL_CACHE
 
@@ -113,12 +115,16 @@ def resolve_model_cache(env: dict[str, str]) -> str:
     ``/workspace``, which on a serverless worker is just container disk, so the weights
     would be missing or re-downloaded on every cold start. Pods fall back to the
     ``/workspace`` cache.
+
+    The pod path itself can't be told apart from the image ``ENV``, so an HF_HOME of
+    exactly ``/workspace/models/.cache`` is treated as unset: on a serverless worker it
+    is replaced by the ``/runpod-volume`` cache.
     """
     preset = env.get("HF_HOME")
     if preset and preset != POD_MODEL_CACHE:
         return preset
     if os.path.isdir(SERVERLESS_VOLUME_ROOT):
-        return SERVERLESS_MODEL_CACHE
+        return f"{SERVERLESS_VOLUME_ROOT}/{_VOLUME_CACHE_SUBDIR}"
     return POD_MODEL_CACHE
 
 
@@ -143,6 +149,7 @@ def start_api_server() -> bool:
         # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
         # weights come from the mount, not the image; an explicit override still wins.
         env["HF_HOME"] = resolve_model_cache(env)
+        logger.info("Starting ACE-Step API server with HF_HOME=%s", env["HF_HOME"])
         api_process = subprocess.Popen(
             ["uv", "run", "acestep-api"],
             cwd=APP_DIR,
