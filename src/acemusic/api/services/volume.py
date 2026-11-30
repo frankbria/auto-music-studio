@@ -19,6 +19,7 @@ was retired on 2026-11-15.) The API does not expose live usage, so ``used_gb`` i
 always ``None`` for now.
 """
 
+import logging
 from urllib.parse import quote
 
 import httpx
@@ -27,6 +28,10 @@ from pydantic import BaseModel
 from ..settings import ApiSettings
 
 NETWORK_VOLUMES_PATH = "/network-volumes"
+# Host of the retired REST v1; a stale env override still pointing here is warned about.
+RETIRED_V1_HOST = "rest.runpod.io"
+
+logger = logging.getLogger(__name__)
 
 # A volume listing is a quick management call; bound it so a hung RunPod API
 # surfaces as a 502 rather than holding the request open. Separate from the
@@ -89,6 +94,12 @@ async def get_remote_volume(settings: ApiSettings) -> VolumeInfoResponse:
     api_key = settings.runpod_api_key
     volume_id = settings.runpod_network_volume_id
 
+    if RETIRED_V1_HOST in settings.runpod_rest_base_url:
+        logger.warning(
+            "ACEMUSIC_API_RUNPOD_REST_BASE_URL points at RunPod REST v1 (%s), retired 2026-11-15; "
+            "unset it or use https://api.runpod.io/v2.",
+            settings.runpod_rest_base_url,
+        )
     url = f"{settings.runpod_rest_base_url.rstrip('/')}{NETWORK_VOLUMES_PATH}/{quote(volume_id, safe='')}"
     headers = {"Authorization": f"Bearer {api_key}"}
     try:

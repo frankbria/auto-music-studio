@@ -97,6 +97,12 @@ class TestListVolumes:
         assert route.calls[1].request.url.params["cursor"] == "c-2"
 
     @respx.mock
+    def test_repeated_cursor_raises_instead_of_looping(self):
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME], next_cursor="same")))
+        with pytest.raises(rp.RunPodRestError, match="repeated a pagination cursor"):
+            _client().list_network_volumes()
+
+    @respx.mock
     def test_problem_json_error_surfaces_detail(self):
         problem = {"title": "Forbidden", "status": 403, "detail": "missing scope volumes:read"}
         respx.get(VOLUMES_URL).mock(return_value=httpx.Response(403, json=problem))

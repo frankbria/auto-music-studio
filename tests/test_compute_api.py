@@ -148,6 +148,23 @@ class TestGetRemoteVolumeService:
             await get_remote_volume(_settings())
 
 
+class TestRetiredV1Override:
+    @respx.mock
+    async def test_warns_when_rest_base_url_still_points_at_v1(self, caplog):
+        stale = "https://rest.runpod.io/v1"
+        respx.get(f"{stale}/network-volumes/vol-abc123").mock(return_value=httpx.Response(200, json=SAMPLE_VOLUME))
+        with caplog.at_level("WARNING", logger="acemusic.api.services.volume"):
+            await get_remote_volume(_settings(runpod_rest_base_url=stale))
+        assert "retired" in caplog.text
+
+    @respx.mock
+    async def test_no_warning_on_v2(self, caplog):
+        respx.get(VOLUME_URL).mock(return_value=httpx.Response(200, json=SAMPLE_VOLUME))
+        with caplog.at_level("WARNING", logger="acemusic.api.services.volume"):
+            await get_remote_volume(_settings())
+        assert "retired" not in caplog.text
+
+
 class TestVolumeEndpoint:
     """End-to-end through the auth-gated compute router."""
 

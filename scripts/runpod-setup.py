@@ -111,6 +111,11 @@ _DEFAULT_DOWNLOAD_SCRIPT = (
 DEFAULT_DOWNLOAD_CMD = ["bash", "-lc", _DEFAULT_DOWNLOAD_SCRIPT]
 
 
+# Guard against a misbehaving paginator; at v2's default 1,000 items per page this
+# is far beyond any real account's volume count.
+_MAX_LIST_PAGES = 100
+
+
 class RunPodRestError(RuntimeError):
     """A RunPod management REST API call failed (transport error or non-2xx)."""
 
@@ -169,7 +174,8 @@ class RunPodRestClient:
         """All network volumes, following v2 cursor pagination to the last page."""
         volumes: list[dict] = []
         params: dict = {}
-        while True:
+        seen_cursors: set[str] = set()
+        for _ in range(_MAX_LIST_PAGES):
             payload = self._request("GET", "/network-volumes", params=params or None)
             if not isinstance(payload, dict):
                 raise RunPodRestError("RunPod API GET /network-volumes returned an unexpected body")
@@ -180,7 +186,11 @@ class RunPodRestClient:
             cursor = pagination.get("nextCursor") if isinstance(pagination, dict) else None
             if not (isinstance(pagination, dict) and pagination.get("hasNextPage") and cursor):
                 return volumes
+            if cursor in seen_cursors:
+                raise RunPodRestError("RunPod API GET /network-volumes repeated a pagination cursor")
+            seen_cursors.add(cursor)
             params = {"cursor": cursor}
+        raise RunPodRestError(f"RunPod API GET /network-volumes exceeded {_MAX_LIST_PAGES} pages")
 
     def create_network_volume(self, name: str, size_gb: int, data_center_id: str) -> dict:
         result = self._request(
