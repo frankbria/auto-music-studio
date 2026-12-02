@@ -86,12 +86,16 @@ async def get_clip(clip_id: str) -> Clip:
     return clip
 
 
+#: The longest prompt shown beside a pick. Shorter than a generation prompt may be, so a suggestion is cut to fit.
+STAFF_PICK_PROMPT_MAX = 500
+
+
 async def own_prompt(clip: Clip, admin_id: str) -> str | None:
     """The prompt that made ``clip``, for the admin who made it; None for anyone else's song (#802)."""
     if str(clip.user_id) != admin_id:
         return None
     job = await Job.find_one({"user_id": clip.user_id, "result.clip_ids": str(clip.id)})
-    return (job.input_params.get("prompt") or None) if job else None
+    return ((job.input_params.get("prompt") or "")[:STAFF_PICK_PROMPT_MAX] or None) if job else None
 
 
 async def set_staff_pick(clip_id: str, picked: bool, actor_id: str, prompt: str | None = None) -> datetime | None:

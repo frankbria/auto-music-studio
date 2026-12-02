@@ -245,13 +245,13 @@ export function toAppNotification(
       return row(
         "system",
         `Your voice model "${text(p, "name") ?? "voice"}" is ready.`,
-        "/me"
+        "/me?tab=voices"
       )
     case "voice_training_failed":
       return row(
         "system",
         `Training failed for voice model "${text(p, "name") ?? "voice"}".${suffix("Error", text(p, "error"))}`,
-        "/me"
+        "/me?tab=voices"
       )
     case "status_live":
       return row(
