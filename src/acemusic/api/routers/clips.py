@@ -265,6 +265,8 @@ class PublicClipResponse(ClipResponse):
     play_count: int = 0
     like_count: int = 0
     viewer_liked: bool = False
+    # #802: the prompt an admin published with a staff pick, for the landing page.
+    staff_pick_prompt: str | None = None
 
     @classmethod
     def from_clip_for(
@@ -275,7 +277,12 @@ class PublicClipResponse(ClipResponse):
         if not is_owner:
             fields.update(workspace_id=None, seed=None, inference_steps=None, parent_clip_ids=[])
         return cls(
-            **fields, is_owner=is_owner, play_count=clip.play_count, like_count=clip.like_count, viewer_liked=liked
+            **fields,
+            is_owner=is_owner,
+            play_count=clip.play_count,
+            like_count=clip.like_count,
+            viewer_liked=liked,
+            staff_pick_prompt=clip.staff_pick_prompt,
         )
 
 

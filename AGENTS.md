@@ -451,8 +451,10 @@ Package manager: `uv` with `hatchling` build backend
   `visibility` key in Mongo. Free text uses the `clip_text_search` index (#655): stemmed whole words (English), any word matching, ranked
   by the index score (title 5, tags 2, lyrics 1). A partial word finds nothing. `total` is counted on the first page
   only (null after it), queries carry `maxTimeMS` (503 past it), facets are cached per process for 45 s, and a banned
-  owner's clips are excluded by `Clip.owner_banned_at`, which ban and unban set and clear. Trending, Staff Picks, Charts and "Most Popular" were removed because nothing backs them
-  (no play, like or share counters, no staff-pick flag). Profiles read `GET /api/v1/discover/profiles/{handle}`
+  owner's clips are excluded by `Clip.owner_banned_at`, which ban and unban set and clear. Trending, Staff Picks and Charts rank by
+  recorded plays, likes, shares and admin picks (#656); an Explore row with nothing in it is left out, and New Releases says
+  so instead. An admin features a song with "Make staff pick" on its page: every public pick shows on Explore, and one
+  saved with a prompt also plays on the landing page (`Clip.staff_pick_prompt`, newest four, #802). Profiles read `GET /api/v1/discover/profiles/{handle}`
   (the owner's public clips through `public_clip_filter`, #654), and the playlist add-songs picker searches
   `/api/discover/clips`; the mock clip pool is gone
 - **Docs, help and uptime (#342)**: the web serves the API's Swagger UI and schema at `/docs` and `/openapi.json`

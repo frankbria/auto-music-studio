@@ -43,6 +43,17 @@ vi.mock("@/lib/generate", () => ({
 }))
 
 const fetchJobStatus = vi.fn()
+// The finished clips load by id and play through the global player (#801).
+vi.mock("@/hooks/use-clip", () => ({
+  useClip: (id: string) => ({
+    clip: { id, title: `Song ${id}`, duration: 60 },
+    loading: false,
+  }),
+}))
+vi.mock("@/contexts/player-context", () => ({
+  usePlayer: () => ({ dispatch: vi.fn() }),
+}))
+
 vi.mock("@/lib/job-status", () => ({
   fetchJobStatus: (...args: unknown[]) => fetchJobStatus(...args),
 }))
@@ -151,7 +162,7 @@ describe("SimpleCreationForm", () => {
       "tok",
       "base"
     )
-    expect(await screen.findByText(/clips are ready/i)).toBeInTheDocument()
+    expect(await screen.findByText(/your 2 new clips are below/i)).toBeInTheDocument()
     expect(onGenerated).toHaveBeenCalledOnce()
   })
 
