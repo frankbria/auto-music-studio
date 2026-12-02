@@ -38,7 +38,13 @@ export const mainNav: NavLinkItem[] = [
     public: true,
   },
   { id: "create", label: "Create", href: "/create", icon: MusicNote01Icon },
-  { id: "studio", label: "Studio", href: "/studio", icon: MixerIcon, pro: true },
+  {
+    id: "studio",
+    label: "Studio",
+    href: "/studio",
+    icon: MixerIcon,
+    pro: true,
+  },
   { id: "library", label: "Library", href: "/me", icon: LibraryIcon },
   {
     id: "playlists",
@@ -69,11 +75,19 @@ export const mainNav: NavLinkItem[] = [
   },
 ]
 
-/** The bottom of a signed-out visitor's sidebar (#804, #808). The sidebar adds the page to return to. */
-export const signedOutNav: NavLinkItem[] = [
-  { id: "pricing", label: "Pricing", href: "/pricing", icon: Tag01Icon },
-  { id: "sign-in", label: "Sign in", href: "/login", icon: Login01Icon },
-]
+/** The bottom of a signed-out visitor's sidebar (#804, #808). The sidebar adds the page to return to to Sign in. */
+export const pricingNav: NavLinkItem = {
+  id: "pricing",
+  label: "Pricing",
+  href: "/pricing",
+  icon: Tag01Icon,
+}
+export const signInNav: NavLinkItem = {
+  id: "sign-in",
+  label: "Sign in",
+  href: "/login",
+  icon: Login01Icon,
+}
 
 export const bottomNav: NavLinkItem[] = [
   { id: "labs", label: "Labs", href: "/labs", icon: TestTube01Icon },

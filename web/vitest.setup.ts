@@ -18,6 +18,7 @@ const mockRouter = {
 vi.mock("next/navigation", () => ({
   usePathname: () => routerMock.pathname,
   useRouter: () => mockRouter,
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }))
 
 // jsdom lacks the pointer-capture / scroll APIs Radix uses when opening menus.

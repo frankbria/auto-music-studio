@@ -34,6 +34,17 @@ describe("home page (#722)", () => {
     expect(screen.queryByText(/placeholder|scaffold/i)).not.toBeInTheDocument()
   })
 
+  it("marks the features that need Pro and says what Free covers (#809)", () => {
+    render(<HomePage />)
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((h) => h.textContent)
+        .filter((title) => title?.endsWith("Pro"))
+    ).toEqual(["Mix it in the StudioPro", "Master it and release itPro"])
+    expect(screen.getByText(/The Free plan covers/)).toBeInTheDocument()
+  })
+
   it("offers Sign in to a signed-out visitor only (#808)", () => {
     const { unmount } = render(
       <SignedIn

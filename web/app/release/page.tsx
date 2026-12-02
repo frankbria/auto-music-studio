@@ -69,10 +69,6 @@ export function ReleasePageContent() {
   return (
     <div className="flex flex-col gap-6 p-8">
       <h1 className="text-2xl font-semibold">Mastering &amp; Distribution</h1>
-      <ProNotice capability="mastering">
-        Mastering a song and sending it to streaming platforms need Pro. On the
-        Free plan you can still fill in the release details and save a draft.
-      </ProNotice>
 
       {/* Header: song selector or selected-song summary. */}
       {showSelector ? (
@@ -172,7 +168,18 @@ function ReleaseGate() {
   // Render nothing until authed — useRequireAuth redirects otherwise (mirrors
   // app/studio/page.tsx).
   if (isLoading || !isAuthenticated) return null
-  return <ReleasePageContent />
+  return (
+    <>
+      <div className="px-8 pt-8 empty:hidden">
+        <ProNotice capability="mastering">
+          Mastering a song and sending it to streaming platforms need Pro. On
+          the Free plan you can still fill in the release details and save a
+          draft.
+        </ProNotice>
+      </div>
+      <ReleasePageContent />
+    </>
+  )
 }
 
 export default function ReleasePage() {
