@@ -2,6 +2,7 @@
 
 Endpoints (mounted under ``/api/v1/auth``):
 
+* ``GET /providers``            → the sign-in providers this deployment has configured (#803)
 * ``POST /login/{provider}``    → ``{"authorization_url": ...}`` (302-style redirect URL)
 * ``POST /callback/{provider}`` → exchange code, upsert the user, mint tokens
 * ``POST /refresh``             → rotate the refresh token, mint a new access token
@@ -72,6 +73,10 @@ from ..services import users as user_service, workspaces as workspace_service
 from ..settings import ApiSettings
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+class ProvidersResponse(BaseModel):
+    providers: list[str]
 
 
 class LoginResponse(BaseModel):
@@ -158,6 +163,12 @@ def _mint_access_token(user: User, settings: ApiSettings) -> str:
 def _mint_token_pair(user: User, settings: ApiSettings) -> tuple[str, str]:
     """Mint a fresh ``(access_token, refresh_token)`` pair for ``user``."""
     return _mint_access_token(user, settings), create_refresh_token()
+
+
+@router.get("/providers", response_model=ProvidersResponse)
+def providers(request: Request) -> ProvidersResponse:
+    """The sign-in providers that can start a login here; the web shows only these buttons (#803)."""
+    return ProvidersResponse(providers=oauth.configured_providers(_settings(request)))
 
 
 @router.post("/login/{provider}", response_model=LoginResponse)
