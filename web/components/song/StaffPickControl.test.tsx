@@ -1,9 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { StaffPickControl } from "@/components/song/StaffPickControl"
-import { SignedIn } from "@/test/signed-in"
+import { SIGNED_IN, SignedIn } from "@/test/signed-in"
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -92,6 +92,24 @@ describe("StaffPickControl (#656)", () => {
     expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
       prompt: "surf rock at dusk!",
     })
+  })
+
+  it("keeps what the admin is typing when the session renews itself (#802)", async () => {
+    const fetchMock = vi.fn(async () => engagement(null, "surf rock"))
+    vi.stubGlobal("fetch", fetchMock)
+    const { rerender } = renderControl()
+    const prompt = await screen.findByLabelText(/prompt to show/i)
+    await userEvent.type(prompt, " at dusk")
+
+    rerender(
+      <SignedIn value={{ ...SIGNED_IN, accessToken: "renewed" }}>
+        <StaffPickControl clipId="c1" />
+      </SignedIn>
+    )
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+
+    expect(prompt).toHaveValue("surf rock at dusk")
   })
 
   it("keeps the pick as it was and says so when saving fails", async () => {
