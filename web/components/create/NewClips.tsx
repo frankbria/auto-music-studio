@@ -33,14 +33,16 @@ function NewClipRow({ id }: { id: string }) {
           <HugeiconsIcon icon={PlayIcon} className="fill-current" />
         </Button>
       )}
-      <span className="min-w-0 flex-1 truncate text-sm font-medium">
-        {title}
-      </span>
-      {clip?.duration != null && (
-        <span className="text-xs text-muted-foreground tabular-nums">
-          {formatTime(clip.duration)}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="line-clamp-2 text-sm font-medium break-words">
+          {title}
         </span>
-      )}
+        {clip?.duration != null && (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {formatTime(clip.duration)}
+          </span>
+        )}
+      </div>
       <Button asChild variant="outline" size="sm">
         <Link href={`/song/${id}`} aria-label={`Open ${title}`}>
           Open song
