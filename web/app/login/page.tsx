@@ -1,8 +1,7 @@
 "use client"
 
-import { Suspense, useEffect, useState } from "react"
-import Link from "next/link"
 import { Suspense, useCallback, useEffect, useState } from "react"
+import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
@@ -11,6 +10,7 @@ import {
   Loading03Icon,
 } from "@hugeicons/core-free-icons"
 
+import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Button } from "@/components/ui/button"
 import { RETURN_TO_KEY, safeInternalPath } from "@/lib/auth"
 import { useAuth } from "@/hooks/use-auth"
@@ -127,7 +127,19 @@ function LoginForm() {
             Could not start sign-in. Please try again.
           </p>
         )}
+        <p className="text-center text-sm text-muted-foreground">
+          By continuing you agree to the{" "}
+          <Link href="/terms" className="underline">
+            Terms
+          </Link>{" "}
+          and{" "}
+          <Link href="/privacy" className="underline">
+            Privacy Policy
+          </Link>
+          .
+        </p>
       </div>
+      <SiteFooter />
     </div>
   )
 }

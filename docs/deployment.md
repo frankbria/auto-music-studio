@@ -170,6 +170,20 @@ you put there takes effect without being listed in `compose.yaml` (#702). The wo
 becomes a `mailto:` link, an `https://` URL a link. The web container reads it per request, so changing it needs a
 restart, not a rebuild. Unset, the page still explains how to get help.
 
+### Terms and Privacy Policy (#805)
+
+`/terms` and `/privacy` render `web/content/legal/*.md`. The details of who runs the site come from `.env.docker`, read
+per request like the support contact:
+
+| Variable | Shown as | Example |
+| --- | --- | --- |
+| `LEGAL_OPERATOR_NAME` | the operator; "Auto Music Studio" when unset | `Example Music LLC` |
+| `LEGAL_CONTACT_EMAIL` | the contact for legal, copyright and privacy requests | `legal@example.com` |
+| `LEGAL_GOVERNING_LAW` | "governed by the laws of ..." | `the State of Arizona, USA` |
+| `LEGAL_EFFECTIVE_DATE` | "Last updated" on both pages | `January 1, 2027` |
+
+Unset, the last three show as "[to be confirmed]". To change the text itself, edit the Markdown and deploy.
+
 ### Staging (#699)
 
 Every green `main` also deploys to staging (`https://dev.automusicstudio.com`), with no approval, through the

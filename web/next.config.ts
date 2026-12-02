@@ -17,6 +17,11 @@ const nextConfig: NextConfig = {
   // the whole of node_modules alongside .next; with it, the traced subset is copied into
   // the standalone output and the runtime stage installs nothing.
   output: "standalone",
+  // Read from disk at request time (#805), so the bundle has to be told to carry them.
+  outputFileTracingIncludes: {
+    "/terms": ["./content/legal/*.md"],
+    "/privacy": ["./content/legal/*.md"],
+  },
   // #338: pages always revalidate. Next marks a prerendered page `s-maxage=31536000`, so a CDN would keep serving a
   // deploy's old HTML, whose chunk hashes the new build no longer has, for a year. The hashed /_next assets stay
   // `immutable`, and the BFF under /api sets its own headers.

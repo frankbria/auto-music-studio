@@ -3,6 +3,7 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { MusicNote01Icon } from "@hugeicons/core-free-icons"
 
 import { FeaturedSongs } from "@/components/explore/FeaturedSongs"
+import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Button } from "@/components/ui/button"
 
 const features = [
@@ -67,6 +68,8 @@ export default function HomePage() {
         </div>
 
         <FeaturedSongs />
+
+        <SiteFooter />
       </div>
     </div>
   )
