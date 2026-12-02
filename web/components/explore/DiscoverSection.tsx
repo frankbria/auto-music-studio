@@ -26,14 +26,15 @@ export function DiscoverSection({
   sort,
   ranked = false,
   action,
-  emptyText = "No public songs yet.",
+  emptyText,
 }: {
   title: string
   sort: DiscoverSort
   /** Number the cards 1, 2, 3… (Charts). */
   ranked?: boolean
   action?: ReactNode
-  emptyText?: string
+  /** Shown when the row has no songs; without it an empty row is left out (#802). */
+  emptyText?: ReactNode
 }) {
   const [state, setState] = useState<SectionState>({ status: "loading" })
   const { ready, token } = useDiscoveryAuth()
@@ -58,6 +59,10 @@ export function DiscoverSection({
   useOnReconnect(() => {
     if (state.status === "error") retry()
   })
+
+  if (state.status === "ready" && state.clips.length === 0 && !emptyText) {
+    return null
+  }
 
   return (
     <SectionRow title={title} action={action}>

@@ -2,6 +2,7 @@ import Link from "next/link"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { MusicNote01Icon } from "@hugeicons/core-free-icons"
 
+import { FeaturedSongs } from "@/components/explore/FeaturedSongs"
 import { Button } from "@/components/ui/button"
 
 const features = [
@@ -64,6 +65,8 @@ export default function HomePage() {
             <Link href="/pricing">Pricing</Link>
           </Button>
         </div>
+
+        <FeaturedSongs />
       </div>
     </div>
   )
