@@ -12,7 +12,13 @@ let clipsResult: { data: unknown; loading: boolean; fetching: boolean; error: bo
 let wsResult: { defaultWorkspace: Workspace | null; loading: boolean }
 let likedIds: string[]
 
-vi.mock("@/hooks/use-clips", () => ({ useClips: () => clipsResult }))
+const useClips = vi.fn()
+vi.mock("@/hooks/use-clips", () => ({
+  useClips: (...args: unknown[]) => {
+    useClips(...args)
+    return clipsResult
+  },
+}))
 vi.mock("@/hooks/use-workspaces", () => ({ useWorkspaces: () => wsResult }))
 vi.mock("@/contexts/player-context", () => ({
   usePlayer: () => ({ state: { likedIds }, dispatch: () => {} }),
@@ -97,6 +103,17 @@ describe("WorkspacePanel", () => {
     renderPanel()
     expect(screen.getByText("My Beats")).toBeInTheDocument()
     expect(screen.getAllByTestId("clip-card")).toHaveLength(3)
+  })
+
+  it("lists every workspace's clips when asked, without waiting on workspaces (#801)", () => {
+    wsResult = { defaultWorkspace: null, loading: true }
+    renderPanel(<WorkspacePanel allWorkspaces />)
+    expect(screen.getAllByTestId("clip-card")).toHaveLength(3)
+    expect(screen.queryByLabelText("Workspace breadcrumb")).toBeNull()
+    expect(useClips).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workspace_id: undefined }),
+      expect.objectContaining({ enabled: true })
+    )
   })
 
   it("narrows the list with the client-side Public filter", async () => {

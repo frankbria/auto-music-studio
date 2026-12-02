@@ -110,7 +110,7 @@ function SongDetailContent({ clip }: { clip: Clip }) {
             ) : undefined
           }
         />
-        {isAdmin && <StaffPickControl clipId={clip.id} />}
+        {isAdmin && <StaffPickControl key={clip.id} clipId={clip.id} />}
         {/* Download errors surface here; delete errors show in their dialog. */}
         {actions.actionError && !actions.confirmingDelete && (
           <p role="alert" className="text-sm text-destructive">
