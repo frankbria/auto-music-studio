@@ -112,6 +112,43 @@ describe("StaffPickControl (#656)", () => {
     expect(prompt).toHaveValue("surf rock at dusk")
   })
 
+  it("ignores a slow reload that started before a save (#802)", async () => {
+    let finishReload: (reload: Response) => void = () => {}
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(engagement(null, "surf rock"))
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => (finishReload = resolve))
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ staff_picked_at: "2026-11-02T00:00:00Z" })
+        )
+      )
+    vi.stubGlobal("fetch", fetchMock)
+    const { rerender } = renderControl()
+    await userEvent.type(
+      await screen.findByLabelText(/prompt to show/i),
+      " at dusk"
+    )
+    rerender(
+      <SignedIn value={{ ...SIGNED_IN, accessToken: "renewed" }}>
+        <StaffPickControl clipId="c1" />
+      </SignedIn>
+    )
+    await userEvent.click(
+      screen.getByRole("button", { name: "Make staff pick" })
+    )
+    await screen.findByRole("button", { name: "Staff pick" })
+
+    await act(async () => finishReload(engagement(null, "surf rock")))
+
+    expect(screen.getByRole("button", { name: "Staff pick" })).toBeVisible()
+    expect(screen.getByLabelText(/prompt to show/i)).toHaveValue(
+      "surf rock at dusk"
+    )
+  })
+
   it("keeps the pick as it was and says so when saving fails", async () => {
     vi.stubGlobal(
       "fetch",

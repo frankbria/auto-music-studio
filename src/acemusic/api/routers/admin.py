@@ -290,7 +290,9 @@ class StaffPickResponse(BaseModel):
 
 class StaffPickRequest(BaseModel):
     # #802: shown beside the pick on the landing page.
-    prompt: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    prompt: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=engagement.STAFF_PICK_PROMPT_MAX)] | None
+    ) = None
 
 
 @router.put("/clips/{clip_id}/staff-pick", response_model=StaffPickResponse)

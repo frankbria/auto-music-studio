@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { StarIcon } from "@hugeicons/core-free-icons"
 
@@ -27,12 +27,16 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
 
+  // Counts saves, so a load that started before one can't put the old values back when it arrives after it.
+  const saves = useRef(0)
+
   useEffect(() => {
     if (!accessToken) return
     let active = true
+    const savesAtStart = saves.current
     getClipEngagement(clipId, accessToken).then(
       (loaded) => {
-        if (active) setEngagement(loaded)
+        if (active && saves.current === savesAtStart) setEngagement(loaded)
       },
       () => active && setFailed(true)
     )
@@ -52,6 +56,7 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
     setFailed(false)
     setStaffPick(clipId, pick, accessToken, prompt)
       .then((staffPickedAt) => {
+        saves.current += 1
         setEngagement({
           ...engagement,
           staff_picked_at: staffPickedAt,
