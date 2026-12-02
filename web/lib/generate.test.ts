@@ -505,6 +505,25 @@ describe("submitGeneration", () => {
     })
   })
 
+  it("shows why a plan refuses the request (#807)", async () => {
+    const message = "The XL model family is a Pro feature — upgrade to …"
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(
+            JSON.stringify({ detail: { error: "upgrade_required", message } }),
+            { status: 403 }
+          )
+        )
+    )
+    expect(await submitGeneration(data, "tok")).toEqual({
+      status: "error",
+      detail: message,
+    })
+  })
+
   it("returns a generic error on other failures", async () => {
     vi.stubGlobal(
       "fetch",

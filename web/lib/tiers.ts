@@ -79,6 +79,10 @@ export const LOCKED_FEATURES: Record<string, LockedFeature> = {
     name: "Lossless export",
     benefit: "download WAV and FLAC as well as MP3",
   },
+  xl_models: {
+    name: "The XL model family",
+    benefit: "create with the largest, highest-quality models",
+  },
 }
 
 export const FREE_FEATURES = [
@@ -94,6 +98,7 @@ export const PRO_FEATURES = [
   "Custom voice models trained on your own recordings",
   "Full multi-track Studio editing",
   "1080p video, without a watermark",
+  "The larger XL music models",
 ]
 
 export const ENTERPRISE_FEATURES = [

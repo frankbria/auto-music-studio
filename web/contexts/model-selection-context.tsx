@@ -12,6 +12,7 @@ import {
 import { useAuth } from "@/hooks/use-auth"
 import { DEFAULT_MODEL_KEY, fetchModels, type ModelInfo } from "@/lib/models"
 import { fetchCurrentProfile } from "@/lib/profile-request"
+import { hasTier, toTier } from "@/lib/tiers"
 
 // Session-scoped model selection (US-16.4). Mounted at the Create page so the
 // chosen model persists across the Simple/Advanced/Sounds tabs (the selector
@@ -120,9 +121,16 @@ export function ModelSelectionProvider({ children }: { children: ReactNode }) {
   const isLoading =
     authLoading || modelsLoading || (!!accessToken && !seedResolved)
 
+  // A saved default can name a Pro model on an account that is free now (#807). The API would refuse it, so create
+  // with the standard model instead.
+  const locked =
+    models.find((m) => m.key === selectedModel)?.pro_only &&
+    !hasTier(toTier(subscriptionTier), "pro")
+  const usableModel = locked ? DEFAULT_MODEL_KEY : selectedModel
+
   return (
     <ModelSelectionContext.Provider
-      value={{ models, selectedModel, setSelectedModel, subscriptionTier, isLoading }}
+      value={{ models, selectedModel: usableModel, setSelectedModel, subscriptionTier, isLoading }}
     >
       {children}
     </ModelSelectionContext.Provider>

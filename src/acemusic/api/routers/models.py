@@ -8,7 +8,7 @@ ship without a frontend change.
 
 The endpoint is **public** (no auth): model info is not sensitive, and the
 selector renders before a user is necessarily authenticated. The ``pro_only``
-flag is a display hint only — generation requests are not yet tier-enforced.
+flag is what ``POST /generate`` enforces (#807), through :data:`PRO_ONLY_MODELS`.
 """
 
 from fastapi import APIRouter
@@ -78,6 +78,9 @@ def _build_models() -> list[ModelInfo]:
 # MODELS and _DISPLAY are immutable module constants, so the response is built
 # once at import time rather than per request.
 _MODELS_LIST: list[ModelInfo] = _build_models()
+
+#: The models a free account may not generate with (#807), from the same flag the selector shows as a lock.
+PRO_ONLY_MODELS = frozenset(model.key for model in _MODELS_LIST if model.pro_only)
 
 
 @router.get("", response_model=ModelsListResponse)

@@ -129,8 +129,12 @@ describe("SettingsPage", () => {
 
   it("saves the chosen default model (US-16.4)", async () => {
     const fetchMock = meFetch(
-      jsonRes(PROFILE),
-      jsonRes({ ...PROFILE, default_model: "xl-base" })
+      jsonRes({ ...PROFILE, subscription_tier: "pro" }),
+      jsonRes({
+        ...PROFILE,
+        subscription_tier: "pro",
+        default_model: "xl-base",
+      })
     )
     vi.stubGlobal("fetch", fetchMock)
     const user = userEvent.setup()
@@ -148,6 +152,19 @@ describe("SettingsPage", () => {
     const patch = meCalls(fetchMock)[1]
     expect(patch[1].method).toBe("PATCH")
     expect(JSON.parse(patch[1].body)).toEqual({ default_model: "xl-base" })
+  })
+
+  it("doesn't offer a free account a Pro model as its default (#807)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      meFetch(jsonRes({ ...PROFILE, subscription_tier: "free" }))
+    )
+    renderPage()
+
+    expect(
+      await screen.findByRole("option", { name: "Latest Model (XL) (Pro)" })
+    ).toBeDisabled()
+    expect(screen.getByRole("option", { name: "Standard Model" })).toBeEnabled()
   })
 
   it("disables the default-model select when the models list fails to load", async () => {
@@ -222,7 +239,10 @@ describe("SettingsPage", () => {
   })
 
   it("shows an inline error when the handle is already taken (409)", async () => {
-    const fetchMock = meFetch(jsonRes(PROFILE), jsonRes({ detail: "taken" }, 409))
+    const fetchMock = meFetch(
+      jsonRes(PROFILE),
+      jsonRes({ detail: "taken" }, 409)
+    )
     vi.stubGlobal("fetch", fetchMock)
     const user = userEvent.setup()
     renderPage()

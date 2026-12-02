@@ -13,6 +13,7 @@ from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import Job, JobStatus, Workspace
 from acemusic.api.services import routing, users as user_service
+from acemusic.api.services.tiers import PRO
 from acemusic.api.settings import ApiSettings
 from tests.users import make_user
 
@@ -95,7 +96,7 @@ class TestSuccessfulGeneration:
         assert isinstance(body["estimated_time_seconds"], int)
 
     async def test_full_song_parameter_set_returns_202(self, client, settings):
-        user = await make_user("gen-full@example.com")
+        user = await make_user("gen-full@example.com", tier=PRO)
         resp = await client.post(
             GENERATE_URL,
             json={
