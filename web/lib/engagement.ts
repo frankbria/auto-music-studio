@@ -52,16 +52,20 @@ export type ClipEngagement = {
   like_count: number
   share_count: number
   staff_picked_at: string | null
+  /** The prompt published with the pick; on a song not picked yet, the admin's own prompt for it (#802). */
+  staff_pick_prompt: string | null
 }
 
 async function adminRequest<T>(
   path: string,
   method: "GET" | "PUT" | "DELETE",
-  token: string
+  token: string,
+  payload?: unknown
 ): Promise<T> {
   const res = await fetch(`/api/admin/clips/${path}`, {
     method,
     headers: { accept: "application/json", ...authHeaders(token) },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
   })
   if (!res.ok) throw new Error(`Admin request failed (${res.status})`)
   return (await res.json()) as T
@@ -75,16 +79,21 @@ export function getClipEngagement(
   return adminRequest(`${encodeURIComponent(clipId)}/engagement`, "GET", token)
 }
 
-/** Mark or unmark a staff pick (admin only); resolves to the pick date, or null when unmarked. */
+/**
+ * Mark or unmark a staff pick (admin only), with the prompt to show on the landing page (#802);
+ * resolves to the pick date, or null when unmarked.
+ */
 export async function setStaffPick(
   clipId: string,
   picked: boolean,
-  token: string
+  token: string,
+  prompt = ""
 ): Promise<string | null> {
   const body = await adminRequest<{ staff_picked_at: string | null }>(
     `${encodeURIComponent(clipId)}/staff-pick`,
     picked ? "PUT" : "DELETE",
-    token
+    token,
+    picked ? { prompt } : undefined
   )
   return body.staff_picked_at
 }
