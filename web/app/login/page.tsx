@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useState } from "react"
+import { Suspense, useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -27,6 +27,25 @@ function LoginForm() {
 
   const [pending, setPending] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+
+  // The providers this deployment has configured (#803); null until known, "failed" when they can't be read.
+  const [available, setAvailable] = useState<
+    readonly string[] | "failed" | null
+  >(null)
+  const loadProviders = useCallback(() => {
+    fetch("/api/auth/providers")
+      .then(async (res) => {
+        if (!res.ok) throw new Error("providers unavailable")
+        const { providers } = (await res.json()) as { providers?: string[] }
+        if (!Array.isArray(providers)) throw new Error("providers unreadable")
+        return providers
+      })
+      .then(setAvailable, () => setAvailable("failed"))
+  }, [])
+  useEffect(loadProviders, [loadProviders])
+  const buttons = Array.isArray(available)
+    ? PROVIDERS.filter((p) => available.includes(p.id))
+    : []
 
   // Already signed in? Skip the login screen.
   useEffect(() => {
@@ -59,7 +78,35 @@ function LoginForm() {
         </p>
       </div>
       <div className="flex w-full max-w-xs flex-col gap-3">
-        {PROVIDERS.map((p) => (
+        {available === null && (
+          <div
+            aria-hidden
+            data-testid="providers-loading"
+            className="h-10 animate-pulse rounded-md bg-muted"
+          />
+        )}
+        {available === "failed" && (
+          <div role="alert" className="flex flex-col items-center gap-3">
+            <p className="text-center text-sm text-muted-foreground">
+              Couldn&apos;t load the sign-in options.
+            </p>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setAvailable(null)
+                loadProviders()
+              }}
+            >
+              Try again
+            </Button>
+          </div>
+        )}
+        {Array.isArray(available) && buttons.length === 0 && (
+          <p role="alert" className="text-center text-sm text-muted-foreground">
+            Sign-in is not available right now. Please try again later.
+          </p>
+        )}
+        {buttons.map((p) => (
           <Button
             key={p.id}
             variant="outline"

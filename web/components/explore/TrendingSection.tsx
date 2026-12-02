@@ -16,7 +16,7 @@ const RANGES = [
 type TrendingSort = (typeof RANGES)[number]["value"]
 
 export function TrendingSection() {
-  const [sort, setSort] = useState<TrendingSort>("trending_24h")
+  const [sort, setSort] = useState<TrendingSort>("trending_7d")
 
   const toggle = (
     <div
@@ -45,7 +45,12 @@ export function TrendingSection() {
       title="Trending"
       sort={sort}
       action={toggle}
-      emptyText="Nothing trending yet."
+      // An empty week is an empty day too, so only the week hides the row, toggle included (#802).
+      emptyText={
+        sort === "trending_24h"
+          ? "Nothing trending in the last 24 hours."
+          : undefined
+      }
     />
   )
 }

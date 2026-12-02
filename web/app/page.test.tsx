@@ -1,7 +1,11 @@
 import { render, screen } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import HomePage from "@/app/page"
+
+vi.mock("@/components/explore/FeaturedSongs", () => ({
+  FeaturedSongs: () => <div>featured songs</div>,
+}))
 
 describe("home page (#722)", () => {
   it("says what the product is and starts the visitor creating", () => {
@@ -23,6 +27,7 @@ describe("home page (#722)", () => {
       "href",
       "/pricing"
     )
+    expect(screen.getByText("featured songs")).toBeInTheDocument() // #802
     expect(screen.queryByText(/placeholder|scaffold/i)).not.toBeInTheDocument()
   })
 })

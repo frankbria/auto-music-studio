@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -32,9 +32,19 @@ function section(title: string): HTMLElement {
 }
 
 describe("ExplorePage", () => {
+  const oneEach = () => [() => discoverPage([makeClip()])]
+
   it("shows Trending, Genre Channels, Staff Picks, New Releases and Charts, in that order (AC1, #656)", async () => {
-    stubBySort()
+    stubBySort({
+      trending_7d: oneEach(),
+      staff_picks: oneEach(),
+      newest: oneEach(),
+      popular: oneEach(),
+    })
     render(<ExplorePage />)
+    await waitFor(() =>
+      expect(screen.getAllByTestId("explore-clip-card")).toHaveLength(4)
+    )
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)
     ).toEqual([
@@ -44,21 +54,24 @@ describe("ExplorePage", () => {
       "New Releases",
       "Charts",
     ])
-    await screen.findByText("Nothing trending yet.")
-    await screen.findByText("No staff picks yet.")
-    await screen.findByText("No public songs yet.")
-    await screen.findByText("No plays yet.")
   })
 
-  it("reads each row from the discovery API in its own order (#656)", async () => {
+  it("leaves out the rows with no songs and says what comes next when there are none at all (#802)", async () => {
     const fetchMock = stubBySort()
     render(<ExplorePage />)
-    await screen.findByText("No plays yet.")
+    expect(
+      await screen.findByText(/the first songs are on their way/i)
+    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)
+      ).toEqual(["Genre Channels", "New Releases"])
+    )
     expect(
       clipRequests(fetchMock)
         .map((query) => query.sort)
         .sort()
-    ).toEqual(["newest", "popular", "staff_picks", "trending_24h"])
+    ).toEqual(["newest", "popular", "staff_picks", "trending_7d"])
   })
 
   it("genre tiles link to genre-filtered search views (AC3)", async () => {
@@ -69,7 +82,7 @@ describe("ExplorePage", () => {
     expect(
       tiles.every((t) => t.getAttribute("href")?.startsWith("/search?style="))
     ).toBe(true)
-    await screen.findByText("No public songs yet.")
+    await screen.findByText(/the first songs are on their way/i)
   })
 
   it("loads the newest public clips into New Releases, each linking to its song (AC5)", async () => {
@@ -117,30 +130,35 @@ describe("ExplorePage", () => {
     ).toBeNull()
   })
 
-  it("switches Trending between 24h and 7d (AC2, #656)", async () => {
-    const fetchMock = stubBySort({
-      trending_24h: [() => discoverPage([makeClip({ id: "today" })])],
+  it("switches Trending between 7d and 24h, and keeps the toggle on an empty day (AC2, #656, #802)", async () => {
+    stubBySort({
       trending_7d: [() => discoverPage([makeClip({ id: "this-week" })])],
     })
     render(<ExplorePage />)
     const trending = () => section("Trending")
     expect(
       (await within(trending()).findAllByTestId("explore-clip-card"))[0]
-    ).toHaveAttribute("href", "/song/today")
+    ).toHaveAttribute("href", "/song/this-week")
+
+    await userEvent.click(
+      within(trending()).getByRole("button", { name: "24h" })
+    )
+
+    expect(
+      await within(trending()).findByText(
+        "Nothing trending in the last 24 hours."
+      )
+    ).toBeInTheDocument()
+    expect(
+      within(trending()).getByRole("button", { name: "24h" })
+    ).toHaveAttribute("aria-pressed", "true")
 
     await userEvent.click(
       within(trending()).getByRole("button", { name: "7d" })
     )
-
     expect(
-      within(trending()).getByRole("button", { name: "7d" })
-    ).toHaveAttribute("aria-pressed", "true")
-    expect(
-      (await within(trending()).findAllByTestId("explore-clip-card"))[0]
-    ).toHaveAttribute("href", "/song/this-week")
-    expect(clipRequests(fetchMock).map((query) => query.sort)).toContain(
-      "trending_7d"
-    )
+      await within(trending()).findAllByTestId("explore-clip-card")
+    ).toHaveLength(1)
   })
 
   it("retries a row that failed while offline when the connection is back (#339)", async () => {

@@ -94,6 +94,23 @@ def _fake_exchange(monkeypatch, info: OAuthUserInfo) -> None:
     monkeypatch.setattr(oauth_module, "exchange_code_for_user", _stub)
 
 
+class TestProviders:
+    async def test_lists_only_the_providers_that_are_fully_configured(self, settings) -> None:
+        """#803: production had no Discord credentials, yet offered a Discord button that could only fail."""
+        for missing in ("discord_client_id", "discord_client_secret", "discord_redirect_uri"):
+            async with _async_client(create_app(settings.model_copy(update={missing: None}))) as client:
+                resp = await client.get(f"{API_V1_PREFIX}/auth/providers")
+                assert (resp.status_code, resp.json()) == (200, {"providers": ["google"]})
+
+    async def test_lists_none_when_no_login_could_be_signed(self, settings) -> None:
+        async with _async_client(create_app(settings.model_copy(update={"jwt_secret_key": None}))) as client:
+            assert (await client.get(f"{API_V1_PREFIX}/auth/providers")).json() == {"providers": []}
+
+    async def test_lists_every_configured_provider(self, client) -> None:
+        resp = await client.get(f"{API_V1_PREFIX}/auth/providers")
+        assert resp.json() == {"providers": ["google", "discord"]}
+
+
 class TestLogin:
     async def test_login_google_returns_authorization_url(self, client):
         resp = await client.post(f"{API_V1_PREFIX}/auth/login/google")
