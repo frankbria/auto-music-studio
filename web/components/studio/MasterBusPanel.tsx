@@ -10,6 +10,7 @@ import { Slider } from "@/components/ui/slider"
 import { StereoMeter } from "@/components/studio/StereoMeter"
 import { useStudio } from "@/contexts/studio-context"
 import { useAuth } from "@/hooks/use-auth"
+import { useProGate } from "@/hooks/use-pro-gate"
 import { useStudioExport } from "@/hooks/use-studio-export"
 import { useWorkspaces } from "@/hooks/use-workspaces"
 import { buildMixdownRequest, DEFAULT_STUDIO_PROJECT_NAME } from "@/lib/studio-export"
@@ -157,6 +158,7 @@ function SendToMastering() {
   const { accessToken } = useAuth()
   const { defaultWorkspace } = useWorkspaces()
   const router = useRouter()
+  const pro = useProGate("studio_editing")
   const { state: exportState, exportMixdown } = useStudioExport({
     onMixdownComplete: (clipId) => {
       if (clipId) {
@@ -197,7 +199,7 @@ function SendToMastering() {
       <Button
         type="button"
         size="sm"
-        onClick={sendToMastering}
+        onClick={() => pro.guard(sendToMastering)}
         disabled={disabled}
       >
         <HugeiconsIcon icon={Rocket01Icon} data-icon="inline-start" />
@@ -212,6 +214,7 @@ function SendToMastering() {
           {progress}
         </span>
       )}
+      {pro.modal}
     </div>
   )
 }
