@@ -13,6 +13,14 @@ vi.mock("@/components/voices/VoiceLibrary", () => ({
   VoiceLibrary: () => <div>voice models</div>,
 }))
 
+const auth = { isLoading: false, isAuthenticated: true }
+const replace = vi.fn()
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => auth }))
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/me",
+  useRouter: () => ({ replace }),
+}))
+
 const page = async (tab?: string) =>
   render(await MePage({ searchParams: Promise.resolve({ tab }) }))
 
@@ -23,6 +31,14 @@ describe("Library page (#801)", () => {
 
     await userEvent.click(screen.getByRole("tab", { name: "Voices" }))
     expect(screen.getByText("voice models")).toBeInTheDocument()
+  })
+
+  it("sends a signed-out visitor to sign in instead of showing an empty list", async () => {
+    auth.isAuthenticated = false
+    await page()
+    auth.isAuthenticated = true
+    expect(screen.queryByText(/clips from/)).toBeNull()
+    expect(replace).toHaveBeenCalledWith("/login?from=%2Fme")
   })
 
   it("opens on Voices from a voice-training notice", async () => {
