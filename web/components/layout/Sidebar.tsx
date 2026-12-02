@@ -42,7 +42,7 @@ const sidebarItemBase =
   "flex h-10 shrink-0 pointer-coarse:h-11 items-center gap-3 rounded-md px-3 text-sidebar-foreground/70 outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
 
 /** Active when the path equals the route, or sits under it (root matches exactly). */
-function isActive(pathname: string, href: string): boolean {
+export function isActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/"
   return pathname === href || pathname.startsWith(`${href}/`)
 }
@@ -110,7 +110,7 @@ function NavLink({
  * call) only mounts when the dropdown opens — components rendering the Sidebar
  * without an AuthProvider stay unaffected unless they open this menu.
  */
-function AccountMenuItems() {
+export function AccountMenuItems() {
   const { user, logout, isAuthenticated } = useAuth()
   const { isAdmin } = useIsAdmin()
   if (!isAuthenticated) {
@@ -305,7 +305,7 @@ export function Sidebar() {
       style={{
         width: expanded ? LAYOUT.sidebarExpandedWidth : LAYOUT.sidebarWidth,
       }}
-      className="z-40 flex h-full shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto border-r border-border bg-sidebar px-2 py-4 transition-all duration-200"
+      className="z-40 hidden h-full shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto border-r border-border bg-sidebar px-2 py-4 transition-all duration-200 md:flex"
     >
       <button
         type="button"

@@ -247,7 +247,7 @@ Configured in `.pre-commit-config.yaml`:
   on `main`** (`ci (3.11)`, `ci (3.12)`).
 - `web npm audit` — `npm audit --audit-level=high` plus a lockfile-consistency check.
   Installs nothing, so it still reports when `npm ci` is broken.
-- `web` — `npm ci` → `typecheck` → `lint` → `test` → `build` for `web/` (#426). **Required
+- `web` — `npm ci` → `typecheck` → `lint` → `test` → `build` → `test:phone` (375px layout, #810) for `web/` (#426). **Required
   check on `main`** alongside `ci (3.11)` / `ci (3.12)`, so a red `web` blocks the merge.
   `test` is the load-bearing step: PR #417 shipped a
   `react`/`react-dom` mismatch that passed typecheck, lint *and* `next build`, and failed

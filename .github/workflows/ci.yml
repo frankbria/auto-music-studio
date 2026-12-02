@@ -223,8 +223,16 @@ jobs:
 
       - name: Build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: build
         working-directory: web
         run: npm run build
+
+      # #810: jsdom has no layout, so only a real browser sees a phone page overflow or a button off screen.
+      # Uses the Chrome that ships on the runner; playwright-core downloads nothing.
+      - name: Phone layout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: web
+        run: npm run test:phone
 
   # #429: the images are now the deploy artifact, so a Dockerfile that does not build is a
   # broken deploy. Without this the first place `docker build` runs is CD, on main, after

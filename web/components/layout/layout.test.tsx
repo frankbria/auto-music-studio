@@ -63,9 +63,9 @@ describe("AppShell", () => {
   it("reserves bottom space for the fixed playbar so content is not hidden", () => {
     render(<AppShell>x</AppShell>)
     // Inline style, not toHaveStyle: jsdom 31's getComputedStyle resolves var(), and the
-    // tests never define --playbar-height, so the computed value is the property's initial one.
+    // tests never define the variable, so the computed value is the property's initial one.
     expect(screen.getByTestId("app-shell").style.paddingBottom).toBe(
-      "var(--playbar-height)"
+      "var(--bottom-bars-height)"
     )
   })
 
@@ -107,7 +107,8 @@ describe("BottomPlaybar", () => {
     )
     const el = screen.getByTestId("app-playbar")
     expect(el.className).toContain("fixed")
-    expect(el.className).toContain("bottom-0")
+    // On a phone it sits on the tab bar, whose height is 0 from md up (#810).
+    expect(el.style.bottom).toBe("var(--tabbar-height)")
     expect(el.className).toContain(`z-${LAYOUT.z.playbar}`)
     expect(el.style.height).toBe("var(--playbar-height)")
   })

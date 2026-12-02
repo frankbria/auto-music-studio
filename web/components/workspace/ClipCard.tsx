@@ -294,7 +294,7 @@ export function ClipCard({
               <HugeiconsIcon
                 icon={MusicNote01Icon}
                 size={20}
-                className="group-hover/thumb:opacity-0"
+                className="group-hover/thumb:opacity-0 pointer-coarse:opacity-0"
               />
             }
           />

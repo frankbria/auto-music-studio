@@ -27,6 +27,7 @@ import {
   PROMPT_MAX_LENGTH,
 } from "@/lib/constants/generation"
 import { SELECT_CLASS } from "@/lib/constants/ui"
+import { CreateActions } from "@/components/create/CreateActions"
 import { GenerationProgress } from "@/components/create/GenerationProgress"
 import { GenerationError } from "@/components/create/GenerationError"
 import { NewClips } from "@/components/create/NewClips"
@@ -244,7 +245,7 @@ export function SoundsCreationForm({
         />
       )}
 
-      <div className="flex items-center gap-2">
+      <CreateActions>
         <Button
           variant="brand"
           type="button"
@@ -272,7 +273,7 @@ export function SoundsCreationForm({
         >
           Clear all
         </Button>
-      </div>
+      </CreateActions>
     </div>
   )
 }

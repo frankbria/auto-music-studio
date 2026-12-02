@@ -53,10 +53,10 @@ function CreatePageBody() {
     // switches (US-16.4); the selector sits in the header, outside the Tabs.
     <ModelSelectionProvider>
       <div className="flex h-full">
-        <div className="min-w-0 flex-1 overflow-y-auto p-8">
-          <div className="mb-6 flex items-center justify-between gap-4">
+        <div className="min-w-0 flex-1 scroll-pb-20 overflow-y-auto p-4 md:p-8">
+          <div className="mb-4 flex flex-col items-start gap-3 md:mb-6 md:flex-row md:items-center md:justify-between md:gap-4">
             <div className="flex flex-col gap-1">
-              <h1 className="text-4xl font-bold tracking-tight">
+              <h1 className="text-2xl font-bold tracking-tight md:text-4xl">
                 What are we making?
               </h1>
               <p className="text-sm text-muted-foreground">
