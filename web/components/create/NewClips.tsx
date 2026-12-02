@@ -44,7 +44,7 @@ function NewClipRow({ id }: { id: string }) {
         )}
       </div>
       <Button asChild variant="outline" size="sm">
-        <Link href={`/song/${id}`} aria-label={`Open ${title}`}>
+        <Link href={`/song/${id}`} aria-label={`Open song: ${title}`}>
           Open song
         </Link>
       </Button>

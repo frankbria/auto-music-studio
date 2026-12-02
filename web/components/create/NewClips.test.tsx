@@ -32,10 +32,9 @@ describe("NewClips (#801)", () => {
       "href",
       "/me"
     )
-    expect(screen.getByRole("link", { name: "Open Song c2" })).toHaveAttribute(
-      "href",
-      "/song/c2"
-    )
+    expect(
+      screen.getByRole("link", { name: "Open song: Song c2" })
+    ).toHaveAttribute("href", "/song/c2")
 
     await userEvent.click(screen.getByRole("button", { name: "Play Song c1" }))
     expect(dispatch).toHaveBeenCalledWith({
@@ -58,7 +57,7 @@ describe("NewClips (#801)", () => {
   it("keeps the song link when a clip fails to load, and points at the Library with none", () => {
     const { rerender } = render(<NewClips clipIds={["broken"]} />)
     expect(
-      screen.getByRole("link", { name: "Open Untitled clip" })
+      screen.getByRole("link", { name: "Open song: Untitled clip" })
     ).toHaveAttribute("href", "/song/broken")
     expect(screen.queryByRole("button")).toBeNull()
 
