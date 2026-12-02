@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { StarIcon } from "@hugeicons/core-free-icons"
 
@@ -22,18 +22,21 @@ import { cn } from "@/lib/utils"
 export function StaffPickControl({ clipId }: { clipId: string }) {
   const { accessToken } = useAuth()
   const [engagement, setEngagement] = useState<ClipEngagement | null>(null)
-  const [prompt, setPrompt] = useState("")
+  // What the admin has typed since the last save. Kept apart from the loaded prompt, which every token renewal reloads.
+  const [typed, setTyped] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
+
+  // Counts saves, so a load that started before one can't put the old values back when it arrives after it.
+  const saves = useRef(0)
 
   useEffect(() => {
     if (!accessToken) return
     let active = true
+    const savesAtStart = saves.current
     getClipEngagement(clipId, accessToken).then(
       (loaded) => {
-        if (!active) return
-        setEngagement(loaded)
-        setPrompt(loaded.staff_pick_prompt ?? "")
+        if (active && saves.current === savesAtStart) setEngagement(loaded)
       },
       () => active && setFailed(true)
     )
@@ -45,19 +48,22 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
   if (!accessToken || (!engagement && !failed)) return null
 
   const picked = !!engagement?.staff_picked_at
+  const prompt = typed ?? engagement?.staff_pick_prompt ?? ""
 
   const save = (pick: boolean) => {
     if (!engagement) return
     setSaving(true)
     setFailed(false)
     setStaffPick(clipId, pick, accessToken, prompt)
-      .then((staffPickedAt) =>
+      .then((staffPickedAt) => {
+        saves.current += 1
         setEngagement({
           ...engagement,
           staff_picked_at: staffPickedAt,
           staff_pick_prompt: prompt,
         })
-      )
+        setTyped(null)
+      })
       .catch(() => setFailed(true))
       .finally(() => setSaving(false))
   }
@@ -102,7 +108,7 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
               value={prompt}
               maxLength={500}
               disabled={saving}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => setTyped(e.target.value)}
             />
           </div>
           {picked && prompt !== (engagement.staff_pick_prompt ?? "") && (
