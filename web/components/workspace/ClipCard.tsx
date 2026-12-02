@@ -298,7 +298,7 @@ export function ClipCard({
               />
             }
           />
-          <span className="absolute inset-0 flex items-center justify-center bg-background/40 opacity-0 transition-opacity group-hover/thumb:opacity-100">
+          <span className="absolute inset-0 flex items-center justify-center bg-background/40 opacity-0 transition-opacity group-hover/thumb:opacity-100 pointer-coarse:opacity-100">
             <HugeiconsIcon icon={PlayIcon} size={20} className="fill-current" />
           </span>
         </button>
