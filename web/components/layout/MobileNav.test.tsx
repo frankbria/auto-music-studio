@@ -64,6 +64,21 @@ describe("Phone tab bar (#810)", () => {
     expect(screen.getByRole("menuitem", { name: "Log out" })).toBeVisible()
   })
 
+  it.each(["/settings/billing", "/playlists"])(
+    "marks Account as current on %s, which has no tab of its own",
+    (pathname) => {
+      routerMock.pathname = pathname
+      render(
+        <SignedIn>
+          <MobileNav />
+        </SignedIn>
+      )
+      expect(screen.getByRole("button", { name: "Account" })).toHaveClass(
+        "font-medium"
+      )
+    }
+  )
+
   it("gives a signed-out visitor Pricing and Sign in, and no Log out", async () => {
     routerMock.pathname = "/search"
     window.history.replaceState(null, "", "/search?q=jazz")

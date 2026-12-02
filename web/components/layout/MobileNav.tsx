@@ -112,9 +112,7 @@ export function MobileNav() {
   const available = signedOut ? mainNav.filter((item) => item.public) : mainNav
   const tabs = available.filter((item) => TAB_IDS.includes(item.id))
   const rest = available.filter((item) => !TAB_IDS.includes(item.id))
-  const more = signedOut
-    ? rest
-    : [...rest, ...bottomNav.filter((item) => item.id !== "account")]
+  const beyondTabs = signedOut ? rest : [...rest, ...bottomNav]
 
   return (
     <nav
@@ -138,7 +136,8 @@ export function MobileNav() {
         <DropdownMenuTrigger
           className={cn(
             tabBase,
-            more.some((item) => isActive(pathname, item.href)) && tabActive
+            beyondTabs.some((item) => isActive(pathname, item.href)) &&
+              tabActive
           )}
         >
           <span className="relative">
@@ -160,7 +159,10 @@ export function MobileNav() {
           collisionPadding={8}
           className="w-64 [&_[role=menuitem]]:min-h-11 [&_[role=menuitem]]:px-3"
         >
-          <MoreItems items={more} />
+          {/* The account menu below has the settings link. */}
+          <MoreItems
+            items={beyondTabs.filter((item) => item.id !== "account")}
+          />
           <DropdownMenuSeparator />
           <AccountMenuItems />
         </DropdownMenuContent>
