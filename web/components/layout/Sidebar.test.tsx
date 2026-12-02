@@ -57,15 +57,17 @@ describe("Sidebar navigation (US-15.3)", () => {
   })
 
   it("shows a signed-out visitor only what works without an account (#804, #808)", async () => {
-    routerMock.pathname = "/explore"
+    routerMock.pathname = "/search"
+    window.history.replaceState(null, "", "/search?q=jazz")
     renderSidebar()
 
     expect(
       await screen.findByRole("link", { name: "Sign in" })
-    ).toHaveAttribute("href", "/login?from=%2Fexplore")
+    ).toHaveAttribute("href", "/login?from=%2Fsearch%3Fq%3Djazz")
     expect(
       screen.getAllByRole("link").map((link) => link.getAttribute("aria-label"))
     ).toEqual(["Home", "Explore", "Search", "Feed", "Pricing", "Sign in"])
+    window.history.replaceState(null, "", "/")
   })
 
   it("shows neither Pricing nor Sign in once signed in (#804, #808)", () => {

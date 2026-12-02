@@ -1,8 +1,8 @@
 "use client"
 
-import { useContext, useState } from "react"
+import { Suspense, useContext, useState } from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   Coins01Icon,
@@ -14,7 +14,8 @@ import { LAYOUT } from "@/lib/constants/layout"
 import {
   bottomNav,
   mainNav,
-  signedOutNav,
+  pricingNav,
+  signInNav,
   type NavLinkItem,
 } from "@/config/navigation"
 import { AuthContext } from "@/contexts/auth-context"
@@ -218,6 +219,25 @@ function CreditBalanceItem({ expanded }: { expanded: boolean }) {
   )
 }
 
+/** Returns to this page, its query included. Its own component because useSearchParams needs a Suspense boundary. */
+function SignInNavLink({
+  pathname,
+  expanded,
+}: {
+  pathname: string
+  expanded: boolean
+}) {
+  const query = useSearchParams()?.toString()
+  const href = signInHref(query ? `${pathname}?${query}` : pathname)
+  return (
+    <NavLink
+      item={{ ...signInNav, href }}
+      expanded={expanded}
+      active={isActive(pathname, signInNav.href)}
+    />
+  )
+}
+
 export function Sidebar() {
   const pathname = usePathname()
   const [expanded, setExpanded] = useState(false)
@@ -271,18 +291,19 @@ export function Sidebar() {
 
       <div className="flex flex-col gap-1">
         <CreditBalanceItem expanded={expanded} />
-        {(signedOut ? signedOutNav : bottomNav).map((item) => (
+        {(signedOut ? [pricingNav] : bottomNav).map((item) => (
           <NavLink
             key={item.id}
-            item={
-              item.id === "sign-in"
-                ? { ...item, href: signInHref(pathname) }
-                : item
-            }
+            item={item}
             expanded={expanded}
             active={isActive(pathname, item.href)}
           />
         ))}
+        {signedOut && (
+          <Suspense>
+            <SignInNavLink pathname={pathname} expanded={expanded} />
+          </Suspense>
+        )}
       </div>
     </aside>
   )
