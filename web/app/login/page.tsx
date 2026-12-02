@@ -35,7 +35,9 @@ function LoginForm() {
     fetch("/api/auth/providers")
       .then(async (res) => {
         if (!res.ok) throw new Error("providers unavailable")
-        return ((await res.json()) as { providers: string[] }).providers
+        const { providers } = (await res.json()) as { providers?: string[] }
+        if (!Array.isArray(providers)) throw new Error("providers unreadable")
+        return providers
       })
       .then(setAvailable, () => setAvailable("failed"))
   }, [])

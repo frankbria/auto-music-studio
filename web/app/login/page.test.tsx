@@ -70,9 +70,12 @@ describe("LoginPage", () => {
     expect(screen.queryByRole("button")).toBeNull()
   })
 
-  it("offers a retry, not guesses, when the list can't be read (#803)", async () => {
+  it.each([
+    ["an error", 502],
+    ["an answer with no list", 200],
+  ])("offers a retry, not guesses, on %s (#803)", async (_, status) => {
     const answers = [
-      new Response("{}", { status: 502 }),
+      new Response("{}", { status }),
       new Response('{"providers":["google"]}'),
     ]
     stubProviders(async () => answers.shift()!)
