@@ -10,7 +10,7 @@ import {
 } from "@hugeicons/core-free-icons"
 
 import { Button } from "@/components/ui/button"
-import { RETURN_TO_KEY, safeInternalPath } from "@/lib/auth"
+import { OAUTH_PROVIDERS, RETURN_TO_KEY, safeInternalPath } from "@/lib/auth"
 import { useAuth } from "@/hooks/use-auth"
 
 const PROVIDERS = [
@@ -26,6 +26,23 @@ function LoginForm() {
 
   const [pending, setPending] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+
+  // The providers this deployment has configured (#803); null until known. If that can't be read, offer them all: a
+  // sign-in that might work beats none.
+  const [available, setAvailable] = useState<readonly string[] | null>(null)
+  useEffect(() => {
+    let active = true
+    fetch("/api/auth/providers")
+      .then(async (res) => {
+        if (!res.ok) throw new Error("providers unavailable")
+        return ((await res.json()) as { providers: string[] }).providers
+      })
+      .catch(() => OAUTH_PROVIDERS)
+      .then((providers) => active && setAvailable(providers))
+    return () => {
+      active = false
+    }
+  }, [])
 
   // Already signed in? Skip the login screen.
   useEffect(() => {
@@ -55,7 +72,19 @@ function LoginForm() {
         </p>
       </div>
       <div className="flex w-full max-w-xs flex-col gap-3">
-        {PROVIDERS.map((p) => (
+        {available === null && (
+          <div
+            aria-hidden
+            data-testid="providers-loading"
+            className="h-10 animate-pulse rounded-md bg-muted"
+          />
+        )}
+        {available?.length === 0 && (
+          <p role="alert" className="text-center text-sm text-muted-foreground">
+            Sign-in is not available right now. Please try again later.
+          </p>
+        )}
+        {PROVIDERS.filter((p) => available?.includes(p.id)).map((p) => (
           <Button
             key={p.id}
             variant="outline"
