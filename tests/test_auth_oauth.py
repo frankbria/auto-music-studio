@@ -262,19 +262,31 @@ class TestExchangeCodeForUser:
             await exchange_code_for_user("google", "code", settings)
 
     @respx.mock
-    async def test_userinfo_missing_email_raises_oauth_error(self):
+    async def test_userinfo_missing_id_raises_oauth_error(self):
         """A provider userinfo payload missing a required field is an upstream
         failure (OAuthError → 502), not an uncaught KeyError → 500."""
         settings = _settings()
         respx.post(DISCORD_TOKEN_URL).mock(
             return_value=httpx.Response(200, json={"access_token": "tok", "token_type": "Bearer"})
         )
-        # Discord can return an account with no email.
-        respx.get(DISCORD_USERINFO_URL).mock(
-            return_value=httpx.Response(200, json={"id": "d-noemail", "username": "noemail"})
-        )
+        respx.get(DISCORD_USERINFO_URL).mock(return_value=httpx.Response(200, json={"username": "noid"}))
         with pytest.raises(OAuthError):
             await exchange_code_for_user("discord", "code", settings)
+
+    @respx.mock
+    @pytest.mark.parametrize("email", [{}, {"email": None}])
+    async def test_discord_account_with_no_email_is_never_verified(self, email):
+        """#813: a Discord account can have no email; the route refuses it with a reason, so it must not count as
+        verified whatever ``verified`` says."""
+        settings = _settings()
+        respx.post(DISCORD_TOKEN_URL).mock(
+            return_value=httpx.Response(200, json={"access_token": "tok", "token_type": "Bearer"})
+        )
+        respx.get(DISCORD_USERINFO_URL).mock(
+            return_value=httpx.Response(200, json={"id": "d-1", "username": "noemail", "verified": True, **email})
+        )
+        info = await exchange_code_for_user("discord", "code", settings)
+        assert (info.email, info.email_verified, info.name) == ("", False, "noemail")
 
     async def test_exchange_unknown_provider_raises(self):
         with pytest.raises(UnknownProviderError):

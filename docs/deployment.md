@@ -39,7 +39,7 @@ project's own servers are in the operator's runbook, not here. Replace `example.
    ```
    In `.env.docker` set at least: `ACEMUSIC_API_JWT_SECRET_KEY` (`openssl rand -hex 32`), `API_PORT`, `WEB_PORT` and
    `MONGO_PORT` bound to loopback (`127.0.0.1:8030` and so on), `ACEMUSIC_API_CORS_ALLOW_ORIGINS=https://example.com`,
-   Google OAuth (`ACEMUSIC_API_GOOGLE_*`, redirect `https://example.com/auth/callback/google`), and the Stripe
+   at least one sign-in provider ([Google or Discord](#sign-in-providers-803-813)), and the Stripe
    keys and prices if billing is on (success/cancel URLs on your domain). Every `ACEMUSIC_API_*` setting in the file
    reaches the API (#702).
 4. **First deploy.** Images are published to GHCR by CD on every green `main`; deploy one commit:
@@ -164,16 +164,57 @@ different schema entirely — and compose would silently load that one.) The API
 you put there takes effect without being listed in `compose.yaml` (#702). The workflow ships
 `compose.yaml` and `deploy.sh` on every deploy, so those are never edited in place.
 
+### Applying a change to .env.docker
+
+A container reads `.env.docker` when it is created, so `docker compose restart` keeps the old values. Recreate the one
+service, `api` or `web`, on the images that are already deployed. Without the three variables compose would look for a
+locally built image instead:
+
+```bash
+cd /opt/auto-music-studio   # your stack directory
+API_IMAGE=ghcr.io/<owner>/<repo>-api WEB_IMAGE=ghcr.io/<owner>/<repo>-web IMAGE_TAG="$(cat .deployed-tag)" \
+  docker compose --env-file .env.docker up -d --no-build --no-deps api
+```
+
+### Sign-in providers (#803, #813)
+
+The sign-in page shows a button for each provider whose three settings are all in `.env.docker`. `/auth/callback/...`
+is a page of the web app, so the redirect has no `/api/` in it. It must be the same, character for character, at the
+provider and in the file.
+
+**Google.** In the Google Cloud console, create an OAuth client of type *Web application* with the authorized redirect
+URI `https://example.com/auth/callback/google`, and set `ACEMUSIC_API_GOOGLE_CLIENT_ID`,
+`ACEMUSIC_API_GOOGLE_CLIENT_SECRET` and `ACEMUSIC_API_GOOGLE_REDIRECT_URI`.
+
+**Discord.**
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), press *New Application* and name it
+   what users should see on the consent screen.
+2. Open *OAuth2*. Under *Redirects* add `https://example.com/auth/callback/discord` and save. For production that is
+   `https://www.automusicstudio.com/auth/callback/discord`.
+3. Copy the *Client ID*, and press *Reset Secret* to get the *Client Secret*.
+4. Put them in `.env.docker` in the stack directory (production: `/opt/auto-music-studio/.env.docker`):
+   ```
+   ACEMUSIC_API_DISCORD_CLIENT_ID=<client id>
+   ACEMUSIC_API_DISCORD_CLIENT_SECRET=<client secret>
+   ACEMUSIC_API_DISCORD_REDIRECT_URI=https://www.automusicstudio.com/auth/callback/discord
+   ```
+5. [Apply the change](#applying-a-change-to-envdocker) to the `api` service.
+
+To check, the API logs `OAuth sign-in providers configured: google, discord` at start (names only), and
+`/api/v1/auth/providers` lists the same names. The app asks Discord for `identify email`; an account with no verified
+email is refused with a message saying so.
+
 ### Support contact (#339)
 
 `SUPPORT_CONTACT` in `.env.docker` is what `/support` shows, and every error page links there: an email address
-becomes a `mailto:` link, an `https://` URL a link. The web container reads it per request, so changing it needs a
-restart, not a rebuild. Unset, the page still explains how to get help.
+becomes a `mailto:` link, an `https://` URL a link. The web container reads it per request, so changing it needs the
+container [recreated](#applying-a-change-to-envdocker), not a rebuild. Unset, the page still explains how to get help.
 
 ### Terms and Privacy Policy (#805)
 
 `/terms` and `/privacy` render `web/content/legal/*.md`. The details of who runs the site come from `.env.docker`, read
-per request like the support contact:
+per request like the support contact ([apply a change](#applying-a-change-to-envdocker) to the `web` service):
 
 | Variable | Shown as | Example |
 | --- | --- | --- |

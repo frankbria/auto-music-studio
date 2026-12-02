@@ -165,6 +165,17 @@ def _mint_token_pair(user: User, settings: ApiSettings) -> tuple[str, str]:
     return _mint_access_token(user, settings), create_refresh_token()
 
 
+def _unverified_email_detail(info: oauth.OAuthUserInfo, settings: ApiSettings) -> str:
+    """Why the sign-in was refused and what to do about it; the web shows this as written (#813)."""
+    name = info.provider.capitalize()
+    if info.email:
+        reason = f"Your {name} account's email isn't verified. Verify it in {name}"
+    else:
+        reason = f"Your {name} account has no email address. Add and verify one in {name}"
+    others = [p.capitalize() for p in oauth.configured_providers(settings) if p != info.provider]
+    return f"{reason}, or continue with {others[0]}." if others else f"{reason}, then try again."
+
+
 @router.get("/providers", response_model=ProvidersResponse)
 def providers(request: Request) -> ProvidersResponse:
     """The sign-in providers that can start a login here; the web shows only these buttons (#803)."""
@@ -232,7 +243,7 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
         # account on it would let an attacker squat or hijack a victim's email.
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="The OAuth provider has not verified this email address.",
+            detail=_unverified_email_detail(info, settings),
         )
 
     # Upsert the user for this verified OAuth identity (US-8.4 owns the service;

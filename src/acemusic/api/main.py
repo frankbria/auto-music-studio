@@ -20,6 +20,7 @@ from acemusic import __version__
 from acemusic.runpod_client import RunPodClient
 
 from . import database, errors, observability
+from .auth import oauth
 from .errors import error_response
 from .exceptions import AccountSuspendedError, DuplicateIdentifierError, HandleConflictError
 from .routers import (
@@ -66,6 +67,8 @@ from .utils.user_rate_limit import UserRateLimitMiddleware, UserRateLimits
 
 API_V1_PREFIX = "/api/v1"
 
+logger = logging.getLogger(__name__)
+
 
 def _ensure_app_logging() -> None:
     """Make ``acemusic`` INFO logs visible when served (e.g. via uvicorn).
@@ -103,6 +106,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     async def lifespan(app_: FastAPI):
         client = await database.init_db(settings)
         app_.state.mongo_client = client
+        # Names only, so a provider that is missing its settings shows here rather than at someone's sign-in (#813).
+        logger.info("OAuth sign-in providers configured: %s", ", ".join(oauth.configured_providers(settings)) or "none")
         await moderation_service.reconcile_owner_stamps()
         # Start the background job processor (US-9.2) once the DB is up. It polls
         # for queued jobs and runs them in-process; disable it (or run a

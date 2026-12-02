@@ -25,6 +25,17 @@ describe("CallbackPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(detail)
   })
 
+  it("says what is wrong with the Discord account's email (#813)", async () => {
+    const detail =
+      "Your Discord account's email isn't verified. Verify it in Discord, or continue with Google."
+    completeLogin.mockRejectedValueOnce(new SignInRefusedError(detail))
+
+    render(<CallbackPage />)
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(detail)
+    expect(screen.getByRole("link", { name: "Back to sign in" })).toBeVisible()
+  })
+
   it("keeps other failures generic", async () => {
     completeLogin.mockRejectedValueOnce(new TypeError("Failed to fetch"))
 

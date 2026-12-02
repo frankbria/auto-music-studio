@@ -12,6 +12,7 @@ The ONLY thing mocked is the external OAuth provider HTTP performed inside
 ``acemusic.api.auth.oauth.exchange_code_for_user`` — never our own services.
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
@@ -109,6 +110,21 @@ class TestProviders:
     async def test_lists_every_configured_provider(self, client) -> None:
         resp = await client.get(f"{API_V1_PREFIX}/auth/providers")
         assert resp.json() == {"providers": ["google", "discord"]}
+
+
+class TestStartupLog:
+    @pytest.mark.parametrize(
+        ("update", "names"),
+        [({}, "google, discord"), ({"discord_client_secret": None}, "google"), ({"jwt_secret_key": None}, "none")],
+    )
+    async def test_names_the_configured_providers_and_no_values(self, settings, caplog, update, names) -> None:
+        """#813: a provider missing its settings shows in the logs at start."""
+        app = create_app(settings.model_copy(update={"job_processor_enabled": False, **update}))
+        with caplog.at_level(logging.INFO, logger="acemusic.api.main"):
+            async with app.router.lifespan_context(app):
+                pass
+        lines = [r.getMessage() for r in caplog.records if r.name == "acemusic.api.main"]
+        assert lines == [f"OAuth sign-in providers configured: {names}"]
 
 
 class TestLogin:
@@ -380,6 +396,40 @@ class TestCallback:
         assert resp.status_code == 403
         # No account is created on an unverified address.
         assert await User.find_one(User.email == "unverified@example.com") is None
+
+    @pytest.mark.parametrize(
+        ("email", "google", "detail"),
+        [
+            (
+                "d@example.com",
+                True,
+                "Your Discord account's email isn't verified. Verify it in Discord, or continue with Google.",
+            ),
+            (
+                "",
+                True,
+                "Your Discord account has no email address. Add and verify one in Discord, or continue with Google.",
+            ),
+            ("", False, "Your Discord account has no email address. Add and verify one in Discord, then try again."),
+        ],
+    )
+    async def test_an_unusable_discord_email_is_refused_with_what_to_do(
+        self, settings, monkeypatch, email, google, detail
+    ):
+        """#813: the web shows this text, and only names another sign-in this deployment offers."""
+        if not google:
+            settings = settings.model_copy(update={"google_client_id": None})
+        _fake_exchange(
+            monkeypatch,
+            OAuthUserInfo(provider="discord", oauth_id="d-u", email=email, name="U", email_verified=False),
+        )
+        async with _async_client(create_app(settings)) as client:
+            resp = await client.post(
+                f"{API_V1_PREFIX}/auth/callback/discord",
+                json={"code": "auth-code", "state": _bind_state(client, "discord", settings)},
+            )
+        assert (resp.status_code, resp.json()["detail"]) == (403, detail)
+        assert await User.find_all().count() == 0
 
     async def test_same_email_via_second_provider_links_to_one_account(self, client, settings, monkeypatch):
         """#111: the second provider signs into the same account rather than being refused.
