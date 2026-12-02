@@ -37,10 +37,13 @@ const PER_PAGE = 20
 export function WorkspacePanel({
   onNavigateWorkspaces,
   refreshKey,
+  allWorkspaces = false,
 }: {
   onNavigateWorkspaces?: () => void
   /** Bumped by the Create page on a completed generation to refetch clips (US-16.7). */
   refreshKey?: number
+  /** List every workspace's clips, not only the default one's (the Library page, #801). */
+  allWorkspaces?: boolean
 }) {
   const [search, setSearch] = useState("")
   const [filters, setFilters] = useState<ClipFilters>(EMPTY_FILTERS)
@@ -72,8 +75,8 @@ export function WorkspacePanel({
   }
 
   const { defaultWorkspace, loading: workspacesLoading } = useWorkspaces()
-  // Defer the clip fetch until a workspace is resolved, so we never fetch
-  // unscoped clips (across all workspaces). Gating on `defaultWorkspace` also
+  // Defer the clip fetch until a workspace is resolved, so a scoped panel never
+  // fetches unscoped clips (across all workspaces). Gating on `defaultWorkspace` also
   // covers the workspace-fetch-error and zero-workspace cases, where
   // `workspacesLoading` is false but the id is still unknown.
   const {
@@ -82,14 +85,14 @@ export function WorkspacePanel({
     error: clipsError,
   } = useClips(
     {
-      workspace_id: defaultWorkspace?.id,
+      workspace_id: allWorkspaces ? undefined : defaultWorkspace?.id,
       search: debouncedSearch,
       sort,
       page,
       per_page: PER_PAGE,
     },
     {
-      enabled: defaultWorkspace !== null,
+      enabled: allWorkspaces || defaultWorkspace !== null,
       // Combine the parent's generation refresh with local delete bumps so both
       // force a refetch through the same channel.
       refreshKey: (refreshKey ?? 0) + deleteBump,
@@ -105,7 +108,7 @@ export function WorkspacePanel({
     [data, filters, state.likedIds]
   )
 
-  const loading = workspacesLoading || clipsLoading
+  const loading = (!allWorkspaces && workspacesLoading) || clipsLoading
   const totalPages = data?.total_pages ?? 1
   // Use the live search term (not the debounced one) for the empty-state copy so
   // the wording is right immediately while a new search is still debouncing.
@@ -113,10 +116,12 @@ export function WorkspacePanel({
 
   return (
     <div data-testid="workspace-panel" className="flex h-full flex-col gap-3">
-      <WorkspaceBreadcrumb
-        workspace={defaultWorkspace}
-        onNavigate={onNavigateWorkspaces}
-      />
+      {!allWorkspaces && (
+        <WorkspaceBreadcrumb
+          workspace={defaultWorkspace}
+          onNavigate={onNavigateWorkspaces}
+        />
+      )}
       <ClipSearchInput value={search} onChange={onSearchChange} />
       <div className="flex items-center justify-between gap-2">
         <FiltersButton filters={filters} onFiltersChange={onFiltersChange} />

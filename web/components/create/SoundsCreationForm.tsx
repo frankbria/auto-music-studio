@@ -29,6 +29,7 @@ import {
 import { SELECT_CLASS } from "@/lib/constants/ui"
 import { GenerationProgress } from "@/components/create/GenerationProgress"
 import { GenerationError } from "@/components/create/GenerationError"
+import { NewClips } from "@/components/create/NewClips"
 
 const SOUND_TYPES = [
   { value: "one-shot", label: "One-Shot" },
@@ -233,9 +234,7 @@ export function SoundsCreationForm({
         />
       )}
       {generation.state.phase === "success" && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Your new clips are ready in the workspace.
-        </p>
+        <NewClips clipIds={generation.state.clipIds} />
       )}
       {generation.state.phase === "error" && (
         <GenerationError
