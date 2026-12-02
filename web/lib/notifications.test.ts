@@ -205,7 +205,7 @@ describe("toAppNotification (#537)", () => {
     ).toMatchObject({
       type: "system",
       message: 'Training failed for voice model "Alto". Error: Too short',
-      href: "/me",
+      href: "/me?tab=voices",
     })
     expect(
       toAppNotification(
