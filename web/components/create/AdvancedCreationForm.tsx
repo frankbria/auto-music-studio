@@ -26,6 +26,7 @@ import {
 import { useUndoableField } from "@/components/create/useUndoableField"
 import { GenerationProgress } from "@/components/create/GenerationProgress"
 import { GenerationError } from "@/components/create/GenerationError"
+import { NewClips } from "@/components/create/NewClips"
 import {
   AudioInputs,
   EMPTY_AUDIO_INPUTS,
@@ -382,9 +383,7 @@ export function AdvancedCreationForm({
         />
       )}
       {generation.state.phase === "success" && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Your new clips are ready in the workspace.
-        </p>
+        <NewClips clipIds={generation.state.clipIds} />
       )}
       {generation.state.phase === "error" && (
         <GenerationError
