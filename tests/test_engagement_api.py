@@ -403,6 +403,13 @@ class TestStaffPicks:
         assert await offered() == "surf rock at dusk"
         assert (await client.get(DISCOVER)).json()["clips"][0]["staff_pick_prompt"] is None
 
+        # A generation prompt can be longer than a pick's may be; what is offered has to be saveable as it is.
+        await Job.find_one(Job.user_id == admin.id).update({"$set": {"input_params.prompt": "a" * 2000}})
+        resp = await client.put(
+            f"{ADMIN}/{clip.id}/staff-pick", json={"prompt": await offered()}, headers=_auth(admin, settings)
+        )
+        assert resp.status_code == 200, resp.text
+
     async def test_a_private_pick_stays_out_of_the_listing(self, client, settings) -> None:
         admin = await _user(is_admin=True)
         private = await _clip(visibility=VisibilityState.PRIVATE)
