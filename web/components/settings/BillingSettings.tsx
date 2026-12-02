@@ -55,15 +55,18 @@ function formatDate(iso: string): string {
 
 export function BillingSettings({
   accessToken,
+  initialInterval = "month",
 }: {
   accessToken: string | null
+  /** The interval picked on the pricing page (#804). */
+  initialInterval?: BillingInterval
 }) {
   const [subscription, setSubscription] = useState<Subscription | null>(null)
   const [history, setHistory] = useState<BillingHistoryEntry[]>([])
   const [packs, setPacks] = useState<CreditPack[]>([])
   const [plans, setPlans] = useState<Plan[]>([])
   const [billingInterval, setBillingInterval] =
-    useState<BillingInterval>("month")
+    useState<BillingInterval>(initialInterval)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

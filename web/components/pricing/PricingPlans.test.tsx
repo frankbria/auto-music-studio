@@ -48,7 +48,7 @@ describe("PricingPlans (#804)", () => {
     expect(tile("Free").getByRole("link")).toHaveAttribute("href", "/create")
     expect(tile("Pro").getByRole("link")).toHaveAttribute(
       "href",
-      "/settings/billing"
+      "/settings/billing?interval=month"
     )
   })
 
@@ -61,6 +61,10 @@ describe("PricingPlans (#804)", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Annual" }))
 
     expect(tile("Pro").getByText("$228.00 / year")).toBeInTheDocument()
+    expect(tile("Pro").getByRole("link")).toHaveAttribute(
+      "href",
+      "/settings/billing?interval=year"
+    )
     expect(tile("Enterprise").getByText("Not available annually")).toBeVisible()
     expect(tile("Enterprise").queryByRole("link")).toBeNull()
   })

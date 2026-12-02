@@ -77,7 +77,9 @@ export function PricingPlans() {
             action={
               plan.available[activeInterval] && (
                 <Button asChild>
-                  <Link href={UPGRADE_URL}>Get {TIER_LABELS[plan.plan]}</Link>
+                  <Link href={`${UPGRADE_URL}?interval=${activeInterval}`}>
+                    Get {TIER_LABELS[plan.plan]}
+                  </Link>
                 </Button>
               )
             }

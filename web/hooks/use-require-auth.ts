@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "./use-auth"
 
 /**
- * Redirect to /login (preserving the intended path) once we know the visitor is
+ * Redirect to /login (preserving the intended path and query) once we know the visitor is
  * unauthenticated. Middleware already blocks the no-cookie case; this also
  * covers a present-but-expired session that fails to refresh.
  */
@@ -17,7 +17,9 @@ export function useRequireAuth() {
 
   useEffect(() => {
     if (!auth.isLoading && !auth.isAuthenticated) {
-      router.replace(`/login?from=${encodeURIComponent(pathname)}`)
+      // Read here rather than through useSearchParams, which would need a Suspense boundary on every guarded page.
+      const from = pathname + window.location.search
+      router.replace(`/login?from=${encodeURIComponent(from)}`)
     }
   }, [auth.isLoading, auth.isAuthenticated, pathname, router])
 
