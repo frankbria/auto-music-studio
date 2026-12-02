@@ -70,10 +70,22 @@ describe("LoginPage", () => {
     expect(screen.queryByRole("button")).toBeNull()
   })
 
-  it("offers every provider when the list can't be read (#803)", async () => {
-    stubProviders(async () => new Response("{}", { status: 502 }))
+  it("offers a retry, not guesses, when the list can't be read (#803)", async () => {
+    const answers = [
+      new Response("{}", { status: 502 }),
+      new Response('{"providers":["google"]}'),
+    ]
+    stubProviders(async () => answers.shift()!)
     renderLogin()
-    expect(await screen.findAllByRole("button")).toHaveLength(2)
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Try again" })
+    )
+
+    expect(
+      await screen.findByRole("button", { name: /Continue with Google/ })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("starts the OAuth flow for the chosen provider", async () => {

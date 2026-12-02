@@ -102,6 +102,10 @@ class TestProviders:
                 resp = await client.get(f"{API_V1_PREFIX}/auth/providers")
                 assert (resp.status_code, resp.json()) == (200, {"providers": ["google"]})
 
+    async def test_lists_none_when_no_login_could_be_signed(self, settings) -> None:
+        async with _async_client(create_app(settings.model_copy(update={"jwt_secret_key": None}))) as client:
+            assert (await client.get(f"{API_V1_PREFIX}/auth/providers")).json() == {"providers": []}
+
     async def test_lists_every_configured_provider(self, client) -> None:
         resp = await client.get(f"{API_V1_PREFIX}/auth/providers")
         assert resp.json() == {"providers": ["google", "discord"]}

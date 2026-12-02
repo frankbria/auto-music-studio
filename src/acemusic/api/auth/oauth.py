@@ -147,6 +147,8 @@ def _provider_config(provider: str, settings: ApiSettings) -> dict:
 
 def configured_providers(settings: ApiSettings) -> list[str]:
     """The supported providers whose credentials are all set, so a client only offers sign-ins that can start (#803)."""
+    if not settings.jwt_secret_key:
+        return []  # no login can start: the state token can't be signed
     configured = []
     for provider in SUPPORTED_PROVIDERS:
         try:
