@@ -19,6 +19,10 @@ describe("home page (#722)", () => {
       "href",
       "/explore"
     )
+    expect(screen.getByRole("link", { name: "Pricing" })).toHaveAttribute(
+      "href",
+      "/pricing"
+    )
     expect(screen.queryByText(/placeholder|scaffold/i)).not.toBeInTheDocument()
   })
 })

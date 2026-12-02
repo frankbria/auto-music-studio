@@ -1,9 +1,17 @@
 "use client"
 
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Loading03Icon, StarIcon } from "@hugeicons/core-free-icons"
 
+import {
+  FREE_MONTHLY_CREDITS,
+  IntervalToggle,
+  PAID_PLAN_FEATURES,
+  PlanPrice,
+  PlanTile,
+  offeredIntervals,
+} from "@/components/settings/PlanTiles"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -28,14 +36,7 @@ import {
   type Plan,
   type Subscription,
 } from "@/lib/billing"
-import {
-  ENTERPRISE_FEATURES,
-  FREE_FEATURES,
-  PRO_BENEFITS,
-  PRO_FEATURES,
-  TIER_LABELS,
-  toTier,
-} from "@/lib/tiers"
+import { FREE_FEATURES, PRO_BENEFITS, TIER_LABELS, toTier } from "@/lib/tiers"
 
 // US-26.3: the billing page. `UpgradeModal` and the out-of-credits prompt have linked
 // to /settings/billing since US-26.2, but the route did not exist — every one of those
@@ -50,89 +51,6 @@ function formatDate(iso: string): string {
     month: "short",
     day: "numeric",
   })
-}
-
-const FREE_MONTHLY_CREDITS = 50
-const BILLING_INTERVALS: BillingInterval[] = ["month", "year"]
-const INTERVAL_LABELS: Record<BillingInterval, string> = {
-  month: "Monthly",
-  year: "Annual",
-}
-
-function PlanPrice({
-  plan,
-  interval,
-}: {
-  plan: Plan
-  interval: BillingInterval
-}) {
-  const price = plan.prices[interval]
-  if (!plan.available[interval] || price === null) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        Not available {interval === "year" ? "annually" : "monthly"}
-      </p>
-    )
-  }
-  if (interval === "month") {
-    return (
-      <p className="text-lg font-semibold tabular-nums">
-        {formatAmount(price, plan.currency)} / month
-      </p>
-    )
-  }
-  const monthly = plan.prices.month
-  const discount = monthly ? Math.round((1 - price / (monthly * 12)) * 100) : 0
-  return (
-    <div>
-      <p className="text-lg font-semibold tabular-nums">
-        {formatAmount(price, plan.currency)} / year
-      </p>
-      <p className="text-xs text-muted-foreground tabular-nums">
-        {formatAmount(price / 12, plan.currency)}/mo
-        {discount > 0 && `, save ${discount}%`}
-      </p>
-    </div>
-  )
-}
-
-function PlanTile({
-  name,
-  isCurrent,
-  price,
-  monthlyCredits,
-  features,
-  action,
-}: {
-  name: string
-  isCurrent: boolean
-  price: ReactNode
-  monthlyCredits: number
-  features: string[]
-  action: ReactNode
-}) {
-  return (
-    <section
-      aria-label={`${name} plan`}
-      data-current={isCurrent || undefined}
-      className="flex flex-col gap-3 rounded-lg border border-border p-4 data-[current]:border-primary"
-    >
-      <h3 className="flex items-center gap-2 font-medium">
-        {name}
-        {isCurrent && <Badge>Current plan</Badge>}
-      </h3>
-      {price}
-      <p className="text-sm">
-        {monthlyCredits.toLocaleString()} credits / month
-      </p>
-      <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">
-        {features.map((feature) => (
-          <li key={feature}>{feature}</li>
-        ))}
-      </ul>
-      {action}
-    </section>
-  )
 }
 
 export function BillingSettings({
@@ -164,7 +82,7 @@ export function BillingSettings({
       fetchSubscription(accessToken),
       fetchBillingHistory(accessToken).catch(() => [] as BillingHistoryEntry[]),
       fetchCreditPacks(accessToken).catch(() => [] as CreditPack[]),
-      fetchPlans(accessToken).catch(() => [] as Plan[]),
+      fetchPlans().catch(() => [] as Plan[]),
     ])
       .then(([sub, entries, creditPacks, paidPlans]) => {
         if (!active) return
@@ -203,12 +121,7 @@ export function BillingSettings({
   const tierLabel = TIER_LABELS[tier]
   const billingEnabled = subscription?.billing_enabled !== false
   const showPlans = billingEnabled && plans.length > 0
-  const intervals = BILLING_INTERVALS.filter((i) =>
-    plans.some((plan) => plan.available[i])
-  )
-  const activeInterval = intervals.includes(billingInterval)
-    ? billingInterval
-    : (intervals[0] ?? "month")
+  const { intervals, activeInterval } = offeredIntervals(plans, billingInterval)
 
   if (loading) {
     return (
@@ -306,25 +219,11 @@ export function BillingSettings({
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
-            {intervals.length > 1 && (
-              <div
-                role="group"
-                aria-label="Billing interval"
-                className="inline-flex w-fit gap-1 rounded-md border border-border p-0.5"
-              >
-                {intervals.map((option) => (
-                  <Button
-                    key={option}
-                    size="sm"
-                    variant={option === activeInterval ? "secondary" : "ghost"}
-                    aria-pressed={option === activeInterval}
-                    onClick={() => setBillingInterval(option)}
-                  >
-                    {INTERVAL_LABELS[option]}
-                  </Button>
-                ))}
-              </div>
-            )}
+            <IntervalToggle
+              intervals={intervals}
+              active={activeInterval}
+              onChange={setBillingInterval}
+            />
             <div className="grid gap-3 sm:grid-cols-3">
               <PlanTile
                 name={TIER_LABELS.free}
@@ -345,11 +244,7 @@ export function BillingSettings({
                   isCurrent={tier === plan.plan}
                   price={<PlanPrice plan={plan} interval={activeInterval} />}
                   monthlyCredits={plan.monthly_credits}
-                  features={
-                    plan.plan === "enterprise"
-                      ? ENTERPRISE_FEATURES
-                      : PRO_FEATURES
-                  }
+                  features={PAID_PLAN_FEATURES[plan.plan]}
                   action={
                     !isPaid &&
                     plan.available[activeInterval] && (

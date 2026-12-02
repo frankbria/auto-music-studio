@@ -23,17 +23,13 @@ describe("fetchPlans (#695)", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonRes({ plans: [pro] }))
     vi.stubGlobal("fetch", fetchMock)
 
-    expect(await fetchPlans("tok")).toEqual([pro])
-    const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe("/api/billing/plans")
-    expect((init.headers as Record<string, string>).authorization).toBe(
-      "Bearer tok"
-    )
+    expect(await fetchPlans()).toEqual([pro])
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/billing/plans")
   })
 
   it("throws on a failed response", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonRes({}, 500)))
-    await expect(fetchPlans("tok")).rejects.toThrow(/plans/i)
+    await expect(fetchPlans()).rejects.toThrow(/plans/i)
   })
 })
 

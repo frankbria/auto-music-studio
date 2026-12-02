@@ -52,6 +52,21 @@ describe("Sidebar navigation (US-15.3)", () => {
     )
   })
 
+  it("links Pricing for a signed-out visitor only (#804)", async () => {
+    const { unmount } = renderSidebar()
+    expect(
+      await screen.findByRole("link", { name: "Pricing" })
+    ).toHaveAttribute("href", "/pricing")
+    unmount()
+
+    render(
+      <SignedIn>
+        <Sidebar />
+      </SignedIn>
+    )
+    expect(screen.queryByRole("link", { name: "Pricing" })).toBeNull()
+  })
+
   it("marks the active route and only the active route", () => {
     routerMock.pathname = "/explore"
     renderSidebar()

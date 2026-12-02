@@ -4,6 +4,7 @@
 ``POST /portal``        — Stripe Billing Portal: change card, cancel, read invoices
 ``GET  /subscription``  — what this musician's subscription currently is
 ``GET  /history``       — past charges (AC4)
+``GET  /plans``         — the paid plans and their prices; public (#804)
 ``POST /webhook``       — Stripe's event feed (AC5)
 
 Auth is per-endpoint rather than router-wide, because ``/webhook`` must be reachable
@@ -126,11 +127,9 @@ class PlansResponse(BaseModel):
 
 
 @router.get("/plans", response_model=PlansResponse)
-async def get_plans(
-    _: CurrentUser = Depends(get_current_user),
-    settings: ApiSettings = Depends(get_settings),
-) -> PlansResponse:
-    """The paid plans on offer (#695), served so the billing page shows what checkout charges."""
+async def get_plans(settings: ApiSettings = Depends(get_settings)) -> PlansResponse:
+    """The paid plans on offer (#695), served so the billing and pricing pages show what checkout charges. Public: a
+    visitor sees the prices before signing in (#804)."""
     return PlansResponse(
         plans=[
             PlanOffer(

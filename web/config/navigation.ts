@@ -8,6 +8,7 @@ import {
   Notification01Icon,
   Playlist01Icon,
   Search01Icon,
+  Tag01Icon,
   TestTube01Icon,
   TradeUpIcon,
   Upload01Icon,
@@ -49,6 +50,14 @@ export const mainNav: NavLinkItem[] = [
     icon: Upload01Icon,
   },
 ]
+
+/** Shown at the bottom of the sidebar to a signed-out visitor only (#804). */
+export const pricingNav: NavLinkItem = {
+  id: "pricing",
+  label: "Pricing",
+  href: "/pricing",
+  icon: Tag01Icon,
+}
 
 export const bottomNav: NavLinkItem[] = [
   { id: "labs", label: "Labs", href: "/labs", icon: TestTube01Icon },

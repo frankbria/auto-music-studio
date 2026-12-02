@@ -124,17 +124,14 @@ describe("billing proxy", () => {
     })
   })
 
-  it("proxies the plan catalogue (#695)", async () => {
+  it("proxies the plan catalogue, signed out too (#695, #804)", async () => {
     const plans = { plans: [{ plan: "pro", monthly_credits: 500 }] }
     const fetchMock = vi
       .fn()
       .mockResolvedValue(new Response(JSON.stringify(plans), { status: 200 }))
     vi.stubGlobal("fetch", fetchMock)
 
-    const res = await GET(
-      req("plans", { headers: { authorization: "Bearer t" } }),
-      params(["plans"])
-    )
+    const res = await GET(req("plans"), params(["plans"]))
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual(plans)

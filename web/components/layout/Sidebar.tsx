@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useContext, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -11,7 +11,13 @@ import {
 } from "@hugeicons/core-free-icons"
 
 import { LAYOUT } from "@/lib/constants/layout"
-import { bottomNav, mainNav, type NavLinkItem } from "@/config/navigation"
+import {
+  bottomNav,
+  mainNav,
+  pricingNav,
+  type NavLinkItem,
+} from "@/config/navigation"
+import { AuthContext } from "@/contexts/auth-context"
 import { useCredits } from "@/contexts/credits-context"
 import { useUnreadCount } from "@/contexts/notifications-context"
 import { formatCredits } from "@/lib/credits"
@@ -198,6 +204,9 @@ export function Sidebar() {
   const pathname = usePathname()
   const [expanded, setExpanded] = useState(false)
   const unreadCount = useUnreadCount()
+  // Read directly, not through useAuth, so the sidebar still renders outside an AuthProvider.
+  const auth = useContext(AuthContext)
+  const signedOut = !!auth && !auth.isLoading && !auth.isAuthenticated
 
   return (
     <aside
@@ -242,7 +251,7 @@ export function Sidebar() {
 
       <div className="flex flex-col gap-1">
         <CreditBalanceItem expanded={expanded} />
-        {bottomNav.map((item) => (
+        {(signedOut ? [pricingNav, ...bottomNav] : bottomNav).map((item) => (
           <NavLink
             key={item.id}
             item={item}

@@ -60,6 +60,9 @@ export default function HomePage() {
           <Button asChild size="lg" variant="outline">
             <Link href="/explore">Explore music</Link>
           </Button>
+          <Button asChild size="lg" variant="ghost">
+            <Link href="/pricing">Pricing</Link>
+          </Button>
         </div>
       </div>
     </div>
