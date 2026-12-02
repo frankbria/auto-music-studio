@@ -63,6 +63,8 @@ export type Clip = {
   share_count?: number
   /** Whether the signed-in viewer liked this clip (#656); public reads only. */
   viewer_liked?: boolean
+  /** The prompt an admin published with a staff pick (#802); public reads only. */
+  staff_pick_prompt?: string | null
   /**
    * Set by a moderator's "flag" action (US-27.3): the clip stays up with a
    * listener-visible label. Optional because mock/older reads omit it.

@@ -10,13 +10,17 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const engagement = (staffPickedAt: string | null) =>
+const engagement = (
+  staffPickedAt: string | null,
+  prompt: string | null = null
+) =>
   new Response(
     JSON.stringify({
       play_count: 12,
       like_count: 4,
       share_count: 2,
       staff_picked_at: staffPickedAt,
+      staff_pick_prompt: prompt,
     })
   )
 
@@ -54,6 +58,40 @@ describe("StaffPickControl (#656)", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("/api/admin/clips/c1/staff-pick")
     expect(fetchMock.mock.calls[1][1].method).toBe("PUT")
     expect(fetchMock.mock.calls[1][1].headers.authorization).toBe("Bearer tok")
+  })
+
+  it("starts from the admin's own prompt and publishes what they leave in it (#802)", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(engagement(null, "surf rock"))
+      .mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({ staff_picked_at: "2026-11-02T00:00:00Z" })
+          )
+      )
+    vi.stubGlobal("fetch", fetchMock)
+    renderControl()
+    const prompt = await screen.findByLabelText(/prompt to show/i)
+    expect(prompt).toHaveValue("surf rock")
+    expect(screen.queryByRole("button", { name: "Save prompt" })).toBeNull()
+
+    await userEvent.type(prompt, " at dusk")
+    await userEvent.click(
+      screen.getByRole("button", { name: "Make staff pick" })
+    )
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      prompt: "surf rock at dusk",
+    })
+
+    await userEvent.type(prompt, "!")
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Save prompt" })
+    )
+    expect(fetchMock.mock.calls[2][1].method).toBe("PUT")
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
+      prompt: "surf rock at dusk!",
+    })
   })
 
   it("keeps the pick as it was and says so when saving fails", async () => {

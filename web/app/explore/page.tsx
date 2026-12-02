@@ -7,7 +7,7 @@ import { TrendingSection } from "@/components/explore/TrendingSection"
 
 // Explore page (US-20.1): Genre Channels that deep-link into Search, and rows from the public discovery API (#651),
 // fetched client-side through the BFF. Trending, Staff Picks and Charts rank by recorded plays, likes, shares and
-// admin picks (#656).
+// admin picks (#656), and a row with nothing in it is left out; New Releases says so instead (#802).
 
 export const metadata: Metadata = {
   title: "Explore · Auto Music Studio",
@@ -21,18 +21,9 @@ export default function ExplorePage() {
       <h1 className="text-2xl font-semibold">Explore</h1>
       <TrendingSection />
       <GenreChannels />
-      <DiscoverSection
-        title="Staff Picks"
-        sort="staff_picks"
-        emptyText="No staff picks yet."
-      />
+      <DiscoverSection title="Staff Picks" sort="staff_picks" />
       <NewReleasesSection />
-      <DiscoverSection
-        title="Charts"
-        sort="popular"
-        ranked
-        emptyText="No plays yet."
-      />
+      <DiscoverSection title="Charts" sort="popular" ranked />
     </div>
   )
 }

@@ -76,6 +76,9 @@ class Clip(Document):
     share_count: int = 0
     #: #656: an admin's staff pick; Explore lists picks newest first.
     staff_picked_at: datetime | None = None
+    #: #802: the prompt an admin chose to show beside the pick on the landing page. Typed or confirmed by the admin,
+    #: never copied from a job on its own, so nobody's prompt is published unasked.
+    staff_pick_prompt: str | None = None
     # International Standard Recording Code (US-13.4). Identifies this *recording*;
     # minted (or reused) when the clip is first packaged into a release and shared
     # with that release. Globally unique via the partial index below — a recording

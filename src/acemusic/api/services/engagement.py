@@ -12,7 +12,7 @@ from beanie import PydanticObjectId
 from fastapi import HTTPException, status
 from pymongo.errors import DuplicateKeyError
 
-from ..models import Clip, ClipEngagement, EngagementKind, ModerationLogEntry
+from ..models import Clip, ClipEngagement, EngagementKind, Job, ModerationLogEntry
 from .clips import public_clip_filter
 from .common import coerce_object_id
 
@@ -86,12 +86,21 @@ async def get_clip(clip_id: str) -> Clip:
     return clip
 
 
-async def set_staff_pick(clip_id: str, picked: bool, actor_id: str) -> datetime | None:
+async def own_prompt(clip: Clip, admin_id: str) -> str | None:
+    """The prompt that made ``clip``, for the admin who made it; None for anyone else's song (#802)."""
+    if str(clip.user_id) != admin_id:
+        return None
+    job = await Job.find_one({"user_id": clip.user_id, "result.clip_ids": str(clip.id)})
+    return (job.input_params.get("prompt") or None) if job else None
+
+
+async def set_staff_pick(clip_id: str, picked: bool, actor_id: str, prompt: str | None = None) -> datetime | None:
     """Mark or unmark a clip as a staff pick, logged like every admin action; return its pick date (None when
-    unmarked). 404 for an unknown clip."""
+    unmarked). ``prompt`` is shown beside the pick on the landing page (#802). 404 for an unknown clip."""
     oid = coerce_object_id(clip_id)
     picked_at = datetime.now(timezone.utc) if picked else None
-    result = await Clip.find({"_id": oid}).update({"$set": {"staff_picked_at": picked_at}}) if oid else None
+    fields = {"staff_picked_at": picked_at, "staff_pick_prompt": prompt if picked else None}
+    result = await Clip.find({"_id": oid}).update({"$set": fields}) if oid else None
     if result is None or not result.matched_count:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found.")
     await ModerationLogEntry(

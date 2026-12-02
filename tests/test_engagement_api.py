@@ -16,7 +16,7 @@ from pymongo.errors import ExecutionTimeout
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
-from acemusic.api.models import Clip, ClipEngagement, ModerationLogEntry, VisibilityState, Workspace
+from acemusic.api.models import Clip, ClipEngagement, Job, ModerationLogEntry, VisibilityState, Workspace
 from acemusic.api.models.common import utcnow
 from acemusic.api.services import discovery, engagement
 from acemusic.api.settings import ApiSettings
@@ -341,6 +341,54 @@ class TestStaffPicks:
             ("staff_unpick", admin.id),
         ]
 
+    async def test_a_pick_publishes_the_prompt_the_admin_gave_until_it_is_unpicked(self, client, settings) -> None:
+        admin, clip = await _user(is_admin=True), await _clip()
+        url, headers = f"{ADMIN}/{clip.id}/staff-pick", _auth(admin, settings)
+
+        async def shown() -> str | None:
+            return (await client.get(DISCOVER)).json()["clips"][0]["staff_pick_prompt"]
+
+        await client.put(url, headers=headers, json={"prompt": "  warm lo-fi piano  "})
+        assert await shown() == "warm lo-fi piano"
+
+        await client.put(url, headers=headers)
+        assert await shown() is None
+
+        await client.put(url, headers=headers, json={"prompt": "again"})
+        await client.delete(url, headers=headers)
+        assert await shown() is None
+
+    async def test_an_overlong_prompt_is_refused(self, client, settings) -> None:
+        admin, clip = await _user(is_admin=True), await _clip()
+
+        resp = await client.put(
+            f"{ADMIN}/{clip.id}/staff-pick", headers=_auth(admin, settings), json={"prompt": "x" * 501}
+        )
+
+        assert resp.status_code == 422
+
+    async def test_only_the_admins_own_prompt_is_offered_to_start_from(self, client, settings) -> None:
+        """#802: one admin click must never publish what another user typed."""
+        admin, clip = await _user(is_admin=True), await _clip()
+        await Job(
+            user_id=clip.user_id,
+            workspace_id=clip.workspace_id,
+            job_type="generation",
+            input_params={"prompt": "surf rock at dusk"},
+            result={"clip_ids": [str(clip.id)]},
+        ).insert()
+
+        async def offered() -> str | None:
+            resp = await client.get(f"{ADMIN}/{clip.id}/engagement", headers=_auth(admin, settings))
+            return resp.json()["staff_pick_prompt"]
+
+        assert await offered() is None
+
+        await Clip.find_one(Clip.id == clip.id).update({"$set": {"user_id": admin.id}})
+        await Job.find_one(Job.user_id == clip.user_id).update({"$set": {"user_id": admin.id}})
+        assert await offered() == "surf rock at dusk"
+        assert (await client.get(DISCOVER)).json()["clips"][0]["staff_pick_prompt"] is None
+
     async def test_a_private_pick_stays_out_of_the_listing(self, client, settings) -> None:
         admin = await _user(is_admin=True)
         private = await _clip(visibility=VisibilityState.PRIVATE)
@@ -370,4 +418,10 @@ class TestAdminEngagement:
 
         resp = await client.get(f"{ADMIN}/{clip.id}/engagement", headers=_auth(admin, settings))
 
-        assert resp.json() == {"play_count": 0, "like_count": 0, "share_count": 1, "staff_picked_at": None}
+        assert resp.json() == {
+            "play_count": 0,
+            "like_count": 0,
+            "share_count": 1,
+            "staff_picked_at": None,
+            "staff_pick_prompt": None,
+        }

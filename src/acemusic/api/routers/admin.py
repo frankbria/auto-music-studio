@@ -20,7 +20,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
 from ..auth.dependencies import CurrentUser, get_settings, require_admin
 from ..models import ReportCategory
@@ -288,10 +288,19 @@ class StaffPickResponse(BaseModel):
     staff_picked_at: datetime | None
 
 
+class StaffPickRequest(BaseModel):
+    # #802: shown beside the pick on the landing page.
+    prompt: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+
+
 @router.put("/clips/{clip_id}/staff-pick", response_model=StaffPickResponse)
-async def pick_clip(clip_id: str, current: CurrentUser = Depends(require_admin)) -> StaffPickResponse:
-    """Mark a clip as a staff pick (#656); Explore lists public picks newest first. Picking again re-dates it."""
-    return StaffPickResponse(staff_picked_at=await engagement.set_staff_pick(clip_id, True, current.user_id))
+async def pick_clip(
+    clip_id: str, body: StaffPickRequest | None = None, current: CurrentUser = Depends(require_admin)
+) -> StaffPickResponse:
+    """Mark a clip as a staff pick (#656); Explore and the landing page list public picks newest first. Picking again
+    re-dates it and replaces its prompt."""
+    prompt = (body.prompt or None) if body else None
+    return StaffPickResponse(staff_picked_at=await engagement.set_staff_pick(clip_id, True, current.user_id, prompt))
 
 
 @router.delete("/clips/{clip_id}/staff-pick", response_model=StaffPickResponse)
@@ -307,16 +316,21 @@ class ClipEngagementResponse(BaseModel):
     like_count: int
     share_count: int
     staff_picked_at: datetime | None
+    #: #802: the prompt shown beside the pick, else the admin's own prompt for this song, to start from.
+    staff_pick_prompt: str | None
 
 
 @router.get("/clips/{clip_id}/engagement", response_model=ClipEngagementResponse)
-async def clip_engagement(clip_id: str) -> ClipEngagementResponse:
+async def clip_engagement(clip_id: str, current: CurrentUser = Depends(require_admin)) -> ClipEngagementResponse:
     clip = await engagement.get_clip(clip_id)
     return ClipEngagementResponse(
         play_count=clip.play_count,
         like_count=clip.like_count,
         share_count=clip.share_count,
         staff_picked_at=clip.staff_picked_at,
+        staff_pick_prompt=(
+            clip.staff_pick_prompt if clip.staff_picked_at else await engagement.own_prompt(clip, current.user_id)
+        ),
     )
 
 

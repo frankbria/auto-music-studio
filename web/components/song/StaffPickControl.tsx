@@ -5,6 +5,8 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { StarIcon } from "@hugeicons/core-free-icons"
 
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { useAuth } from "@/hooks/use-auth"
 import {
   getClipEngagement,
@@ -13,12 +15,14 @@ import {
 } from "@/lib/engagement"
 import { cn } from "@/lib/utils"
 
-// Admin-only song page control (#656): mark the song a staff pick for Explore, and see every count, shares
+// Admin-only song page control (#656): mark the song a staff pick for Explore and the landing page, with the prompt
+// shown beside it there (#802), and see every count, shares
 // included (shares are never shown publicly). Only rendered for an admin; the backend's require_admin guards it.
 
 export function StaffPickControl({ clipId }: { clipId: string }) {
   const { accessToken } = useAuth()
   const [engagement, setEngagement] = useState<ClipEngagement | null>(null)
+  const [prompt, setPrompt] = useState("")
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
 
@@ -26,7 +30,11 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
     if (!accessToken) return
     let active = true
     getClipEngagement(clipId, accessToken).then(
-      (loaded) => active && setEngagement(loaded),
+      (loaded) => {
+        if (!active) return
+        setEngagement(loaded)
+        setPrompt(loaded.staff_pick_prompt ?? "")
+      },
       () => active && setFailed(true)
     )
     return () => {
@@ -38,13 +46,17 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
 
   const picked = !!engagement?.staff_picked_at
 
-  const toggle = () => {
+  const save = (pick: boolean) => {
     if (!engagement) return
     setSaving(true)
     setFailed(false)
-    setStaffPick(clipId, !picked, accessToken)
+    setStaffPick(clipId, pick, accessToken, prompt)
       .then((staffPickedAt) =>
-        setEngagement({ ...engagement, staff_picked_at: staffPickedAt })
+        setEngagement({
+          ...engagement,
+          staff_picked_at: staffPickedAt,
+          staff_pick_prompt: prompt,
+        })
       )
       .catch(() => setFailed(true))
       .finally(() => setSaving(false))
@@ -63,7 +75,7 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
             variant={picked ? "default" : "outline"}
             aria-pressed={picked}
             disabled={saving}
-            onClick={toggle}
+            onClick={() => save(!picked)}
           >
             <HugeiconsIcon
               icon={StarIcon}
@@ -77,6 +89,32 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
             {engagement.share_count} shares
           </span>
         </>
+      )}
+      {engagement && (
+        <div className="flex basis-full flex-wrap items-end gap-2">
+          <div className="flex min-w-48 flex-1 flex-col gap-1">
+            <Label htmlFor="staff-pick-prompt">
+              Prompt to show on the home page (optional, public)
+            </Label>
+            <Input
+              id="staff-pick-prompt"
+              value={prompt}
+              maxLength={500}
+              disabled={saving}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </div>
+          {picked && prompt !== (engagement.staff_pick_prompt ?? "") && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => save(true)}
+            >
+              Save prompt
+            </Button>
+          )}
+        </div>
       )}
       {failed && (
         <span role="alert" className="text-destructive">
