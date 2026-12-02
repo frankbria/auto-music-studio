@@ -36,7 +36,11 @@ beforeEach(() => {
 
 describe("Sidebar navigation (US-15.3)", () => {
   it("renders every main destination as a link to the correct route", () => {
-    renderSidebar()
+    render(
+      <SignedIn>
+        <Sidebar />
+      </SignedIn>
+    )
     for (const item of mainNav) {
       const link = screen.getByRole("link", { name: item.label })
       expect(link).toHaveAttribute("href", item.href)
@@ -52,19 +56,46 @@ describe("Sidebar navigation (US-15.3)", () => {
     )
   })
 
-  it("links Pricing for a signed-out visitor only (#804)", async () => {
-    const { unmount } = renderSidebar()
-    expect(
-      await screen.findByRole("link", { name: "Pricing" })
-    ).toHaveAttribute("href", "/pricing")
-    unmount()
+  it("shows a signed-out visitor only what works without an account (#804, #808)", async () => {
+    routerMock.pathname = "/explore"
+    renderSidebar()
 
+    expect(
+      await screen.findByRole("link", { name: "Sign in" })
+    ).toHaveAttribute("href", "/login?from=%2Fexplore")
+    expect(
+      screen.getAllByRole("link").map((link) => link.getAttribute("aria-label"))
+    ).toEqual(["Home", "Explore", "Search", "Feed", "Pricing", "Sign in"])
+  })
+
+  it("shows neither Pricing nor Sign in once signed in (#804, #808)", () => {
     render(
       <SignedIn>
         <Sidebar />
       </SignedIn>
     )
     expect(screen.queryByRole("link", { name: "Pricing" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull()
+  })
+
+  it("offers a signed-out visitor Sign in and Help in the account menu, and no Log out (#808)", async () => {
+    window.history.replaceState(null, "", "/search?q=jazz")
+    const user = userEvent.setup()
+    renderSidebar()
+    await screen.findByRole("link", { name: "Sign in" })
+
+    await user.click(screen.getByRole("button", { name: "Open account menu" }))
+
+    expect(
+      (await screen.findAllByRole("menuitem")).map((item) => [
+        item.textContent,
+        item.getAttribute("href"),
+      ])
+    ).toEqual([
+      ["Sign in", "/login?from=%2Fsearch%3Fq%3Djazz"],
+      ["Help", "/help"],
+    ])
+    window.history.replaceState(null, "", "/")
   })
 
   it("marks the active route and only the active route", () => {
@@ -141,7 +172,11 @@ describe("Sidebar navigation (US-15.3)", () => {
 
   it("opens the profile dropdown with all account options", async () => {
     const user = userEvent.setup()
-    renderSidebar()
+    render(
+      <SignedIn>
+        <Sidebar />
+      </SignedIn>
+    )
 
     await user.click(screen.getByRole("button", { name: "Open account menu" }))
 

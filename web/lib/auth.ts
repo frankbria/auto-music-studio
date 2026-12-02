@@ -41,6 +41,13 @@ export function safeInternalPath(
   return fallback
 }
 
+/** The sign-in page, returning to `path` afterwards. The landing page has nothing to return to, so it goes to Create. */
+export function signInHref(path: string): string {
+  return path === "/" || path.startsWith("/login")
+    ? "/login"
+    : `/login?from=${encodeURIComponent(path)}`
+}
+
 /**
  * Base64url-decode a JWT's payload segment into its claims, or null if the
  * token is malformed. Unverified — trust is established server-side; callers use

@@ -3,6 +3,7 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { MusicNote01Icon } from "@hugeicons/core-free-icons"
 
 import { FeaturedSongs } from "@/components/explore/FeaturedSongs"
+import { SignInLink } from "@/components/layout/SignInLink"
 import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Button } from "@/components/ui/button"
 
@@ -36,6 +37,7 @@ export default function HomePage() {
             <h1 className="text-2xl font-bold tracking-tight">
               Auto Music Studio
             </h1>
+            <SignInLink />
           </div>
           <p className="text-lg leading-relaxed text-muted-foreground">
             Write, produce and release original music with AI. Start from a

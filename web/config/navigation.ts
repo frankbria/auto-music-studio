@@ -3,6 +3,7 @@ import {
   Compass01Icon,
   HomeIcon,
   LibraryIcon,
+  Login01Icon,
   MixerIcon,
   MusicNote01Icon,
   Notification01Icon,
@@ -21,11 +22,19 @@ export type NavLinkItem = {
   label: string
   href: string
   icon: IconSvgElement
+  /** Works without an account; the rest are left out of a signed-out visitor's sidebar (#808). */
+  public?: boolean
 }
 
 export const mainNav: NavLinkItem[] = [
-  { id: "home", label: "Home", href: "/", icon: HomeIcon },
-  { id: "explore", label: "Explore", href: "/explore", icon: Compass01Icon },
+  { id: "home", label: "Home", href: "/", icon: HomeIcon, public: true },
+  {
+    id: "explore",
+    label: "Explore",
+    href: "/explore",
+    icon: Compass01Icon,
+    public: true,
+  },
   { id: "create", label: "Create", href: "/create", icon: MusicNote01Icon },
   { id: "studio", label: "Studio", href: "/studio", icon: MixerIcon },
   { id: "library", label: "Library", href: "/me", icon: LibraryIcon },
@@ -35,8 +44,14 @@ export const mainNav: NavLinkItem[] = [
     href: "/playlists",
     icon: Playlist01Icon,
   },
-  { id: "search", label: "Search", href: "/search", icon: Search01Icon },
-  { id: "feed", label: "Feed", href: "/feed", icon: TradeUpIcon },
+  {
+    id: "search",
+    label: "Search",
+    href: "/search",
+    icon: Search01Icon,
+    public: true,
+  },
+  { id: "feed", label: "Feed", href: "/feed", icon: TradeUpIcon, public: true },
   {
     id: "notifications",
     label: "Notifications",
@@ -51,13 +66,11 @@ export const mainNav: NavLinkItem[] = [
   },
 ]
 
-/** Shown at the bottom of the sidebar to a signed-out visitor only (#804). */
-export const pricingNav: NavLinkItem = {
-  id: "pricing",
-  label: "Pricing",
-  href: "/pricing",
-  icon: Tag01Icon,
-}
+/** The bottom of a signed-out visitor's sidebar (#804, #808). The sidebar adds the page to return to. */
+export const signedOutNav: NavLinkItem[] = [
+  { id: "pricing", label: "Pricing", href: "/pricing", icon: Tag01Icon },
+  { id: "sign-in", label: "Sign in", href: "/login", icon: Login01Icon },
+]
 
 export const bottomNav: NavLinkItem[] = [
   { id: "labs", label: "Labs", href: "/labs", icon: TestTube01Icon },
