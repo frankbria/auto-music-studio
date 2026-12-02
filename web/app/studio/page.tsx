@@ -246,8 +246,8 @@ function StudioView() {
         <StudioHeader onMixdownComplete={() => setRefreshKey((n) => n + 1)} />
         <div className="px-4 pt-4 empty:hidden">
           <ProNotice capability="studio_editing">
-            You can arrange and play songs here on the Free plan. Exporting the
-            mix or a project for your DAW needs Pro.
+            You can try out an arrangement here on the Free plan. Exporting it,
+            as a mix or a project for your DAW, needs Pro.
           </ProNotice>
         </div>
         <StudioTimeline />

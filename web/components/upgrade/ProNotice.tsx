@@ -1,11 +1,9 @@
 "use client"
 
-import { useState, type ReactNode } from "react"
+import type { ReactNode } from "react"
 
-import { UpgradeModal } from "@/components/upgrade/UpgradeModal"
 import { Button } from "@/components/ui/button"
-import { useSubscriptionTier } from "@/hooks/use-subscription-tier"
-import { lockedFeature } from "@/lib/tiers"
+import { useProGate } from "@/hooks/use-pro-gate"
 
 /**
  * Tells a free user what on this page needs Pro before they try it (#809). The page itself stays open: the plan locks
@@ -19,9 +17,8 @@ export function ProNotice({
   capability: string
   children: ReactNode
 }) {
-  const { isFreeTier, isLoading } = useSubscriptionTier()
-  const [open, setOpen] = useState(false)
-  if (isLoading || !isFreeTier) return null
+  const { locked, guard, modal } = useProGate(capability)
+  if (!locked) return null
 
   return (
     <div
@@ -30,14 +27,10 @@ export function ProNotice({
       className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/50 p-3 text-sm"
     >
       <p className="min-w-48 flex-1">{children}</p>
-      <Button size="sm" onClick={() => setOpen(true)}>
+      <Button size="sm" onClick={() => guard(() => {})}>
         See what Pro adds
       </Button>
-      <UpgradeModal
-        feature={lockedFeature(capability)}
-        open={open}
-        onOpenChange={setOpen}
-      />
+      {modal}
     </div>
   )
 }

@@ -40,6 +40,11 @@ vi.mock("@/hooks/use-mastering-history", () => ({
 
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ accessToken: "tok" }) }))
 
+let isFreeTier = false
+vi.mock("@/hooks/use-subscription-tier", () => ({
+  useSubscriptionTier: () => ({ isFreeTier, isLoading: false }),
+}))
+
 const notify = vi.fn()
 vi.mock("@/contexts/notifications-context", () => ({ useNotify: () => notify }))
 
@@ -98,7 +103,10 @@ const readyPreviews: UseMasteringPreviews = {
   reload: vi.fn(),
 }
 
-afterEach(() => vi.clearAllMocks())
+afterEach(() => {
+  isFreeTier = false
+  vi.clearAllMocks()
+})
 
 describe("MasteringTab", () => {
   it("prompts to select a song when none is chosen", () => {
@@ -154,6 +162,21 @@ describe("MasteringTab", () => {
       service: "bakuage",
       format: "wav",
     })
+  })
+
+  it("offers a free user the upgrade instead of starting a master (#809)", async () => {
+    isFreeTier = true
+    jobState = { phase: "idle" }
+    previewsResult = readyPreviews
+    const user = userEvent.setup()
+    render(<MasteringTab selectedClip={clip("c1")} />)
+
+    await user.click(screen.getByRole("button", { name: /start mastering/i }))
+
+    expect(await screen.findByTestId("upgrade-modal")).toHaveTextContent(
+      "Mastering is a Pro feature"
+    )
+    expect(submit).not.toHaveBeenCalled()
   })
 
   it("shows progress while polling", () => {
