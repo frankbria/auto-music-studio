@@ -17,6 +17,7 @@ import { ReviewScreen } from "@/components/distribution/ReviewScreen"
 import { DistributionForm } from "@/components/release/DistributionForm"
 import { SelectedSongSummary } from "@/components/release/SelectedSongSummary"
 import { SongSelector } from "@/components/release/SongSelector"
+import { ProNotice } from "@/components/upgrade/ProNotice"
 import { useClip } from "@/hooks/use-clip"
 import { useRequireAuth } from "@/hooks/use-require-auth"
 
@@ -68,6 +69,10 @@ export function ReleasePageContent() {
   return (
     <div className="flex flex-col gap-6 p-8">
       <h1 className="text-2xl font-semibold">Mastering &amp; Distribution</h1>
+      <ProNotice capability="mastering">
+        Mastering a song and sending it to streaming platforms need Pro. On the
+        Free plan you can still fill in the release details and save a draft.
+      </ProNotice>
 
       {/* Header: song selector or selected-song summary. */}
       {showSelector ? (

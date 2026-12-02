@@ -24,6 +24,8 @@ export type NavLinkItem = {
   icon: IconSvgElement
   /** Works without an account; the rest are left out of a signed-out visitor's sidebar (#808). */
   public?: boolean
+  /** Its main actions need a paid plan, so a free user's sidebar marks it (#809). */
+  pro?: boolean
 }
 
 export const mainNav: NavLinkItem[] = [
@@ -36,7 +38,7 @@ export const mainNav: NavLinkItem[] = [
     public: true,
   },
   { id: "create", label: "Create", href: "/create", icon: MusicNote01Icon },
-  { id: "studio", label: "Studio", href: "/studio", icon: MixerIcon },
+  { id: "studio", label: "Studio", href: "/studio", icon: MixerIcon, pro: true },
   { id: "library", label: "Library", href: "/me", icon: LibraryIcon },
   {
     id: "playlists",
@@ -63,6 +65,7 @@ export const mainNav: NavLinkItem[] = [
     label: "Mastering & Distribution",
     href: "/release",
     icon: Upload01Icon,
+    pro: true,
   },
 ]
 
