@@ -70,13 +70,18 @@ async function open(path, { signedIn = false } = {}) {
 }
 
 async function assertFits(page) {
-  // <main> scrolls on its own, so the document alone would hide an overflow inside it.
-  const overflow = await page.evaluate(() =>
-    [document.documentElement, document.querySelector("main")].map(
-      (el) => el.scrollWidth - el.clientWidth
-    )
+  // Not only the document: <main> and panes inside it scroll on their own, so each hides an overflow from its parent.
+  const overflowing = await page.evaluate(() =>
+    [document.documentElement, ...document.querySelectorAll("main, main *")]
+      .filter(
+        (el) =>
+          el.scrollWidth > el.clientWidth &&
+          (el === document.documentElement ||
+            /auto|scroll/.test(getComputedStyle(el).overflowX))
+      )
+      .map((el) => `${el.tagName} ${el.className}`)
   )
-  assert.deepEqual(overflow, [0, 0], "horizontal scroll (document, main)")
+  assert.deepEqual(overflowing, [], "horizontal scroll")
   assert.equal(await page.getByTestId("app-sidebar").isVisible(), false)
   const tabs = await page.getByTestId("app-tabbar").boundingBox()
   const playbar = await page.getByTestId("app-playbar").boundingBox()
