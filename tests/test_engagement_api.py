@@ -18,6 +18,7 @@ from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import Clip, ClipEngagement, Job, ModerationLogEntry, VisibilityState, Workspace
 from acemusic.api.models.common import utcnow
+from acemusic.api.models.screening import Rule, ScreeningRulesDocument
 from acemusic.api.services import discovery, engagement
 from acemusic.api.settings import ApiSettings
 from tests.users import make_user
@@ -366,6 +367,19 @@ class TestStaffPicks:
         )
 
         assert resp.status_code == 422
+
+    async def test_a_blocked_prompt_is_refused_and_picks_nothing(self, client, settings) -> None:
+        await ScreeningRulesDocument(
+            rules=[Rule(term="forbiddenword", category="hate_speech", action="block")]
+        ).insert()
+        admin, clip = await _user(is_admin=True), await _clip()
+
+        resp = await client.put(
+            f"{ADMIN}/{clip.id}/staff-pick", headers=_auth(admin, settings), json={"prompt": "a forbiddenword song"}
+        )
+
+        assert resp.status_code == 422
+        assert await _ids(client, sort="staff_picks") == []
 
     async def test_only_the_admins_own_prompt_is_offered_to_start_from(self, client, settings) -> None:
         """#802: one admin click must never publish what another user typed."""

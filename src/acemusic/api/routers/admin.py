@@ -300,6 +300,7 @@ async def pick_clip(
     """Mark a clip as a staff pick (#656); Explore and the landing page list public picks newest first. Picking again
     re-dates it and replaces its prompt."""
     prompt = (body.prompt or None) if body else None
+    await screening.enforce(prompt, saving=True)
     return StaffPickResponse(staff_picked_at=await engagement.set_staff_pick(clip_id, True, current.user_id, prompt))
 
 

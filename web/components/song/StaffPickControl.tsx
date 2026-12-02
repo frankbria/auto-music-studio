@@ -94,7 +94,8 @@ export function StaffPickControl({ clipId }: { clipId: string }) {
         <div className="flex basis-full flex-wrap items-end gap-2">
           <div className="flex min-w-48 flex-1 flex-col gap-1">
             <Label htmlFor="staff-pick-prompt">
-              Prompt to show on the home page (optional, public)
+              Prompt to show on the home page (public; empty keeps the song off
+              it)
             </Label>
             <Input
               id="staff-pick-prompt"

@@ -12,9 +12,12 @@ import { fetchPublicClips } from "@/lib/discover"
 import type { Clip } from "@/lib/workspace-clips"
 
 const FEATURED_LIMIT = 4
+// shortcut: picks are filtered here, so a suitable one past the newest 50 (the API's page cap) isn't found.
+const PICKS_READ = 50
 
 /**
- * The newest staff picks on the landing page, playable signed out, each with the prompt its admin published (#802).
+ * The newest staff picks that have a published prompt, playable signed out on the landing page (#802). A pick without
+ * a prompt stays on Explore only.
  * Nothing renders until there are picks: the page reads complete without them.
  */
 export function FeaturedSongs() {
@@ -23,9 +26,14 @@ export function FeaturedSongs() {
 
   useEffect(() => {
     let active = true
-    fetchPublicClips({ sort: "staff_picks", limit: FEATURED_LIMIT }).then(
+    fetchPublicClips({ sort: "staff_picks", limit: PICKS_READ }).then(
       (page) =>
-        active && setClips(page.clips.filter((c) => !c.content_warning)),
+        active &&
+        setClips(
+          page.clips
+            .filter((c) => c.staff_pick_prompt && !c.content_warning)
+            .slice(0, FEATURED_LIMIT)
+        ),
       () => {} // a marketing extra: the page stands without it
     )
     return () => {
@@ -72,17 +80,9 @@ export function FeaturedSongs() {
                     </span>
                   )}
                 </div>
-                {clip.staff_pick_prompt ? (
-                  <p className="text-sm text-muted-foreground">
-                    Prompt: &ldquo;{clip.staff_pick_prompt}&rdquo;
-                  </p>
-                ) : (
-                  clip.style_tags.length > 0 && (
-                    <p className="text-sm text-muted-foreground">
-                      {clip.style_tags.join(", ")}
-                    </p>
-                  )
-                )}
+                <p className="text-sm text-muted-foreground">
+                  Prompt: &ldquo;{clip.staff_pick_prompt}&rdquo;
+                </p>
               </div>
             </li>
           )
