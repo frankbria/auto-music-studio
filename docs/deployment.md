@@ -223,7 +223,9 @@ per request like the support contact ([apply a change](#applying-a-change-to-env
 | `LEGAL_GOVERNING_LAW` | "governed by the laws of ..." | `the State of Arizona, USA` |
 | `LEGAL_EFFECTIVE_DATE` | "Last updated" on both pages | `January 1, 2027` |
 
-Unset, the last three show as "[to be confirmed]". To change the text itself, edit the Markdown and deploy.
+**Set all four before launch**, and have the text checked: the sign-in page links to both pages as binding. Unset, the
+last three show as "[to be confirmed]". To change the text itself, edit the Markdown and deploy. The renderer knows
+headings (`#`, `##`), `-` lists, `**bold**` and one-line paragraphs only (`web/components/legal/LegalText.tsx`).
 
 ### Staging (#699)
 
