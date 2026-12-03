@@ -267,9 +267,8 @@ def _coerce_bool(value: object) -> bool:
 def _require_field(provider: str, data: dict, key: str) -> object:
     """Return ``data[key]`` or raise :class:`OAuthError` if the provider omitted it.
 
-    Provider userinfo is an upstream surface we don't control (e.g. Discord may
-    return an account with no ``email``); a missing required field is an upstream
-    failure (→ 502), not a server bug (→ 500).
+    Provider userinfo is an upstream surface we don't control; a missing required
+    field is an upstream failure (→ 502), not a server bug (→ 500).
     """
     value = data.get(key)
     if value is None or value == "":
@@ -294,14 +293,16 @@ def _normalize_userinfo(provider: str, data: dict) -> OAuthUserInfo:
             name=data.get("name") or str(email),
             email_verified=_coerce_bool(data.get("email_verified")),
         )
-    email = _require_field("discord", data, "email")
-    name = data.get("global_name") or data.get("username") or str(email)
+    # A Discord account made with a phone number has no email. That is the user's to fix, not an upstream failure, so it
+    # comes back as an empty, unverified address for the route to refuse with a reason (#813).
+    email = str(data.get("email") or "")
+    name = data.get("global_name") or data.get("username") or email
     return OAuthUserInfo(
         provider="discord",
         oauth_id=str(_require_field("discord", data, "id")),
-        email=str(email),
+        email=email,
         name=name,
-        email_verified=_coerce_bool(data.get("verified")),
+        email_verified=bool(email) and _coerce_bool(data.get("verified")),
     )
 
 
