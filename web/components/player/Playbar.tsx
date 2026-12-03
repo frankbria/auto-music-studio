@@ -27,9 +27,12 @@ export function Playbar() {
       <footer
         data-testid="app-playbar"
         aria-label="Player"
-        style={{ height: "var(--playbar-height)" }}
+        style={{
+          height: "var(--playbar-height)",
+          bottom: "var(--tabbar-height)",
+        }}
         // z-50 written literally (matching LAYOUT.z.playbar) so Tailwind emits it.
-        className="fixed inset-x-0 bottom-0 z-50 flex items-center gap-4 border-t border-border bg-background/95 px-4 backdrop-blur"
+        className="fixed inset-x-0 z-50 flex items-center gap-4 border-t border-border bg-background/95 px-4 backdrop-blur"
       >
         {/* Left: song info */}
         <div className="hidden w-[22%] min-w-0 sm:block">

@@ -15,6 +15,7 @@ import { useGeneration } from "@/hooks/use-generation"
 import { useModelSelection } from "@/contexts/model-selection-context"
 import { submitGeneration } from "@/lib/generate"
 import { InspirationTags } from "@/components/create/InspirationTags"
+import { CreateActions } from "@/components/create/CreateActions"
 import { GenerationProgress } from "@/components/create/GenerationProgress"
 import { GenerationError } from "@/components/create/GenerationError"
 import { NewClips } from "@/components/create/NewClips"
@@ -200,7 +201,7 @@ export function SimpleCreationForm({
         />
       )}
 
-      <div className="flex items-center gap-2">
+      <CreateActions>
         <Button
           variant="brand"
           type="button"
@@ -221,7 +222,7 @@ export function SimpleCreationForm({
         >
           Clear all
         </Button>
-      </div>
+      </CreateActions>
     </div>
   )
 }

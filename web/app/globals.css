@@ -138,6 +138,18 @@
   }
 }
 
+/* Below md the sidebar becomes a tab bar under the playbar (#810). Both bars are fixed, so the page reserves their
+   combined height. */
+:root {
+  --tabbar-height: 0px;
+  --bottom-bars-height: calc(var(--playbar-height) + var(--tabbar-height));
+}
+@media (width < 48rem) {
+  :root {
+    --tabbar-height: 56px;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

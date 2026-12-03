@@ -24,6 +24,7 @@ import {
   type MoreOptions,
 } from "@/components/create/MoreOptionsSection"
 import { useUndoableField } from "@/components/create/useUndoableField"
+import { CreateActions } from "@/components/create/CreateActions"
 import { GenerationProgress } from "@/components/create/GenerationProgress"
 import { GenerationError } from "@/components/create/GenerationError"
 import { NewClips } from "@/components/create/NewClips"
@@ -393,7 +394,7 @@ export function AdvancedCreationForm({
         />
       )}
 
-      <div className="flex items-center gap-2">
+      <CreateActions>
         <Button
           variant="brand"
           type="button"
@@ -414,7 +415,7 @@ export function AdvancedCreationForm({
         >
           Clear all
         </Button>
-      </div>
+      </CreateActions>
     </div>
   )
 }

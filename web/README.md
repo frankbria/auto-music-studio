@@ -31,12 +31,15 @@ regeneration is.
 
 ### What CI runs
 
-The `web` job runs `npm ci`, then `typecheck`, `lint`, `test`, and `build`. Run the same
-four locally before pushing:
+The `web` job runs `npm ci`, then `typecheck`, `lint`, `test`, `build`, and `test:phone`. Run
+the same five locally before pushing:
 
 ```bash
-npm run typecheck && npm run lint && npm test && npm run build
+npm run typecheck && npm run lint && npm test && npm run build && npm run test:phone
 ```
+
+`npm run test:phone` (`e2e/phone-layout.mjs`, #810) opens the built app at 375px in the installed Chrome (or
+`CHROME_PATH`) and checks `/`, `/login` and `/create` for horizontal scroll and an on-screen Create button.
 
 `npm test` is the load-bearing one. A mismatched `react` / `react-dom` pair (both are
 pinned exactly) passes typecheck, lint, *and* `next build`, and fails only under vitest —
@@ -60,7 +63,9 @@ The four-zone shell lives in `components/layout/` and wraps every route via
 
 - `AppShell` — flex container: `Sidebar` + `<main>` (route content) + optional
   `RightPanel`. Reserves bottom space for the playbar.
-- `Sidebar` — 64px collapsed icon bar (nav icons arrive in US-15.3).
+- `Sidebar` — 64px collapsed icon bar (nav icons arrive in US-15.3). Hidden below `md`.
+- `MobileNav` — the phone navigation below `md` (#810): a bottom tab bar under the playbar, with the remaining
+  destinations and the account menu in its last tab. `--tabbar-height` in `app/globals.css` is 0 from `md` up.
 - `RightPanel` — 320px contextual panel, hidden below `lg` (1024px). Render
   content into it by passing `rightPanel` to `AppShell`.
 - `BottomPlaybar` — fixed bottom bar; rendered in `app/layout.tsx` as a sibling
