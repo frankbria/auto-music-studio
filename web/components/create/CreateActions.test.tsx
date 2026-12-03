@@ -1,0 +1,42 @@
+import { render, screen } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { CreateActions } from "@/components/create/CreateActions"
+import type { CreditsState } from "@/contexts/credits-context"
+
+let state: CreditsState
+vi.mock("@/contexts/credits-context", () => ({
+  useCredits: () => ({ state, refresh: vi.fn() }),
+}))
+
+const withBalance = (balance: number): CreditsState => ({
+  phase: "ready",
+  balance: { balance, tier: "free", upgrade_url: "/settings/billing" },
+})
+
+describe("CreateActions cost (#811)", () => {
+  beforeEach(() => {
+    state = { phase: "loading" }
+  })
+
+  it("says what Create costs and what is left", () => {
+    state = withBalance(9)
+    render(<CreateActions>x</CreateActions>)
+    expect(screen.getByText("1 credit, 9 left")).toBeInTheDocument()
+    expect(screen.queryByRole("link")).toBeNull()
+  })
+
+  it("points at more credits when the balance is short", () => {
+    state = withBalance(0.5)
+    render(<CreateActions>x</CreateActions>)
+    expect(screen.getByText(/1 credit, 0.5 left/)).toBeInTheDocument()
+    expect(
+      screen.getByRole("link", { name: "Get more credits" })
+    ).toHaveAttribute("href", "/settings/billing")
+  })
+
+  it("shows no number before the balance is known", () => {
+    render(<CreateActions>x</CreateActions>)
+    expect(screen.queryByText(/credit/)).toBeNull()
+  })
+})

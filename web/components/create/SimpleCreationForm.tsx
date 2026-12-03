@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Add01Icon } from "@hugeicons/core-free-icons"
@@ -16,6 +16,7 @@ import { useModelSelection } from "@/contexts/model-selection-context"
 import { submitGeneration } from "@/lib/generate"
 import { InspirationTags } from "@/components/create/InspirationTags"
 import { CreateActions } from "@/components/create/CreateActions"
+import { ExamplePrompts } from "@/components/create/ExamplePrompts"
 import { GenerationProgress } from "@/components/create/GenerationProgress"
 import { GenerationError } from "@/components/create/GenerationError"
 import { NewClips } from "@/components/create/NewClips"
@@ -49,6 +50,7 @@ export function SimpleCreationForm({
   const generation = useGeneration({ onComplete: onGenerated })
 
   const [description, setDescription] = useState("")
+  const descriptionRef = useRef<HTMLTextAreaElement>(null)
   const [instrumental, setInstrumental] = useState(false)
   const [lyrics, setLyrics] = useState("")
   const [showLyrics, setShowLyrics] = useState(false)
@@ -123,6 +125,7 @@ export function SimpleCreationForm({
         <Label htmlFor="song-description">Song description</Label>
         <Textarea
           id="song-description"
+          ref={descriptionRef}
           rows={4}
           placeholder="Describe the song you want to create..."
           value={description}
@@ -135,6 +138,15 @@ export function SimpleCreationForm({
           id="song-description-error"
           message={missingText ? MISSING_TEXT : null}
         />
+        {description === "" && (
+          <ExamplePrompts
+            onPick={(prompt) => {
+              setDescription(prompt)
+              // The chips go once the box is filled, so focus moves to the text to edit.
+              descriptionRef.current?.focus()
+            }}
+          />
+        )}
       </div>
 
       {showLyrics && (

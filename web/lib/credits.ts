@@ -12,6 +12,9 @@ export type CreditBalance = {
   upgrade_url: string
 }
 
+/** Credits one song or sound costs: SONG_COST and SOUND_COST in src/acemusic/api/services/credits.py, which bills it. */
+export const GENERATION_COST = 1
+
 /** How far a quote is above the balance, or null when it is covered or the balance isn't known yet (#739). */
 export function creditShortfall(
   cost: number,

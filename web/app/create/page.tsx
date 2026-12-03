@@ -8,6 +8,7 @@ import { useRequireAuth } from "@/hooks/use-require-auth"
 import { SimpleCreationForm } from "@/components/create/SimpleCreationForm"
 import { AdvancedCreationForm } from "@/components/create/AdvancedCreationForm"
 import { SoundsCreationForm } from "@/components/create/SoundsCreationForm"
+import { FirstRunHint } from "@/components/create/FirstRunHint"
 import { ModelSelector } from "@/components/create/ModelSelector"
 import { WorkspacePanel } from "@/components/workspace/WorkspacePanel"
 import { ModelSelectionProvider } from "@/contexts/model-selection-context"
@@ -65,6 +66,7 @@ function CreatePageBody() {
             </div>
             <ModelSelector />
           </div>
+          <FirstRunHint refreshKey={refreshKey} />
           <Tabs defaultValue="simple">
             <TabsList>
               <TabsTrigger value="simple">Simple</TabsTrigger>

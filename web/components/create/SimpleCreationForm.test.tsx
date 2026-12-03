@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -85,6 +85,42 @@ describe("SimpleCreationForm", () => {
     expect(screen.queryByText(/Describe the song, or add lyrics/)).toBeNull()
   })
 
+  it("fills the box from an example, ready to edit and create (#811)", async () => {
+    const user = userEvent.setup()
+    render(<SimpleCreationForm />)
+    const description = screen.getByLabelText("Song description")
+    const examples = screen.getByRole("group", { name: "Example descriptions" })
+    const [example] = within(examples).getAllByRole("button")
+    const text = example.textContent
+
+    await user.click(description)
+    await user.click(example)
+
+    expect(description).toHaveValue(text)
+    expect(description).toHaveFocus()
+    expect(createButton()).toBeEnabled()
+    expect(examples).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Clear all" }))
+    expect(
+      screen.getByRole("group", { name: "Example descriptions" })
+    ).toBeInTheDocument()
+  })
+
+  it("keeps focus in the empty box while an example is being pressed (#811)", async () => {
+    const user = userEvent.setup()
+    render(<SimpleCreationForm />)
+    const description = screen.getByLabelText("Song description")
+    await user.click(description)
+    const [example] = within(
+      screen.getByRole("group", { name: "Example descriptions" })
+    ).getAllByRole("button")
+
+    await user.pointer({ keys: "[MouseLeft>]", target: example })
+
+    expect(screen.queryByText(/Describe the song, or add lyrics/)).toBeNull()
+  })
+
   function createButton() {
     return screen.getByRole("button", { name: /^creat/i })
   }
@@ -162,7 +198,9 @@ describe("SimpleCreationForm", () => {
       "tok",
       "base"
     )
-    expect(await screen.findByText(/your 2 new clips are below/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/your 2 new clips are below/i)
+    ).toBeInTheDocument()
     expect(onGenerated).toHaveBeenCalledOnce()
   })
 
