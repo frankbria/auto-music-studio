@@ -26,6 +26,9 @@ const ALLOWED = new Set([
   "plans",
 ])
 
+// The plans are public: /pricing shows them signed out (#804).
+const PUBLIC = new Set(["plans"])
+
 async function proxy(
   request: NextRequest,
   method: "GET" | "POST",
@@ -37,7 +40,7 @@ async function proxy(
   }
 
   const auth = request.headers.get("authorization")
-  if (!auth) {
+  if (!auth && !PUBLIC.has(segment)) {
     return NextResponse.json({ detail: "Not authenticated." }, { status: 401 })
   }
 
@@ -48,7 +51,10 @@ async function proxy(
   // directly) passed, because neither exercised this hop.
   const init: RequestInit = {
     method,
-    headers: { authorization: auth, accept: "application/json" },
+    headers: {
+      accept: "application/json",
+      ...(auth ? { authorization: auth } : {}),
+    },
   }
   if (method === "POST") {
     const body = await readTextCapped(request)

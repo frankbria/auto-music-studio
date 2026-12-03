@@ -1,6 +1,7 @@
 "use client"
 
 import { Suspense, useCallback, useEffect, useState } from "react"
+import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
@@ -70,7 +71,10 @@ function LoginForm() {
       <div className="flex flex-col items-center gap-1 text-center">
         <h1 className="text-2xl font-semibold">Sign in to Auto Music Studio</h1>
         <p className="text-sm text-muted-foreground">
-          Start creating music in seconds.
+          Free to start, no card needed.{" "}
+          <Link href="/pricing" className="underline">
+            See pricing
+          </Link>
         </p>
       </div>
       <div className="flex w-full max-w-xs flex-col gap-3">

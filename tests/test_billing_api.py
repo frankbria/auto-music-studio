@@ -1464,9 +1464,8 @@ class TestPlans:
         await _post_event_at(client, "customer.subscription.updated", back_to_pro, "evt_plan_2", 1_700_000_100)
         assert (await User.get(user.id)).subscription_tier == "pro"
 
-    async def test_plans_lists_prices_credits_and_availability(self, client, settings) -> None:
-        user = await _subscriber("plans-list@example.com")
-        resp = await client.get(f"{API_V1_PREFIX}/billing/plans", headers=_auth_headers(user, settings))
+    async def test_plans_lists_prices_credits_and_availability_signed_out(self, client) -> None:
+        resp = await client.get(f"{API_V1_PREFIX}/billing/plans")
         assert resp.status_code == 200
         plans = {p["plan"]: p for p in resp.json()["plans"]}
         assert plans["pro"]["prices"] == {"month": 24.0, "year": 228.0}

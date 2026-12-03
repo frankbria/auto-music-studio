@@ -78,9 +78,9 @@ export async function fetchCreditPacks(token: string): Promise<CreditPack[]> {
   return body.packs ?? []
 }
 
-export async function fetchPlans(token: string): Promise<Plan[]> {
+/** Public: the pricing page reads it signed out (#804). */
+export async function fetchPlans(): Promise<Plan[]> {
   const res = await fetch("/api/billing/plans", {
-    headers: authHeaders(token),
     signal: AbortSignal.timeout(8000),
   })
   if (!res.ok) throw new Error("Could not load plans.")

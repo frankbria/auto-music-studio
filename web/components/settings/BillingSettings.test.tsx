@@ -316,6 +316,20 @@ describe("BillingSettings — Pro and Enterprise plans (#695)", () => {
     )
   })
 
+  it("opens on the interval picked on the pricing page (#804)", async () => {
+    stubApi({
+      subscription: subscription(),
+      history: { entries: [] },
+      plans: { plans: [plan("pro"), plan("enterprise")] },
+    })
+    render(<BillingSettings accessToken="tok" initialInterval="year" />)
+
+    expect(
+      await screen.findByRole("button", { name: "Annual" })
+    ).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByText("$228.00 / year")).toBeInTheDocument()
+  })
+
   it("shows annual totals with the per-month equivalent and discount", async () => {
     stubApi({
       subscription: subscription(),
