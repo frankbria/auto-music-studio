@@ -42,7 +42,7 @@ from acemusic.constants import (
     WEIRDNESS_MIN,
 )
 
-from ..auth.dependencies import CurrentUser, get_current_user, get_settings
+from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_tier_capability
 from ..models import PRESET_PARAM_FIELDS, Preset
 from ..services import (
     credits as credits_service,
@@ -53,9 +53,11 @@ from ..services import (
     users as user_service,
 )
 from ..services.routing import ComputePreference, ComputeUnavailableError
+from ..services.tiers import Capability
 from ..settings import ApiSettings
 from ._validators import require_voice_model, validate_format, validate_model, validate_time_signature
 from .clips import CLIP_TITLE_MAX_LENGTH
+from .models import PRO_ONLY_MODELS
 
 # Estimate heuristic (seconds): a song's wall-clock scales with its duration; a
 # short sound is roughly fixed. These are advisory hints returned to the client.
@@ -216,6 +218,9 @@ async def create_generation(
         # 404 for unknown/malformed/not-owned ids (never reveals other users' presets).
         preset = await preset_service.get_preset(request.preset_id, current.user_id)
         request = _apply_preset(request, preset)
+    # #807: judged on the merged request, since a preset can name the model too.
+    if request.model in PRO_ONLY_MODELS:
+        await require_tier_capability(current.user_id, Capability.XL_MODELS)
     # US-27.1: screen the merged request (a preset can supply style/lyrics) before charging.
     moderation_flags = await screening_service.enforce(
         request.prompt, request.style, request.lyrics, request.vocal_language, request.title

@@ -73,7 +73,7 @@ describe("ModelSelectionProvider", () => {
   it("stays loading until the profile seed resolves, then applies the saved default", async () => {
     auth = { accessToken: "tok", isLoading: false }
     const { fetchMock, releaseProfile } = routedFetch({
-      subscription_tier: "free",
+      subscription_tier: "pro",
       default_model: "xl-base",
     })
     vi.stubGlobal("fetch", fetchMock)
@@ -100,7 +100,7 @@ describe("ModelSelectionProvider", () => {
   it("keeps a user's pick over a late-arriving saved default", async () => {
     auth = { accessToken: "tok", isLoading: false }
     const { fetchMock, releaseProfile } = routedFetch({
-      subscription_tier: "free",
+      subscription_tier: "pro",
       default_model: "base",
     })
     vi.stubGlobal("fetch", fetchMock)
@@ -119,5 +119,27 @@ describe("ModelSelectionProvider", () => {
       expect(screen.getByTestId("loading")).toHaveTextContent("false")
     )
     expect(screen.getByTestId("selected")).toHaveTextContent("xl-base")
+  })
+
+  it("creates with the standard model when a free account's saved default is a Pro one (#807)", async () => {
+    auth = { accessToken: "tok", isLoading: false }
+    const { fetchMock, releaseProfile } = routedFetch({
+      subscription_tier: "free",
+      default_model: "xl-base",
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    render(
+      <ModelSelectionProvider>
+        <Probe />
+      </ModelSelectionProvider>
+    )
+
+    releaseProfile()
+    await waitFor(() =>
+      expect(screen.getByTestId("loading")).toHaveTextContent("false")
+    )
+
+    expect(screen.getByTestId("selected")).toHaveTextContent("base")
+    expect(screen.getByTestId("selected")).not.toHaveTextContent("xl-base")
   })
 })

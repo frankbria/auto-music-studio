@@ -12,7 +12,7 @@ from beanie import PydanticObjectId
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
-from acemusic.api.models import Clip, Job, Release, User, VisibilityState
+from acemusic.api.models import Clip, Job, Preset, Release, User, VisibilityState
 from acemusic.api.services import credits as credits_service, tiers
 from acemusic.api.settings import ApiSettings
 from tests.users import make_user
@@ -140,6 +140,34 @@ class TestFreeTierIsRefused:
         assert (await User.get(user.id)).credits_balance == 100.0
         assert await Job.find(Job.user_id == user.id).count() == 0
 
+    async def test_xl_models_are_refused_and_cost_nothing(self, client, settings) -> None:
+        """#807: the model is a request argument, and a preset can be what names it."""
+        user = await _user("free-xl", credits=100.0)
+        preset = Preset(user_id=user.id, name="XL", model="xl-turbo")
+        await preset.insert()
+
+        for body in (
+            {"prompt": "a song", "model": "xl-base"},
+            {"prompt": "a song", "model": "xl-sft"},
+            {"prompt": "a song", "preset_id": str(preset.id)},
+        ):
+            resp = await client.post(f"{API_V1_PREFIX}/generate", json=body, headers=_auth(user, settings))
+            assert resp.status_code == 403, f"{body} was not gated: {resp.status_code} {resp.text}"
+            assert resp.json()["detail"]["capability"] == "xl_models"
+
+        assert (await User.get(user.id)).credits_balance == 100.0
+        assert await Job.find(Job.user_id == user.id).count() == 0
+
+    @pytest.mark.parametrize("model", [None, "turbo", "base", "sft"])
+    async def test_the_other_models_are_not_refused(self, client, settings, model) -> None:
+        user = await _user("free-model")
+        resp = await client.post(
+            f"{API_V1_PREFIX}/generate",
+            json={"prompt": "a song"} | ({"model": model} if model else {}),
+            headers=_auth(user, settings),
+        )
+        assert resp.status_code != 403, resp.text
+
     async def test_voice_training_is_refused(self, client, settings) -> None:
         user = await _user("free-voice")
 
@@ -168,6 +196,14 @@ class TestFreeTierIsRefused:
 
 
 class TestProTierIsNotRefused:
+    @pytest.mark.parametrize("tier", ["pro", "enterprise"])
+    async def test_xl_models_are_open_to_paid_plans(self, client, settings, tier) -> None:
+        user = await _user("paid-xl", tier=tier)
+        resp = await client.post(
+            f"{API_V1_PREFIX}/generate", json={"prompt": "a song", "model": "xl-base"}, headers=_auth(user, settings)
+        )
+        assert resp.status_code != 403, resp.text
+
     async def test_no_pro_action_returns_403(self, client, settings) -> None:
         # AC3. These may fail for other reasons (unconfigured backends, empty payloads);
         # what must never happen is a tier refusal.

@@ -254,7 +254,7 @@ export function validateAdvanced(data: AdvancedFormData): FieldProblem | null {
   return null
 }
 
-/** Pull a human-readable message out of a FastAPI error body (string or 422 list). */
+/** Pull a human-readable message out of a FastAPI error body (string, 422 list, or a tier/credit refusal's object). */
 function extractDetail(body: unknown, fallback: string): string {
   if (body && typeof body === "object" && "detail" in body) {
     const detail = (body as { detail: unknown }).detail
@@ -264,6 +264,9 @@ function extractDetail(body: unknown, fallback: string): string {
       if (first && typeof first === "object" && "msg" in first) {
         return String((first as { msg: unknown }).msg)
       }
+    }
+    if (detail && typeof detail === "object" && "message" in detail) {
+      return String((detail as { message: unknown }).message)
     }
   }
   return fallback

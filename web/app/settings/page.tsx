@@ -37,6 +37,7 @@ import {
   type UserProfileUpdate,
 } from "@/lib/profile"
 import { fetchModels, type ModelInfo } from "@/lib/models"
+import { hasTier, toTier } from "@/lib/tiers"
 
 type FormState = {
   display_name: string
@@ -308,7 +309,14 @@ function SettingsForm({
               >
                 <option value="">No preference</option>
                 {models.map((m) => (
-                  <option key={m.key} value={m.key}>
+                  <option
+                    key={m.key}
+                    value={m.key}
+                    disabled={
+                      m.pro_only &&
+                      !hasTier(toTier(profile.subscription_tier), "pro")
+                    }
+                  >
                     {m.display_name}
                     {m.pro_only ? " (Pro)" : ""}
                   </option>

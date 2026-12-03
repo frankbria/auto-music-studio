@@ -74,8 +74,6 @@ describe("ModelSelector", () => {
     expect(screen.getByTestId("model-option-base")).toBeInTheDocument()
     const pro = screen.getByTestId("model-option-xl-base")
     expect(pro).toHaveTextContent("Pro")
-    // Free-tier users still see (and can select) Pro models — display only.
-    expect(pro).not.toBeDisabled()
   })
 
   it.each([
@@ -95,8 +93,22 @@ describe("ModelSelector", () => {
     expect(lockIcon !== null).toBe(locked)
   })
 
-  it("selecting a model calls setSelectedModel with its key", async () => {
+  it("offers a free user the upgrade instead of selecting a locked model (#807)", async () => {
     setCtx()
+    const user = userEvent.setup()
+    render(<ModelSelector />)
+
+    await user.click(screen.getByTestId("model-selector-trigger"))
+    await user.click(screen.getByTestId("model-option-xl-base"))
+
+    expect(await screen.findByTestId("upgrade-modal")).toHaveTextContent(
+      "The XL model family is a Pro feature"
+    )
+    expect(setSelectedModel).not.toHaveBeenCalled()
+  })
+
+  it("selecting a model calls setSelectedModel with its key", async () => {
+    setCtx({ subscriptionTier: "pro" })
     const user = userEvent.setup()
     render(<ModelSelector />)
 
