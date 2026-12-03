@@ -6,6 +6,7 @@ import {
   isSupportedProvider,
   parseStateSetCookies,
   safeInternalPath,
+  signInHref,
 } from "@/lib/auth"
 
 const jwt = (payload: object) =>
@@ -53,13 +54,15 @@ describe("parseStateSetCookies", () => {
       "oauth_state_abc123=nonce-value; Path=/api/v1/auth; HttpOnly; Secure; SameSite=Lax",
       "other_cookie=ignored; Path=/",
     ])
-    expect(result).toEqual([{ name: "oauth_state_abc123", value: "nonce-value" }])
+    expect(result).toEqual([
+      { name: "oauth_state_abc123", value: "nonce-value" },
+    ])
   })
 
   it("skips empty-valued and malformed entries", () => {
-    expect(
-      parseStateSetCookies(["oauth_state_x=; Path=/", "garbage"])
-    ).toEqual([])
+    expect(parseStateSetCookies(["oauth_state_x=; Path=/", "garbage"])).toEqual(
+      []
+    )
   })
 })
 
@@ -83,5 +86,16 @@ describe("isSupportedProvider", () => {
     expect(isSupportedProvider("discord")).toBe(true)
     expect(isSupportedProvider("../admin")).toBe(false)
     expect(isSupportedProvider("facebook")).toBe(false)
+  })
+})
+
+describe("signInHref (#808)", () => {
+  it.each([
+    ["/search?q=jazz", "/login?from=%2Fsearch%3Fq%3Djazz"],
+    ["/", "/login"],
+    ["/login", "/login"],
+    ["/login?from=%2Fsearch%3Fq%3Djazz", "/login?from=%2Fsearch%3Fq%3Djazz"],
+  ])("from %s goes to %s", (path, href) => {
+    expect(signInHref(path)).toBe(href)
   })
 })
