@@ -25,4 +25,20 @@ describe("GET /api/auth/providers (#803)", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("boom")))
     expect((await GET(req())).status).toBe(502)
   })
+
+  it("keeps the status of an error that isn't JSON", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response("<html>Bad Gateway</html>", { status: 503 })
+        )
+    )
+
+    const res = await GET(req())
+
+    expect(res.status).toBe(503)
+    await expect(res.json()).resolves.toEqual({})
+  })
 })
