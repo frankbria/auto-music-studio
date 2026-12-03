@@ -27,6 +27,8 @@ describe("home page (#722)", () => {
       "href",
       "/pricing"
     )
+    expect(screen.getByRole("link", { name: "Terms" })).toBeInTheDocument() // #805
+    expect(screen.getByRole("link", { name: "Privacy" })).toBeInTheDocument()
     expect(screen.getByText("featured songs")).toBeInTheDocument() // #802
     expect(screen.queryByText(/placeholder|scaffold/i)).not.toBeInTheDocument()
   })

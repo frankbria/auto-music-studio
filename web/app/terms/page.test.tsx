@@ -1,0 +1,56 @@
+import { render, screen } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import PrivacyPage from "@/app/privacy/page"
+import TermsPage from "@/app/terms/page"
+
+beforeEach(() => {
+  for (const name of [
+    "LEGAL_OPERATOR_NAME",
+    "LEGAL_CONTACT_EMAIL",
+    "LEGAL_GOVERNING_LAW",
+    "LEGAL_EFFECTIVE_DATE",
+  ])
+    vi.stubEnv(name, "")
+})
+afterEach(() => vi.unstubAllEnvs())
+
+describe("legal pages (#805)", () => {
+  it("marks every unset detail, and names the product as the operator", async () => {
+    const { container } = render(await TermsPage())
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Terms of Service" })
+    ).toBeInTheDocument()
+    expect(container).toHaveTextContent("Last updated: [to be confirmed]")
+    expect(container).toHaveTextContent("operated by Auto Music Studio (")
+    expect(container).toHaveTextContent("the laws of [to be confirmed],")
+  })
+
+  it("fills in what the deployment sets", async () => {
+    vi.stubEnv("LEGAL_OPERATOR_NAME", "Example Music LLC")
+    vi.stubEnv("LEGAL_CONTACT_EMAIL", "legal@example.com")
+    vi.stubEnv("LEGAL_GOVERNING_LAW", "Exampleland")
+    vi.stubEnv("LEGAL_EFFECTIVE_DATE", "January 1, 2027")
+    const { container } = render(await TermsPage())
+
+    expect(container).toHaveTextContent("operated by Example Music LLC (")
+    expect(container).toHaveTextContent("the laws of Exampleland,")
+    expect(container).toHaveTextContent("Last updated: January 1, 2027")
+    for (const link of screen.getAllByRole("link", {
+      name: "legal@example.com",
+    }))
+      expect(link).toHaveAttribute("href", "mailto:legal@example.com")
+    expect(container).not.toHaveTextContent("[to be confirmed]")
+  })
+
+  it.each([
+    ["terms", TermsPage, 13],
+    ["privacy", PrivacyPage, 9],
+  ])("renders all of %s with no raw Markdown", async (_, Page, sections) => {
+    const { container } = render(await Page())
+
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(sections)
+    expect(container.textContent).not.toMatch(/\{\{|\*\*|##|^_|^- /m)
+  })
+})

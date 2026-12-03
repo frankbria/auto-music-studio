@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -42,6 +42,19 @@ beforeEach(() =>
 afterEach(() => vi.unstubAllGlobals())
 
 describe("LoginPage", () => {
+  it("says what continuing agrees to, with links (#805)", async () => {
+    renderLogin()
+    await screen.findByRole("button", { name: /google/i })
+
+    const consent = screen.getByText(/By continuing you agree to the/)
+    expect(
+      within(consent).getByRole("link", { name: "Terms" })
+    ).toHaveAttribute("href", "/terms")
+    expect(
+      within(consent).getByRole("link", { name: "Privacy Policy" })
+    ).toHaveAttribute("href", "/privacy")
+  })
+
   it("renders a button for each configured provider", async () => {
     renderLogin()
     expect(

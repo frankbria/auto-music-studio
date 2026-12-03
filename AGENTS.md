@@ -192,6 +192,7 @@ Environment variables (see `.env.example`):
 | `DATABASE_URL` | DB connection (SQLite for dev, PostgreSQL for prod) |
 | `ACEMUSIC_POLL_TIMEOUT` | Generation poll timeout in seconds (default 600) |
 | `SUPPORT_CONTACT` | Web: email or URL shown on `/support`, which every error page links to (#339) |
+| `LEGAL_OPERATOR_NAME`, `LEGAL_CONTACT_EMAIL`, `LEGAL_GOVERNING_LAW`, `LEGAL_EFFECTIVE_DATE` | Web: who runs the site, filled into `/terms` and `/privacy` (text in `web/content/legal/`) by `web/lib/legal.ts` (#805) |
 
 ## Code Style
 

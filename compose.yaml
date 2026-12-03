@@ -79,6 +79,12 @@ services:
       # Shown on /support and linked from every error page (#339): an email address or a URL. Unset, the page
       # still explains how to get help.
       SUPPORT_CONTACT: ${SUPPORT_CONTACT:-}
+      # Who runs the site, as named in /terms and /privacy (#805). Unset, the operator is "Auto Music Studio" and the
+      # others show as "[to be confirmed]".
+      LEGAL_OPERATOR_NAME: ${LEGAL_OPERATOR_NAME:-}
+      LEGAL_CONTACT_EMAIL: ${LEGAL_CONTACT_EMAIL:-}
+      LEGAL_GOVERNING_LAW: ${LEGAL_GOVERNING_LAW:-}
+      LEGAL_EFFECTIVE_DATE: ${LEGAL_EFFECTIVE_DATE:-}
       # Server-side error tracking for the web app (#342): unset, it is off. Browser errors use the DSN baked in at build.
       SENTRY_DSN: ${WEB_SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${WEB_SENTRY_ENVIRONMENT:-production}
