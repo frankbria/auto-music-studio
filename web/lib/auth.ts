@@ -41,11 +41,14 @@ export function safeInternalPath(
   return fallback
 }
 
-/** The sign-in page, returning to `path` afterwards. The landing page has nothing to return to, so it goes to Create. */
+/**
+ * The sign-in page, returning to `path` afterwards. The landing page has nothing to return to, so it goes to Create; the
+ * sign-in page links to itself, keeping the `from` it already has.
+ */
 export function signInHref(path: string): string {
-  return path === "/" || path.startsWith("/login")
-    ? "/login"
-    : `/login?from=${encodeURIComponent(path)}`
+  if (path === "/") return "/login"
+  if (path.startsWith("/login")) return path
+  return `/login?from=${encodeURIComponent(path)}`
 }
 
 /**
