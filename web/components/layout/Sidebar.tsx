@@ -1,8 +1,8 @@
 "use client"
 
-import { useContext, useState } from "react"
+import { Suspense, useContext, useState } from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   Coins01Icon,
@@ -15,11 +15,13 @@ import {
   bottomNav,
   mainNav,
   pricingNav,
+  signInNav,
   type NavLinkItem,
 } from "@/config/navigation"
 import { AuthContext } from "@/contexts/auth-context"
 import { useCredits } from "@/contexts/credits-context"
 import { useUnreadCount } from "@/contexts/notifications-context"
+import { signInHref } from "@/lib/auth"
 import { formatCredits } from "@/lib/credits"
 import { useAuth } from "@/hooks/use-auth"
 import { useIsAdmin } from "@/hooks/use-is-admin"
@@ -92,8 +94,25 @@ function NavLink({
  * without an AuthProvider stay unaffected unless they open this menu.
  */
 function AccountMenuItems() {
-  const { user, logout } = useAuth()
+  const { user, logout, isAuthenticated } = useAuth()
   const { isAdmin } = useIsAdmin()
+  if (!isAuthenticated) {
+    return (
+      <>
+        <DropdownMenuItem asChild>
+          {/* Only mounted by a click, so the page's own query is there to return to. */}
+          <Link
+            href={signInHref(window.location.pathname + window.location.search)}
+          >
+            Sign in
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link href="/help">Help</Link>
+        </DropdownMenuItem>
+      </>
+    )
+  }
   return (
     <>
       <DropdownMenuLabel className="truncate">
@@ -200,6 +219,25 @@ function CreditBalanceItem({ expanded }: { expanded: boolean }) {
   )
 }
 
+/** Returns to this page, its query included. Its own component because useSearchParams needs a Suspense boundary. */
+function SignInNavLink({
+  pathname,
+  expanded,
+}: {
+  pathname: string
+  expanded: boolean
+}) {
+  const query = useSearchParams()?.toString()
+  const href = signInHref(query ? `${pathname}?${query}` : pathname)
+  return (
+    <NavLink
+      item={{ ...signInNav, href }}
+      expanded={expanded}
+      active={isActive(pathname, signInNav.href)}
+    />
+  )
+}
+
 export function Sidebar() {
   const pathname = usePathname()
   const [expanded, setExpanded] = useState(false)
@@ -238,20 +276,22 @@ export function Sidebar() {
       <ProfileMenu expanded={expanded} />
 
       <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
-        {mainNav.map((item) => (
-          <NavLink
-            key={item.id}
-            item={item}
-            expanded={expanded}
-            active={isActive(pathname, item.href)}
-            badge={item.id === "notifications" ? unreadCount : undefined}
-          />
-        ))}
+        {(signedOut ? mainNav.filter((item) => item.public) : mainNav).map(
+          (item) => (
+            <NavLink
+              key={item.id}
+              item={item}
+              expanded={expanded}
+              active={isActive(pathname, item.href)}
+              badge={item.id === "notifications" ? unreadCount : undefined}
+            />
+          )
+        )}
       </nav>
 
       <div className="flex flex-col gap-1">
         <CreditBalanceItem expanded={expanded} />
-        {(signedOut ? [pricingNav, ...bottomNav] : bottomNav).map((item) => (
+        {(signedOut ? [pricingNav] : bottomNav).map((item) => (
           <NavLink
             key={item.id}
             item={item}
@@ -259,6 +299,11 @@ export function Sidebar() {
             active={isActive(pathname, item.href)}
           />
         ))}
+        {signedOut && (
+          <Suspense>
+            <SignInNavLink pathname={pathname} expanded={expanded} />
+          </Suspense>
+        )}
       </div>
     </aside>
   )

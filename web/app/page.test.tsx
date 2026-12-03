@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import HomePage from "@/app/page"
+import { SIGNED_IN, SignedIn } from "@/test/signed-in"
 
 vi.mock("@/components/explore/FeaturedSongs", () => ({
   FeaturedSongs: () => <div>featured songs</div>,
@@ -31,5 +32,32 @@ describe("home page (#722)", () => {
     expect(screen.getByRole("link", { name: "Privacy" })).toBeInTheDocument()
     expect(screen.getByText("featured songs")).toBeInTheDocument() // #802
     expect(screen.queryByText(/placeholder|scaffold/i)).not.toBeInTheDocument()
+  })
+
+  it("offers Sign in to a signed-out visitor only (#808)", () => {
+    const { unmount } = render(
+      <SignedIn
+        value={{
+          ...SIGNED_IN,
+          user: null,
+          accessToken: null,
+          isAuthenticated: false,
+        }}
+      >
+        <HomePage />
+      </SignedIn>
+    )
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+      "href",
+      "/login"
+    )
+    unmount()
+
+    render(
+      <SignedIn>
+        <HomePage />
+      </SignedIn>
+    )
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull()
   })
 })
