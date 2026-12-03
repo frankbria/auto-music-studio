@@ -25,6 +25,11 @@ vi.mock("@/hooks/use-studio-export", () => ({
   },
 }))
 
+let isFreeTier = false
+vi.mock("@/hooks/use-subscription-tier", () => ({
+  useSubscriptionTier: () => ({ isFreeTier, isLoading: false }),
+}))
+
 vi.mock("@/hooks/use-workspaces", () => ({
   useWorkspaces: () => ({
     defaultWorkspace: { id: "w1", is_default: true },
@@ -35,6 +40,7 @@ vi.mock("@/hooks/use-workspaces", () => ({
 }))
 
 afterEach(() => {
+  isFreeTier = false
   hookState = { phase: "idle" }
   capturedOnComplete = undefined
   vi.clearAllMocks()
@@ -120,6 +126,23 @@ describe("ExportMenu", () => {
     expect(body).not.toHaveProperty("format")
     expect(body.workspace_id).toBe("w1")
   })
+
+  it.each([/wav/i, /mp3/i, /daw/i])(
+    "offers a free user the upgrade instead of exporting %s (#809)",
+    async (name) => {
+      isFreeTier = true
+      const user = userEvent.setup()
+      renderMenu()
+      await user.click(screen.getByRole("button", { name: /export/i }))
+      await user.click(screen.getByRole("menuitem", { name }))
+
+      expect(await screen.findByTestId("upgrade-modal")).toHaveTextContent(
+        "Studio editing is a Pro feature"
+      )
+      expect(exportMixdown).not.toHaveBeenCalled()
+      expect(exportDaw).not.toHaveBeenCalled()
+    }
+  )
 
   it("bumps the workspace refresh when a mixdown completes", () => {
     const onMixdownComplete = vi.fn()

@@ -33,6 +33,11 @@ vi.mock("@/hooks/use-studio-export", () => ({
   },
 }))
 
+let isFreeTier = false
+vi.mock("@/hooks/use-subscription-tier", () => ({
+  useSubscriptionTier: () => ({ isFreeTier, isLoading: false }),
+}))
+
 vi.mock("@/hooks/use-workspaces", () => ({
   useWorkspaces: () => ({
     defaultWorkspace: { id: "w1", is_default: true },
@@ -53,6 +58,7 @@ const auth = {
 } as never
 
 afterEach(() => {
+  isFreeTier = false
   hookState = { phase: "idle" }
   capturedOnComplete = undefined
   vi.clearAllMocks()
@@ -328,6 +334,21 @@ describe("MasterBusPanel limiter-active indicator (US-19.5)", () => {
 })
 
 describe("MasterBusPanel Send to Mastering (US-19.6)", () => {
+  it("offers a free user the upgrade instead of bouncing the mix (#809)", async () => {
+    isFreeTier = true
+    stubRaf()
+    render(<Harness withTrack />)
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /send to mastering/i })
+    )
+
+    expect(await screen.findByTestId("upgrade-modal")).toHaveTextContent(
+      "Studio editing is a Pro feature"
+    )
+    expect(exportMixdown).not.toHaveBeenCalled()
+  })
+
   it("renders a Send to Mastering button", () => {
     stubRaf()
     render(<Harness withTrack />)
@@ -340,9 +361,7 @@ describe("MasterBusPanel Send to Mastering (US-19.6)", () => {
     stubRaf()
     const user = userEvent.setup()
     render(<Harness withTrack />)
-    await user.click(
-      screen.getByRole("button", { name: /send to mastering/i })
-    )
+    await user.click(screen.getByRole("button", { name: /send to mastering/i }))
     expect(exportMixdown).toHaveBeenCalledOnce()
     const [body, token] = exportMixdown.mock.calls[0]
     expect(token).toBe("tok")

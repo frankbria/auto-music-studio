@@ -24,6 +24,7 @@ import { useAuth } from "@/hooks/use-auth"
 import { useIsAdmin } from "@/hooks/use-is-admin"
 import { useNotify } from "@/contexts/notifications-context"
 import { useMasteringJob } from "@/hooks/use-mastering-job"
+import { useProGate } from "@/hooks/use-pro-gate"
 import { useMasteringPreviews } from "@/hooks/use-mastering-previews"
 import { approveMasteringPreview } from "@/lib/mastering"
 import type { Clip } from "@/lib/workspace-clips"
@@ -45,6 +46,7 @@ export function MasteringTab({ selectedClip }: { selectedClip: Clip | null }) {
   const router = useRouter()
   const { accessToken } = useAuth()
   const { isAdmin } = useIsAdmin()
+  const pro = useProGate("mastering")
   const notify = useNotify()
   // Raise a notification when the job completes (AC5) via the hook's fire-once
   // onComplete seam (kept in a ref there, so this closure sees the latest clip).
@@ -99,6 +101,7 @@ export function MasteringTab({ selectedClip }: { selectedClip: Clip | null }) {
         clipId={selectedClip?.id}
         refreshKey={`${job.state.phase}:${approve.phase}`}
       />
+      {pro.modal}
     </div>
   )
 
@@ -114,7 +117,9 @@ export function MasteringTab({ selectedClip }: { selectedClip: Clip | null }) {
       }
       return (
         <MasteringConfig
-          onStart={(config) => void job.submit(selectedClip.id, config)}
+          onStart={(config) =>
+            pro.guard(() => void job.submit(selectedClip.id, config))
+          }
           isAdmin={isAdmin}
         />
       )

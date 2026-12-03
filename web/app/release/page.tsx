@@ -17,6 +17,7 @@ import { ReviewScreen } from "@/components/distribution/ReviewScreen"
 import { DistributionForm } from "@/components/release/DistributionForm"
 import { SelectedSongSummary } from "@/components/release/SelectedSongSummary"
 import { SongSelector } from "@/components/release/SongSelector"
+import { ProNotice } from "@/components/upgrade/ProNotice"
 import { useClip } from "@/hooks/use-clip"
 import { useRequireAuth } from "@/hooks/use-require-auth"
 
@@ -167,7 +168,18 @@ function ReleaseGate() {
   // Render nothing until authed — useRequireAuth redirects otherwise (mirrors
   // app/studio/page.tsx).
   if (isLoading || !isAuthenticated) return null
-  return <ReleasePageContent />
+  return (
+    <>
+      <div className="px-8 pt-8 empty:hidden">
+        <ProNotice capability="mastering">
+          Mastering a song and sending it to streaming platforms need Pro. On
+          the Free plan you can still fill in the release details and save a
+          draft.
+        </ProNotice>
+      </div>
+      <ReleasePageContent />
+    </>
+  )
 }
 
 export default function ReleasePage() {

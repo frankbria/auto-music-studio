@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -99,6 +99,38 @@ describe("Sidebar navigation (US-15.3)", () => {
     ])
     window.history.replaceState(null, "", "/")
   })
+
+  it.each([
+    ["free", true],
+    ["pro", false],
+    ["enterprise", false],
+  ])(
+    "marks the Pro destinations for a %s account: %s (#809)",
+    async (tier, marked) => {
+      const fetchMock = vi.fn(
+        async () => new Response(JSON.stringify({ subscription_tier: tier }))
+      )
+      vi.stubGlobal("fetch", fetchMock)
+      const user = userEvent.setup()
+      render(
+        <SignedIn>
+          <Sidebar />
+        </SignedIn>
+      )
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+      await act(async () => {})
+
+      const suffix = marked ? " (Pro)" : ""
+      for (const label of ["Studio", "Mastering & Distribution"])
+        expect(
+          screen.getByRole("link", { name: label + suffix })
+        ).toHaveTextContent(marked ? "Pro" : /^$/)
+      expect(screen.getByRole("link", { name: "Create" })).toBeInTheDocument()
+
+      await user.click(screen.getByRole("button", { name: "Expand sidebar" }))
+      expect(screen.queryAllByText("Pro")).toHaveLength(marked ? 2 : 0)
+    }
+  )
 
   it("marks the active route and only the active route", () => {
     routerMock.pathname = "/explore"
@@ -202,11 +234,9 @@ describe("Sidebar navigation (US-15.3)", () => {
   ])(
     "shows the Moderation link only to an admin (is_admin=%s) (US-27.3)",
     async (isAdmin, shown) => {
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValue(
-          new Response(JSON.stringify({ is_admin: isAdmin }), { status: 200 })
-        )
+      const fetchMock = vi.fn(
+        async () => new Response(JSON.stringify({ is_admin: isAdmin }))
+      )
       vi.stubGlobal("fetch", fetchMock)
       const user = userEvent.setup()
       render(

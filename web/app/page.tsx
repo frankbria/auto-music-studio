@@ -5,21 +5,29 @@ import { MusicNote01Icon } from "@hugeicons/core-free-icons"
 import { FeaturedSongs } from "@/components/explore/FeaturedSongs"
 import { SignInLink } from "@/components/layout/SignInLink"
 import { SiteFooter } from "@/components/layout/SiteFooter"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 
-const features = [
+const features: { title: string; description: string; pro?: boolean }[] = [
   {
     title: "Make a song from a sentence",
     description:
       "Describe a style and a mood, add lyrics if you have them, and get full tracks back in minutes.",
   },
   {
-    title: "Shape it in the studio",
+    title: "Rework it until it's right",
     description:
-      "Extend, cover, repaint a section, add vocals or mash two songs together, then export stems for your DAW.",
+      "Extend a song, cover it in another style, repaint a section, add vocals or mash two songs together.",
+  },
+  {
+    title: "Mix it in the Studio",
+    pro: true,
+    description:
+      "Arrange songs on tracks and export the mix, or split a song into stems for your DAW.",
   },
   {
     title: "Master it and release it",
+    pro: true,
     description:
       "Master your track, generate cover art, and publish to SoundCloud without leaving the app.",
   },
@@ -46,16 +54,24 @@ export default function HomePage() {
           </p>
         </div>
 
-        <ul className="grid gap-4 sm:grid-cols-3">
+        <ul className="grid gap-4 sm:grid-cols-2">
           {features.map((feature) => (
             <li key={feature.title} className="flex flex-col gap-1">
-              <h2 className="font-semibold">{feature.title}</h2>
+              <h2 className="flex items-center gap-2 font-semibold">
+                {feature.title}
+                {feature.pro && <Badge variant="secondary">Pro</Badge>}
+              </h2>
               <p className="text-sm leading-relaxed text-muted-foreground">
                 {feature.description}
               </p>
             </li>
           ))}
         </ul>
+
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          The Free plan covers making and editing songs and downloading them as
+          MP3, with no card needed. Pro adds the features marked above.
+        </p>
 
         <div className="flex flex-wrap gap-3">
           <Button asChild size="lg">

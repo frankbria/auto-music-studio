@@ -25,7 +25,9 @@ import { signInHref } from "@/lib/auth"
 import { formatCredits } from "@/lib/credits"
 import { useAuth } from "@/hooks/use-auth"
 import { useIsAdmin } from "@/hooks/use-is-admin"
+import { useSubscriptionTier } from "@/hooks/use-subscription-tier"
 import { cn } from "@/lib/utils"
+import { Badge } from "@/components/ui/badge"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -50,19 +52,24 @@ function NavLink({
   expanded,
   active,
   badge,
+  pro,
 }: {
   item: NavLinkItem
   expanded: boolean
   active: boolean
   /** Unread count overlaid on the icon (0/undefined hides it). Used by the bell. */
   badge?: number
+  /** Mark the destination as a Pro feature (#809). */
+  pro?: boolean
 }) {
   return (
     <Link
       href={item.href}
       // Collapsed items have no visible text, so the label must come from
       // aria-label; expanded, the visible span is the accessible name already.
-      aria-label={expanded ? undefined : item.label}
+      aria-label={
+        expanded ? undefined : pro ? `${item.label} (Pro)` : item.label
+      }
       aria-current={active ? "page" : undefined}
       className={cn(
         sidebarItemBase,
@@ -82,8 +89,18 @@ function NavLink({
             {badge > 99 ? "99+" : badge}
           </span>
         ) : null}
+        {pro && !expanded && (
+          <span className="absolute -right-3 -bottom-1.5 rounded-sm bg-secondary px-0.5 text-[10px] leading-3 font-semibold text-secondary-foreground">
+            Pro
+          </span>
+        )}
       </span>
       {expanded && <span className="truncate text-sm">{item.label}</span>}
+      {expanded && pro && (
+        <Badge variant="secondary" className="ml-auto">
+          Pro
+        </Badge>
+      )}
     </Link>
   )
 }
@@ -219,6 +236,42 @@ function CreditBalanceItem({ expanded }: { expanded: boolean }) {
   )
 }
 
+function MainNav({
+  items,
+  pathname,
+  expanded,
+  markPro = false,
+}: {
+  items: NavLinkItem[]
+  pathname: string
+  expanded: boolean
+  markPro?: boolean
+}) {
+  const unreadCount = useUnreadCount()
+  return (
+    <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
+      {items.map((item) => (
+        <NavLink
+          key={item.id}
+          item={item}
+          expanded={expanded}
+          active={isActive(pathname, item.href)}
+          badge={item.id === "notifications" ? unreadCount : undefined}
+          pro={markPro && item.pro}
+        />
+      ))}
+    </nav>
+  )
+}
+
+/** The signed-in navigation. Kept apart because reading the plan needs an AuthProvider. */
+function AccountNav(props: { pathname: string; expanded: boolean }) {
+  const { isFreeTier, isLoading } = useSubscriptionTier()
+  return (
+    <MainNav items={mainNav} markPro={isFreeTier && !isLoading} {...props} />
+  )
+}
+
 /** Returns to this page, its query included. Its own component because useSearchParams needs a Suspense boundary. */
 function SignInNavLink({
   pathname,
@@ -241,7 +294,6 @@ function SignInNavLink({
 export function Sidebar() {
   const pathname = usePathname()
   const [expanded, setExpanded] = useState(false)
-  const unreadCount = useUnreadCount()
   // Read directly, not through useAuth, so the sidebar still renders outside an AuthProvider.
   const auth = useContext(AuthContext)
   const signedOut = !!auth && !auth.isLoading && !auth.isAuthenticated
@@ -275,19 +327,15 @@ export function Sidebar() {
 
       <ProfileMenu expanded={expanded} />
 
-      <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
-        {(signedOut ? mainNav.filter((item) => item.public) : mainNav).map(
-          (item) => (
-            <NavLink
-              key={item.id}
-              item={item}
-              expanded={expanded}
-              active={isActive(pathname, item.href)}
-              badge={item.id === "notifications" ? unreadCount : undefined}
-            />
-          )
-        )}
-      </nav>
+      {auth?.isAuthenticated ? (
+        <AccountNav pathname={pathname} expanded={expanded} />
+      ) : (
+        <MainNav
+          items={signedOut ? mainNav.filter((item) => item.public) : mainNav}
+          pathname={pathname}
+          expanded={expanded}
+        />
+      )}
 
       <div className="flex flex-col gap-1">
         <CreditBalanceItem expanded={expanded} />

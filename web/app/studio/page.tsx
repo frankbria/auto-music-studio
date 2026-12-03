@@ -15,6 +15,7 @@ import { Playhead } from "@/components/studio/Playhead"
 import { RulerArea } from "@/components/studio/RulerArea"
 import { SnapControls } from "@/components/studio/SnapControls"
 import { TransportControls } from "@/components/studio/TransportControls"
+import { ProNotice } from "@/components/upgrade/ProNotice"
 import { WorkspacePanel } from "@/components/workspace/WorkspacePanel"
 import { StudioProvider, useStudio } from "@/contexts/studio-context"
 import { useAuth } from "@/hooks/use-auth"
@@ -243,6 +244,12 @@ function StudioView() {
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
         <StudioHeader onMixdownComplete={() => setRefreshKey((n) => n + 1)} />
+        <div className="px-4 pt-4 empty:hidden">
+          <ProNotice capability="studio_editing">
+            You can try out an arrangement here on the Free plan. Exporting it,
+            as a mix or a project for your DAW, needs Pro.
+          </ProNotice>
+        </div>
         <StudioTimeline />
       </div>
       {/* Clip library / master bus, tabbed (US-19.1, US-19.5). Hidden below lg

@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useStudio } from "@/contexts/studio-context"
 import { useAuth } from "@/hooks/use-auth"
+import { useProGate } from "@/hooks/use-pro-gate"
 import { useStudioExport } from "@/hooks/use-studio-export"
 import { useWorkspaces } from "@/hooks/use-workspaces"
 import {
@@ -54,6 +55,8 @@ export function ExportMenu({
   const { state: exportState, exportMixdown, exportDaw } = useStudioExport({
     onMixdownComplete: () => onMixdownComplete?.(),
   })
+
+  const pro = useProGate("studio_editing")
 
   const workspaceId = defaultWorkspace?.id
   const hasContent = state.tracks.some((t) => t.clips.length > 0)
@@ -100,7 +103,7 @@ export function ExportMenu({
             {FORMATS.map(({ format, label }) => (
               <DropdownMenuItem
                 key={format}
-                onSelect={() => runMixdown(format)}
+                onSelect={() => pro.guard(() => runMixdown(format))}
               >
                 <HugeiconsIcon icon={FileExportIcon} data-icon="inline-start" />
                 {label}
@@ -108,12 +111,13 @@ export function ExportMenu({
             ))}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={runDaw}>
+          <DropdownMenuItem onSelect={() => pro.guard(runDaw)}>
             <HugeiconsIcon icon={FolderExportIcon} data-icon="inline-start" />
             Export for DAW
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {pro.modal}
     </div>
   )
 }
