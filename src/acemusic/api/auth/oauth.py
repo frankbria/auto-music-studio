@@ -145,6 +145,20 @@ def _provider_config(provider: str, settings: ApiSettings) -> dict:
     return config
 
 
+def configured_providers(settings: ApiSettings) -> list[str]:
+    """The supported providers whose credentials are all set, so a client only offers sign-ins that can start (#803)."""
+    if not settings.jwt_secret_key:
+        return []  # no login can start: the state token can't be signed
+    configured = []
+    for provider in SUPPORTED_PROVIDERS:
+        try:
+            _provider_config(provider, settings)
+        except OAuthError:
+            continue
+        configured.append(provider)
+    return configured
+
+
 def _require_secret(settings: ApiSettings) -> str:
     if not settings.jwt_secret_key:
         raise OAuthError("ACEMUSIC_API_JWT_SECRET_KEY is not set; cannot sign the OAuth state token.")
