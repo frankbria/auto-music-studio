@@ -343,7 +343,7 @@ class TestPlanCreditsOnCheckout:
         user = await _subscriber("plan-credits-reset-race@example.com")
         long_ago = datetime.now(timezone.utc) - timedelta(days=90)
         await User.find_one(User.id == user.id).update(
-            {"$set": {"created_at": long_ago, "credits_reset_at": long_ago, "credits_balance": 10.0}}
+            {"$set": {"created_at": long_ago, "credits_reset_at": long_ago, "credits_balance": 3.0}}
         )
         overdue_free_read = await User.get(user.id)
 
