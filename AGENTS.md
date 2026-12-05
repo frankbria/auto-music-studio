@@ -343,7 +343,7 @@ Package manager: `uv` with `hatchling` build backend
 - API demos run on `scripts/demo_api_stack.py`: one process holds a throwaway `acemusic_demo_*` database, a seeded
   Pro user with clips and a linked SoundCloud account, and a local SoundCloud stand-in. Source its `env.sh` for
   `TOKEN`, `api` and `M`, and stop it with `kill $(cat <dir>/pid)`. Its docstring has the usage
-- **Plans and pricing (#693–#695)**: tiers are `free` (50 credits/month), `pro` ($24/month or $228/year, 500)
+- **Plans and pricing (#693–#695)**: tiers are `free` (10 credits/month), `pro` ($24/month or $228/year, 500)
   and `enterprise` ($99/month or $998/year, 2,500); `tiers.normalise` fails closed to free for anything else, and
   `tiers.is_paid` is the "Pro or better" check. Enterprise has every Pro capability plus `VIDEO_4K` and a priority
   job queue (`Job.priority`, set from the owner's tier by a `before_event(Insert)` hook; the processor claims by

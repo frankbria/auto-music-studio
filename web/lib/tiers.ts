@@ -109,7 +109,7 @@ export const ENTERPRISE_FEATURES = [
 
 /** What the upgrade modal lists. Deliberately short — a wall of copy sells nothing. */
 export const PRO_BENEFITS = [
-  "500 credits a month, instead of 50",
+  "500 credits a month, instead of 10",
   ...PRO_FEATURES,
 ]
 

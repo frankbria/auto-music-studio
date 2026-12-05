@@ -13,7 +13,7 @@ import { ENTERPRISE_FEATURES, PRO_FEATURES } from "@/lib/tiers"
 // The plan comparison shared by the billing page (#695) and the public pricing page (#804).
 
 /** Mirrors `MONTHLY_CREDITS` in the API's services/tiers.py. */
-export const FREE_MONTHLY_CREDITS = 50
+export const FREE_MONTHLY_CREDITS = 10
 const BILLING_INTERVALS: BillingInterval[] = ["month", "year"]
 const INTERVAL_LABELS: Record<BillingInterval, string> = {
   month: "Monthly",
