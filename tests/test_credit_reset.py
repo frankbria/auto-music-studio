@@ -103,19 +103,19 @@ class TestApplyMonthlyReset:
 
         rows = await CreditTransaction.find(CreditTransaction.user_id == user.id).to_list()
         assert [r.action_type for r in rows] == ["monthly_reset"]
-        assert rows[0].amount == 47.0, "the row should record the movement, not the new total"
-        assert rows[0].balance_after == 50.0
+        assert rows[0].amount == 7.0, "the row should record the movement, not the new total"
+        assert rows[0].balance_after == 10.0
 
     async def test_an_account_that_has_never_reset_is_backfilled_not_paid(self, mongo_db) -> None:
         # Accounts predating the field have credits_reset_at=None. Treating that as
         # "infinitely overdue" would hand every one of them a windfall on next read.
         user = await self._user(
-            "backfill", tier="free", balance=12.0, created=datetime.now(timezone.utc) - timedelta(days=3)
+            "backfill", tier="free", balance=4.0, created=datetime.now(timezone.utc) - timedelta(days=3)
         )
 
         refreshed = await credits_service.apply_monthly_reset(user)
 
-        assert refreshed.credits_balance == 12.0
+        assert refreshed.credits_balance == 4.0
         assert refreshed.credits_reset_at is not None, "the anchor was not backfilled"
 
     async def test_a_balance_above_the_allocation_is_not_clawed_back(self, mongo_db) -> None:
@@ -135,7 +135,7 @@ class TestApplyMonthlyReset:
 
         refreshed = await credits_service.apply_monthly_reset(user)
 
-        assert refreshed.credits_balance == 50.0
+        assert refreshed.credits_balance == 10.0
 
 
 @pytest.mark.integration
@@ -159,18 +159,18 @@ class TestBackfillDoesNotPayLater:
         )
 
     async def test_a_long_lived_account_is_not_paid_on_the_second_read(self, mongo_db) -> None:
-        user = await self._old_account("legacy", balance=12.0)
+        user = await self._old_account("legacy", balance=4.0)
 
         await credits_service.apply_monthly_reset(user)
         await credits_service.apply_monthly_reset(await User.get(user.id))
         await credits_service.apply_monthly_reset(await User.get(user.id))
 
-        assert (await User.get(user.id)).credits_balance == 12.0
+        assert (await User.get(user.id)).credits_balance == 4.0
 
     async def test_the_backfilled_anchor_is_the_current_period_not_the_signup(self, mongo_db) -> None:
         # Anchoring to created_at leaves a date months in the past, which the very next
         # read reads as overdue.
-        user = await self._old_account("legacy-anchor", balance=12.0)
+        user = await self._old_account("legacy-anchor", balance=4.0)
 
         refreshed = await credits_service.apply_monthly_reset(user)
 
@@ -183,7 +183,7 @@ class TestBackfillDoesNotPayLater:
     async def test_it_still_pays_once_the_next_period_arrives(self, mongo_db) -> None:
         # The backfill must not become a permanent freeze — only the immediate windfall
         # is suppressed.
-        user = await self._old_account("legacy-later", balance=12.0)
+        user = await self._old_account("legacy-later", balance=4.0)
         await credits_service.apply_monthly_reset(user)
 
         stale = await User.get(user.id)
@@ -192,4 +192,4 @@ class TestBackfillDoesNotPayLater:
 
         refreshed = await credits_service.apply_monthly_reset(await User.get(user.id))
 
-        assert refreshed.credits_balance == 50.0
+        assert refreshed.credits_balance == 10.0

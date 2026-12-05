@@ -123,5 +123,5 @@ class TestUsageEndpoint:
         resp = await client.get(USAGE_URL, headers=_auth_headers(user, settings))
 
         body = resp.json()
-        assert body["monthly_credits"] == 50.0
-        assert body["total_credits"] == 50.0
+        assert body["monthly_credits"] == 10.0
+        assert body["total_credits"] == 10.0
