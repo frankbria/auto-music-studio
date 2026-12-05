@@ -121,7 +121,7 @@ Three plans (#693–#695). Prices are in `services/billing.py` (`PLAN_PRICES`), 
 
 | Plan | Price | Credits / month | Adds |
 | --- | --- | --- | --- |
-| **Free** | $0 | 50 | Generation and editing, Studio *view-only*, MP3 export, 720p watermarked video |
+| **Free** | $0 | 10 | Generation and editing, Studio *view-only*, MP3 export, 720p watermarked video |
 | **Pro** | $24/month or $228/year | 500 | Every capability below except `video_4k`, 3× rate limits |
 | **Enterprise** | $99/month or $998/year | 2,500 | Everything in Pro, plus `video_4k`, a priority job queue and 10× rate limits |
 

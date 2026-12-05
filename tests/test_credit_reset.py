@@ -59,7 +59,7 @@ class TestApplyMonthlyReset:
 
         refreshed = await credits_service.apply_monthly_reset(user)
 
-        assert refreshed.credits_balance == 50.0
+        assert refreshed.credits_balance == 10.0
 
     async def test_a_due_pro_account_gets_the_pro_allocation(self, mongo_db) -> None:
         long_ago = datetime.now(timezone.utc) - timedelta(days=40)
@@ -85,11 +85,11 @@ class TestApplyMonthlyReset:
         after_first = (await User.get(user.id)).credits_balance
 
         # Spend, then ask again in the same period: the top-up must not come back.
-        await credits_service.deduct_credits(user.id, 10.0)
+        await credits_service.deduct_credits(user.id, 4.0)
         again = await credits_service.apply_monthly_reset(await User.get(user.id))
 
-        assert after_first == 50.0
-        assert again.credits_balance == 40.0, "the allocation was granted twice in one period"
+        assert after_first == 10.0
+        assert again.credits_balance == 6.0, "the allocation was granted twice in one period"
 
     async def test_a_reset_is_visible_in_the_history(self, mongo_db) -> None:
         # A balance that jumps with no row to explain it is the same complaint the
