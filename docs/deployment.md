@@ -213,8 +213,11 @@ container [recreated](#applying-a-change-to-envdocker), not a rebuild. Unset, th
 
 ### Terms and Privacy Policy (#805)
 
-`/terms` and `/privacy` render `web/content/legal/*.md`. The details of who runs the site come from `.env.docker`, read
-per request like the support contact ([apply a change](#applying-a-change-to-envdocker) to the `web` service):
+`/terms` and `/privacy` render `web/content/legal/*.md`. The details of who runs the site are set in `compose.yaml`
+(Noatak Enterprises, LLC; support@automusicstudio.com; the State of Arizona, USA; December 7, 2026), so every deploy
+carries them. A value in `.env.docker` overrides one on that host, read per request like the support contact
+([apply a change](#applying-a-change-to-envdocker) to the `web` service). When the text changes, update
+`LEGAL_EFFECTIVE_DATE` in `compose.yaml` in the same PR:
 
 | Variable | Shown as | Example |
 | --- | --- | --- |
@@ -223,8 +226,8 @@ per request like the support contact ([apply a change](#applying-a-change-to-env
 | `LEGAL_GOVERNING_LAW` | "governed by the laws of ..." | `the State of Arizona, USA` |
 | `LEGAL_EFFECTIVE_DATE` | "Last updated" on both pages | `January 1, 2027` |
 
-**Set all four before launch**, and have the text checked: the sign-in page links to both pages as binding. Unset, the
-last three show as "[to be confirmed]". To change the text itself, edit the Markdown and deploy. The renderer knows
+**Have the text checked before launch**: the sign-in page links to both pages as binding. Outside compose (the dev
+server, tests), unset values show as "[to be confirmed]" and the operator as "Auto Music Studio". To change the text itself, edit the Markdown and deploy. The renderer knows
 headings (`#`, `##`), `-` lists, `**bold**` and one-line paragraphs only (`web/components/legal/LegalText.tsx`).
 
 ### Staging (#699)
