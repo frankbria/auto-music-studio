@@ -57,14 +57,20 @@ class TestAllows:
 
 class TestAllocations:
     def test_the_documented_monthly_allocations(self) -> None:
-        assert tiers.monthly_allocation("free") == 50.0
+        assert tiers.monthly_allocation("free") == 10.0
         assert tiers.monthly_allocation("pro") == 500.0
         assert tiers.monthly_allocation("enterprise") == 2500.0
 
+    def test_a_new_account_starts_with_the_free_allocation(self) -> None:
+        # #806: the sidebar balance of a brand-new account must match what the Free plan advertises.
+        from acemusic.api.models.user import DEFAULT_CREDITS_BALANCE
+
+        assert DEFAULT_CREDITS_BALANCE == tiers.monthly_allocation("free")
+
     def test_an_unknown_tier_gets_the_free_allocation(self) -> None:
         # Not a KeyError, and not the Pro allowance.
-        assert tiers.monthly_allocation("platinum") == 50.0
-        assert tiers.monthly_allocation(None) == 50.0
+        assert tiers.monthly_allocation("platinum") == 10.0
+        assert tiers.monthly_allocation(None) == 10.0
 
 
 class TestDescriptions:

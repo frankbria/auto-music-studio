@@ -22,7 +22,7 @@ PAID_TIERS = frozenset({PRO, ENTERPRISE})
 #: Monthly credit allocation per tier (US-26.2). This is what a reset tops the balance
 #: back up to on the subscription anniversary.
 MONTHLY_CREDITS = {
-    FREE: 50.0,
+    FREE: 10.0,
     PRO: 500.0,
     ENTERPRISE: 2500.0,
 }

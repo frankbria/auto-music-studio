@@ -39,7 +39,7 @@ describe("PricingPlans (#804)", () => {
       "/api/billing/plans",
       expect.not.objectContaining({ headers: expect.anything() })
     )
-    expect(tile("Free").getByText("50 credits / month")).toBeInTheDocument()
+    expect(tile("Free").getByText("10 credits / month")).toBeInTheDocument()
     expect(tile("Pro").getByText("$24.00 / month")).toBeInTheDocument()
     expect(tile("Pro").getByText("500 credits / month")).toBeInTheDocument()
     expect(tile("Pro").getByText(/Mastering/)).toBeInTheDocument()
