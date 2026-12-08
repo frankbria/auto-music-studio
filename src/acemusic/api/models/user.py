@@ -9,9 +9,11 @@ from pymongo import ASCENDING, IndexModel
 
 from .common import utcnow
 
-# Starting balance for new accounts (US-9.6). No product spec exists yet — the
-# purchase/subscription flow is Layer 4 (Stage 26) — so this is a provisional
-# free allowance: enough for 10 songs or 20 sounds.
+# Starting balance for new accounts (US-9.6). Must equal the Free plan's monthly
+# allocation (``MONTHLY_CREDITS[FREE]`` in services/tiers.py, #806): a new account
+# starts on the Free plan, so its first month holds exactly what the plan
+# advertises. Not imported from there to keep models free of service imports;
+# tests/test_tiers.py pins the two together. One song costs 1 credit.
 DEFAULT_CREDITS_BALANCE = 10.0
 
 

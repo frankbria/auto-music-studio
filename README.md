@@ -136,7 +136,7 @@ Start free. Upgrade when your music needs more.
 | | **Free** | **Pro** | **Enterprise** |
 | --- | :---: | :---: | :---: |
 | **Price** | $0 | **$24**/month<br>or $228/year | **$99**/month<br>or $998/year |
-| **Credits every month** | 50 | 500 | 2,500 |
+| **Credits every month** | 10 | 500 | 2,500 |
 | Song and sound generation | ✓ | ✓ | ✓ |
 | Extend, cover, repaint, mashup, add vocal | ✓ | ✓ | ✓ |
 | Studio | View only | Full editing and mixdown | Full editing and mixdown |
