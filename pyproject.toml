@@ -44,7 +44,7 @@ dependencies = [
     "authlib>=1.9.10",
     "pyjwt>=2.15.1",
     "stripe>=17.1.0",
-    "sentry-sdk[fastapi]>=2.75.0",
+    "sentry-sdk[fastapi]>=3.0.1",
 ]
 
 [project.scripts]
