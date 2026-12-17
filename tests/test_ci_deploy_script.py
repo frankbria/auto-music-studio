@@ -36,7 +36,9 @@ def stubs(tmp_path: Path) -> Path:
         f'#!/bin/sh\nstdin=$(cat)\necho "ssh $* <<$stdin" >> {log}\ncase "$*" in *deploy.sh*) exit "${{DEPLOY_EXIT:-0}}";; esac\n'
     )
     (bin_dir / "scp").write_text(f'#!/bin/sh\necho "scp $*" >> {log}\nexit "${{SCP_EXIT:-0}}"\n')
-    (bin_dir / "ssh-keyscan").write_text("#!/bin/sh\necho 'host key'\n")
+    (bin_dir / "ssh-keyscan").write_text(
+        f"#!/bin/sh\necho \"ssh-keyscan $*\" >> {tmp_path / 'keyscan.log'}\necho 'host key'\n"
+    )
     for name in ("ssh", "scp", "ssh-keyscan"):
         (bin_dir / name).chmod(0o755)
     return tmp_path
@@ -177,6 +179,7 @@ def test_through_the_wrapper_odd_values_stop_before_anything_reaches_the_host(
 
     assert result.returncode == 1
     assert calls == []
+    assert not (stubs / "keyscan.log").exists(), "the host was contacted (ssh-keyscan) before validation"
 
 
 def test_a_failed_wrapper_fails_the_job(stubs: Path) -> None:

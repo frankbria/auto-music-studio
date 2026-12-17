@@ -31,6 +31,21 @@ for name in "${required[@]}"; do
   fi
 done
 
+# Wrapper mode: checked before anything, including the host-key scan, reaches the host. The app name is the request
+# directory's last component; nothing odd may be interpolated into the remote commands, and the wrapper checks
+# everything again on its side.
+if [[ -n "${DEPLOY_WRAPPER:-}" ]]; then
+  if [[ ! "$DEPLOY_WRAPPER" =~ ^/var/lib/prod-deploy/([a-z0-9][a-z0-9-]*)$ ]]; then
+    echo "::error title=Deploy misconfigured::DEPLOY_WRAPPER must be /var/lib/prod-deploy/<app>."
+    exit 1
+  fi
+  app="${BASH_REMATCH[1]}"
+  if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error title=Deploy misconfigured::IMAGE_TAG must be a full 40-character commit SHA."
+    exit 1
+  fi
+fi
+
 install -m 700 -d ~/.ssh
 # BatchMode: a refused login or an unknown host key fails the job now, rather than waiting on a prompt until it
 # times out. The values interpolated into remote commands come from the workflow, not from users.
@@ -44,17 +59,6 @@ ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 remote=(ssh "${key[@]}" "$DEPLOY_USER@$DEPLOY_HOST")
 
 if [[ -n "${DEPLOY_WRAPPER:-}" ]]; then
-  # The app name is the request directory's last component; both are checked here so nothing odd is interpolated
-  # into the remote commands, and the wrapper checks everything again on its side.
-  if [[ ! "$DEPLOY_WRAPPER" =~ ^/var/lib/prod-deploy/([a-z0-9][a-z0-9-]*)$ ]]; then
-    echo "::error title=Deploy misconfigured::DEPLOY_WRAPPER must be /var/lib/prod-deploy/<app>."
-    exit 1
-  fi
-  app="${BASH_REMATCH[1]}"
-  if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "::error title=Deploy misconfigured::IMAGE_TAG must be a full 40-character commit SHA."
-    exit 1
-  fi
   scp "${key[@]}" compose.yaml scripts/deploy.sh "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_WRAPPER/incoming/"
   printf '%s\n' "$IMAGE_TAG" | "${remote[@]}" "cat > $DEPLOY_WRAPPER/tag"
   printf '%s\n%s\n' "$GHCR_USER" "$GHCR_TOKEN" | "${remote[@]}" "sudo -n /usr/local/sbin/prod-deploy-$app"
