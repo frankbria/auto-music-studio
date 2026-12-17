@@ -43,6 +43,14 @@ def test_production_logs_in_as_the_unprivileged_deploy_user_through_the_wrapper(
     env = _deploy_env(PRODUCTION)
     assert env["DEPLOY_USER"] == "${{ vars.DEPLOY_USER }}"
     assert env["DEPLOY_WRAPPER"] == "/var/lib/prod-deploy/auto-music-studio"
+    # The host fixes the stack directory and health URL; a value here would be silently ignored.
+    assert "DEPLOY_PATH" not in env and "DEPLOY_HEALTH_URL" not in env
+
+
+def test_production_deploys_one_at_a_time() -> None:
+    # The wrapper's inbox and tag file are fixed paths, so two overlapping runs must not interleave. The host
+    # wrapper also takes a lock, but this is the first line of defence.
+    assert PRODUCTION["concurrency"] == {"group": "production", "cancel-in-progress": False}
 
 
 def test_staging_is_unchanged_and_does_not_use_the_wrapper() -> None:

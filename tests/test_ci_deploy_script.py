@@ -145,9 +145,8 @@ def test_through_the_wrapper_it_only_uploads_writes_the_tag_and_runs_sudo_with_n
         "<<0123456789abcdef0123456789abcdef01234567",
         "ssh -o BatchMode=yes deploy@staging.example sudo -n /usr/local/sbin/prod-deploy-auto-music-studio <<bot",
     ]
-    # No docker command runs as the login user, and the token reaches only the wrapper's stdin.
+    # No docker command runs as the login user. (The token's route, stdin only, is the next test.)
     assert not any("docker" in call for call in calls)
-    assert not any("ghs_token" in call.split("<<")[0] for call in calls[:3])
 
 
 def test_through_the_wrapper_the_token_goes_on_stdin_after_the_user(stubs: Path) -> None:

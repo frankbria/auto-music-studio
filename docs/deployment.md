@@ -292,7 +292,7 @@ That root-owned wrapper:
   fixed;
 - logs in to GHCR in a root-only temporary config directory.
 
-The environment variables `DEPLOY_PATH` and `DEPLOY_HEALTH_URL` no longer affect production.
+The production job sets no `DEPLOY_PATH` or `DEPLOY_HEALTH_URL`; the `production` environment's variables of those names are no longer read.
 
 So **a merged change to `compose.yaml` or `scripts/deploy.sh` fails the next production deploy** (staging is
 unaffected) until an operator, as root on the box, reviews and approves the merged commit:
