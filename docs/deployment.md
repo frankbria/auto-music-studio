@@ -272,13 +272,38 @@ loopback ports behind host nginx and certbot.
 | --- | --- | --- |
 | Variable (repository) | `DEPLOY_ENABLED` | `true` turns the production job on; until then it is skipped. It also needs staging on, since it waits for staging |
 | Protection rule (`production` env) | Deployment branches: protected only | A dispatched feature-branch run stops at staging |
-| Variable (`production` env) | `DEPLOY_PATH` | Host directory holding `compose.yaml` and `.env.docker` |
-| Variable (`production` env) | `DEPLOY_HEALTH_URL` | Host-local health URL `deploy.sh` gates on |
 | Variable (`production` env) | `PRODUCTION_HEALTH_URL` | Public health URL, checked after the rollout |
-| Secret (`production` env) | `DEPLOY_HOST`, `DEPLOY_USER` | SSH target over Tailscale |
+| Variable (repository) | `DEPLOY_USER` | SSH login on the production box: `deploy`, not root (the staging job still reads its own `DEPLOY_USER` secret) |
+| Secret (`production` env) | `DEPLOY_HOST` | SSH target over Tailscale |
 
 The Tailscale OAuth client (`TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET`) is a pair of repository secrets, so both jobs see it. The tailnet policy needs
-an `ssh` rule letting `tag:ci` reach the production tag as the deploy user, as it does for staging.
+an `ssh` rule letting `tag:ci` reach the production tag as `deploy`.
+
+**The production login is unprivileged.** `deploy` is not root and not in the docker group. The job sets
+`DEPLOY_WRAPPER`, so `scripts/ci-deploy.sh` only uploads `compose.yaml` and `scripts/deploy.sh` into
+`/var/lib/prod-deploy/auto-music-studio/incoming/`, writes the SHA to `/var/lib/prod-deploy/auto-music-studio/tag`
+and runs `sudo -n /usr/local/sbin/prod-deploy-auto-music-studio` with no arguments, passing the GHCR login on stdin.
+That root-owned wrapper:
+
+- accepts only a full 40-hex SHA;
+- refuses the deploy if either uploaded file differs from the reviewed copies root keeps in
+  `/usr/local/lib/prod-deploy/auto-music-studio/approved/`;
+- installs those copies into `/opt/auto-music-studio` and runs that `deploy.sh`, with the health URL and image names
+  fixed;
+- logs in to GHCR in a root-only temporary config directory.
+
+The environment variables `DEPLOY_PATH` and `DEPLOY_HEALTH_URL` no longer affect production.
+
+So **a merged change to `compose.yaml` or `scripts/deploy.sh` fails the next production deploy** (staging is
+unaffected) until an operator, as root on the box, reviews and approves the merged commit:
+
+```bash
+prod-deploy-approve auto-music-studio <40-hex commit on main>          # shows the diff
+prod-deploy-approve auto-music-studio <40-hex commit on main> --yes    # installs it; then re-run the production job
+```
+
+The approve tool fetches the files from GitHub at that commit and checks that the commit is on `main`. It never
+takes them from CI's upload.
 
 Production's `.env.docker` differs from staging's in what it talks to: Stripe **live** keys and the signing secret of a
 live webhook endpoint at `https://www.automusicstudio.com/api/v1/billing/webhook`, a Google OAuth redirect of
@@ -291,8 +316,9 @@ live webhook endpoint at `https://www.automusicstudio.com/api/v1/billing/webhook
   **Deploy to production** job, that job only: *Re-run all jobs* would rebuild and redeploy staging too. It redeploys
   that run's SHA (the images are still in GHCR) through the same health gate. Runs can be
   re-run for 30 days.
-- *By hand, or older than that:* on the host, `./deploy.sh <sha>` in `DEPLOY_PATH`, with the same `API_IMAGE`,
-  `WEB_IMAGE` and `HEALTH_URL` as in [Deploy from scratch](#deploy-from-scratch-on-a-vps-342).
+- *By hand, or older than that:* on the host as root, `./deploy.sh <sha>` in `/opt/auto-music-studio`, with the same
+  `API_IMAGE`, `WEB_IMAGE` and `HEALTH_URL` as in [Deploy from scratch](#deploy-from-scratch-on-a-vps-342). Re-running an
+  older CD run fails at the wrapper if that commit's `compose.yaml` or `deploy.sh` differs from the approved copies.
 
 As on staging, a rollback restores images, not data.
 
