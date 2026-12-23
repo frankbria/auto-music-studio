@@ -498,7 +498,7 @@ describe("BillingSettings — while song making isn't live (sales paused)", () =
     ).toBeInTheDocument()
   })
 
-  it("still lets an existing subscriber manage their subscription", async () => {
+  it("tells a subscriber why there are no credit packs, and still lets them manage the subscription", async () => {
     stubApi({
       subscription: subscription({
         tier: "pro",
@@ -506,11 +506,40 @@ describe("BillingSettings — while song making isn't live (sales paused)", () =
         sales_paused: true,
       }),
       history: { entries: [] },
+      packs: PACKS,
     })
     render(<BillingSettings accessToken="tok" />)
 
     expect(
       await screen.findByRole("button", { name: /manage subscription/i })
     ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "Song making is coming soon. Upgrades open when it's live."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText("Buy credits")).not.toBeInTheDocument()
+  })
+
+  it("keeps the upgrade off if the subscription can't load, from the public plans", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes("subscription"))
+          return Promise.resolve(jsonRes({ detail: "down" }, 502))
+        if (url.includes("plans"))
+          return Promise.resolve(jsonRes({ plans: [PRO], sales_paused: true }))
+        return Promise.resolve(jsonRes({ entries: [], packs: [] }))
+      })
+    )
+    render(<BillingSettings accessToken="tok" />)
+
+    expect(
+      await screen.findByText(
+        "Song making is coming soon. Upgrades open when it's live."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /upgrade/i })).toBeNull()
   })
 })

@@ -202,7 +202,7 @@ class TestSalesPaused:
         client, headers = self._client(paused=True)
         resp = client.post(f"{API_V1_PREFIX}/billing/topup", json={"pack_id": "50"}, headers=headers)
         assert resp.status_code == 503
-        assert resp.json()["detail"] == "Song making is coming soon. Upgrades open when it's live."
+        assert resp.json()["detail"] == "Song making is coming soon. Credit packs open when it's live."
 
     def test_the_plans_say_so_to_anyone(self) -> None:
         # Public, so Pricing and Create can show the notice before sign-in; the prices stay visible.
@@ -220,7 +220,7 @@ class TestSalesPaused:
         assert client.get(f"{API_V1_PREFIX}/billing/plans").json()["sales_paused"] is False
         # Past the pause check, checkout goes on to look the user up, which needs a database: not a 503 from the pause.
         resp = client.post(CHECKOUT_URL, json={"plan": "pro", "interval": "month"}, headers=headers)
-        assert resp.json().get("detail") != "Song making is coming soon. Upgrades open when it's live."
+        assert resp.status_code != 503 or "coming soon" not in resp.text
 
 
 def _async_client(app) -> httpx.AsyncClient:

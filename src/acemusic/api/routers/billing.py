@@ -36,6 +36,7 @@ HISTORY_LIMIT = 50
 
 #: What checkout and top-up answer while ``sales_paused`` is on, and what the web shows in place of the buy buttons.
 SALES_PAUSED_DETAIL = "Song making is coming soon. Upgrades open when it's live."
+TOPUP_PAUSED_DETAIL = "Song making is coming soon. Credit packs open when it's live."
 
 
 class CheckoutResponse(BaseModel):
@@ -104,10 +105,10 @@ def _unavailable(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
 
 
-def _refuse_while_paused(settings: ApiSettings) -> None:
+def _refuse_while_paused(settings: ApiSettings, detail: str = SALES_PAUSED_DETAIL) -> None:
     """Refuse a new purchase while sales are paused, before anything reaches Stripe."""
     if settings.sales_paused:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=SALES_PAUSED_DETAIL)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
 
 
 async def _current_user_doc(current: CurrentUser):
@@ -234,7 +235,7 @@ async def start_topup(
     settings: ApiSettings = Depends(get_settings),
 ) -> CheckoutResponse:
     """Buy a credit pack — a one-off charge, available on every tier."""
-    _refuse_while_paused(settings)
+    _refuse_while_paused(settings, TOPUP_PAUSED_DETAIL)
     user = await _current_user_doc(current)
     try:
         url = await billing_service.create_topup_session(user, body.pack_id, settings)
