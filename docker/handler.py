@@ -46,6 +46,7 @@ import json
 import logging
 import mimetypes
 import os
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -88,9 +89,16 @@ _VOLUME_CACHE_SUBDIR = "models/.cache"
 # Kept for callers and docs that predate the pod/serverless split.
 MODEL_CACHE = POD_MODEL_CACHE
 
-# Health-check tuning: poll GET /v1/stats up to 30 times at 1s intervals while the
-# server loads models on cold start.
-_HEALTH_ATTEMPTS = 30
+# ACE-Step keeps its model files in ``<project>/checkpoints`` and has no setting to move them
+# (``acestep/api/startup_model_init.py``); HF_HOME doesn't cover them. So that folder is linked to
+# ``models/checkpoints`` on the volume, next to the cache, where ``scripts/runpod-setup.py`` downloads
+# them once. Without the link every cold start downloads several GB to container disk.
+CHECKPOINTS_DIR = f"{APP_DIR}/checkpoints"
+
+# Health-check tuning: poll GET /v1/stats once a second while the server loads its models on a cold
+# start. Loading even the turbo model from the volume can take well over the old 30 seconds; the budget
+# is ACESTEP_STARTUP_TIMEOUT seconds (default 300).
+_HEALTH_ATTEMPTS = int(os.getenv("ACESTEP_STARTUP_TIMEOUT", "300"))
 _HEALTH_INTERVAL = 1.0
 
 # Result-poll tuning: generation can take minutes on larger models / cold caches.
@@ -127,6 +135,28 @@ def resolve_model_cache(env: dict[str, str]) -> str:
     return POD_MODEL_CACHE
 
 
+def link_checkpoints(model_cache: str, link: str = CHECKPOINTS_DIR) -> str:
+    """Point ACE-Step's checkpoints folder at ``models/checkpoints`` beside ``model_cache`` and return that target.
+
+    Idempotent across warm invocations. Anything already in a real folder there (files shipped with the code) is
+    copied across without overwriting what the volume holds, then the folder is replaced by the link.
+    """
+    target = os.path.join(os.path.dirname(model_cache), "checkpoints")
+    os.makedirs(target, exist_ok=True)
+    if os.path.islink(link):
+        if os.readlink(link) == target:
+            return target
+        os.unlink(link)
+    elif os.path.isdir(link):
+        for name in os.listdir(link):
+            destination = os.path.join(target, name)
+            if not os.path.exists(destination):
+                shutil.move(os.path.join(link, name), destination)
+        shutil.rmtree(link)
+    os.symlink(target, link)
+    return target
+
+
 class HandlerError(Exception):
     """Raised when the handler cannot fulfil a request (mapped to a failed output)."""
 
@@ -148,7 +178,8 @@ def start_api_server() -> bool:
         # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
         # weights come from the mount, not the image; an explicit override still wins.
         env["HF_HOME"] = resolve_model_cache(env)
-        logger.info("Starting ACE-Step API server with HF_HOME=%s", env["HF_HOME"])
+        checkpoints = link_checkpoints(env["HF_HOME"])
+        logger.info("Starting ACE-Step API server with HF_HOME=%s, checkpoints at %s", env["HF_HOME"], checkpoints)
         api_process = subprocess.Popen(
             ["uv", "run", "acestep-api"],
             cwd=APP_DIR,

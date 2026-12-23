@@ -18,6 +18,7 @@ from typing import Literal
 import httpx
 
 from acemusic import _http
+from acemusic.constants import ace_step_model_name
 
 TaskType = Literal["text2music", "cover", "repaint", "extract", "lego", "complete", "mashup"]
 
@@ -170,7 +171,8 @@ class AceStepClient:
         if thinking:
             payload["thinking"] = True
         if model is not None:
-            payload["model"] = model
+            # "turbo" is the app's name; ACE-Step only recognises its checkpoint directory name.
+            payload["model"] = ace_step_model_name(model)
         if mode is not None:
             payload["mode"] = mode
         if sound_type is not None:

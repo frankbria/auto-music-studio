@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from acemusic.constants import VALID_MODELS
+
 DEFAULT_CORS_ORIGINS = ["http://localhost:3000", "http://localhost:8000"]
 
 # HMAC only: the auth layer signs with a single shared secret. Allowing an
@@ -132,6 +134,10 @@ class ApiSettings(BaseSettings):
     runpod_base_url: str = "https://api.runpod.ai/v2"
     runpod_timeout: float = Field(default=300.0, gt=0)
     runpod_poll_interval: float = Field(default=5.0, gt=0)
+    #: The models the RunPod endpoint has loaded, comma-separated app names (``turbo,xl-turbo``): its
+    #: ACESTEP_CONFIG_PATH, ACESTEP_CONFIG_PATH2 and ACESTEP_CONFIG_PATH3, at most three. ACE-Step quietly runs its
+    #: primary model for any other name, so a remote request for one is refused before charging instead.
+    runpod_models: str = "turbo"
 
     # RunPod Network Volume (US-11.5). ``runpod_network_volume_id`` names the
     # persisted weights volume that ``scripts/runpod-setup.py`` provisions once and
@@ -291,6 +297,22 @@ class ApiSettings(BaseSettings):
     def runpod_enabled(self) -> bool:
         """True only when both RunPod credentials are configured (remote routing is usable)."""
         return bool(self.runpod_api_key and self.runpod_endpoint_id)
+
+    @property
+    def runpod_model_set(self) -> frozenset[str]:
+        """``runpod_models`` as a set of app model names."""
+        return frozenset(name.strip() for name in self.runpod_models.split(",") if name.strip())
+
+    @field_validator("runpod_models")
+    @classmethod
+    def _check_runpod_models(cls, value: str) -> str:
+        names = [name.strip() for name in value.split(",") if name.strip()]
+        unknown = sorted(set(names) - VALID_MODELS)
+        if not names or unknown:
+            raise ValueError(f"runpod_models must name one to three of {sorted(VALID_MODELS)}; got {value!r}")
+        if len(names) > 3:
+            raise ValueError("runpod_models: an ACE-Step server loads at most three models")
+        return value
 
     @property
     def dolby_enabled(self) -> bool:

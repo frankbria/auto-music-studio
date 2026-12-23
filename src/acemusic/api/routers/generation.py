@@ -52,7 +52,7 @@ from ..services import (
     screening as screening_service,
     users as user_service,
 )
-from ..services.routing import ComputePreference, ComputeUnavailableError
+from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError
 from ..services.tiers import Capability
 from ..settings import ApiSettings
 from ._validators import require_voice_model, validate_format, validate_model, validate_time_signature
@@ -248,6 +248,17 @@ async def create_generation(
         else:
             detail = f"Compute target '{exc.target.value}' is unavailable (preference: {exc.preference.value})."
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
+    # ACE-Step runs its primary model for one it hasn't loaded, so a remote job for such a model would be charged
+    # and quietly made with another. Refused instead, before charging.
+    if (
+        resolved_target == ComputeTarget.REMOTE
+        and request.model is not None
+        and request.model not in settings.runpod_model_set
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"The {request.model} model isn't available right now. You haven't been charged.",
+        )
     # US-9.6: credits are deducted atomically at queue time. Cost is judged on
     # the merged request, since a preset may supply the mode.
     job = await credits_service.charge_and_create(

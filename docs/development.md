@@ -258,6 +258,16 @@ After the script runs, paste the printed volume id into
 `ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID` in `.env`. Until that variable is set,
 `GET /api/v1/compute/remote/volume` returns 503.
 
+Which models the volume holds is chosen with `--models` (default `turbo`; at most three, ACE-Step's model
+slots). The same list goes to the endpoint as `ACESTEP_CONFIG_PATH`, `ACESTEP_CONFIG_PATH2` and
+`ACESTEP_CONFIG_PATH3`, by ACE-Step's folder names (`acestep-v15-turbo`, `acestep-v15-xl-turbo`; see
+`ACE_STEP_MODEL_DIRS` in `constants.py`), and to the API as `ACEMUSIC_API_RUNPOD_MODELS=turbo,xl-turbo`.
+ACE-Step runs its primary model for any name it hasn't loaded, so the API refuses a remote request for
+another model before charging. ACE-Step keeps model files in its `checkpoints` folder rather than
+`HF_HOME`, so both the setup pod and the worker (`docker/handler.py`) link that folder to
+`models/checkpoints` on the volume. The worker waits up to `ACESTEP_STARTUP_TIMEOUT` seconds (default
+300) for the server to load them on a cold start.
+
 | Method & path | Purpose |
 | --- | --- |
 | `GET /api/v1/compute/status` | Combined health of both compute targets, for a pre-flight check before generating (US-11.4) |

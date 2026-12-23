@@ -16,6 +16,7 @@ The handler must speak the *real* ACE-Step API contract (mirroring
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -82,7 +83,48 @@ def _mock_boto3():
     return module, client
 
 
+class TestLinkCheckpoints:
+    """ACE-Step's checkpoints folder is linked onto the volume, so models download there once."""
+
+    def test_links_the_folder_beside_the_cache(self, handler_mod, tmp_path):
+        cache = tmp_path / "volume" / "models" / ".cache"
+        link = tmp_path / "app" / "checkpoints"
+        link.parent.mkdir()
+        target = handler_mod.link_checkpoints(str(cache), link=str(link))
+        assert target == str(tmp_path / "volume" / "models" / "checkpoints")
+        assert link.is_symlink() and os.readlink(link) == target
+
+    def test_keeps_shipped_files_and_never_overwrites_the_volume(self, handler_mod, tmp_path):
+        cache = tmp_path / "volume" / "models" / ".cache"
+        target = tmp_path / "volume" / "models" / "checkpoints"
+        (target / "acestep-v15-turbo").mkdir(parents=True)
+        (target / "acestep-v15-turbo" / "weights").write_text("from the volume")
+        link = tmp_path / "app" / "checkpoints"
+        (link / "acestep-v15-turbo").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "weights").write_text("from the image")
+        (link / "README").write_text("shipped")
+
+        handler_mod.link_checkpoints(str(cache), link=str(link))
+
+        assert link.is_symlink()
+        assert (target / "acestep-v15-turbo" / "weights").read_text() == "from the volume"
+        assert (target / "README").read_text() == "shipped"
+
+    def test_is_idempotent_across_warm_invocations(self, handler_mod, tmp_path):
+        cache = tmp_path / "volume" / "models" / ".cache"
+        link = tmp_path / "app" / "checkpoints"
+        link.parent.mkdir()
+        first = handler_mod.link_checkpoints(str(cache), link=str(link))
+        assert handler_mod.link_checkpoints(str(cache), link=str(link)) == first
+        assert os.readlink(link) == first
+
+
 class TestStartApiServer:
+    @pytest.fixture(autouse=True)
+    def _no_real_checkpoint_link(self, handler_mod, monkeypatch):
+        # The link touches /app and the volume; it has its own tests above.
+        monkeypatch.setattr(handler_mod, "link_checkpoints", lambda cache: f"{cache}/../checkpoints")
+
     def test_spawns_from_app_dir_with_api_key_and_hf_home(self, handler_mod, monkeypatch):
         monkeypatch.setenv("ACESTEP_API_KEY", "secret-key")
         monkeypatch.delenv("HF_HOME", raising=False)
