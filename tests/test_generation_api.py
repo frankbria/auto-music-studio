@@ -361,7 +361,8 @@ class TestComputeRouting:
             before = user.credits_balance
             resp = await client.post(GENERATE_URL, json={"prompt": "x"}, headers=_auth_headers(user, s))
             assert resp.status_code == 503
-            assert "local" in resp.json()["detail"]
+            # Plain words for the musician (#339); the routing detail goes to the log instead.
+            assert resp.json()["detail"] == routing.NO_ENGINE_DETAIL
             # No job created and no credit charged for an unavailable backend.
             assert await Job.find(Job.user_id == user.id).to_list() == []
             fresh = await user_service.get_user_by_id(str(user.id))
@@ -374,7 +375,19 @@ class TestComputeRouting:
             user = await make_user("route-remote-only@example.com")
             resp = await client.post(GENERATE_URL, json={"prompt": "x"}, headers=_auth_headers(user, s))
             assert resp.status_code == 503
-            assert "remote" in resp.json()["detail"]
+            assert resp.json()["detail"] == routing.NO_ENGINE_DETAIL
+
+    async def test_no_engine_says_coming_soon_while_sales_are_paused(self, monkeypatch, settings):
+        _set_availability(monkeypatch, local=False, remote=False)
+        s = settings.model_copy(update={"compute_preference": "local_first", "sales_paused": True})
+        async with await self._client_for(s) as client:
+            user = await make_user("route-coming-soon@example.com")
+            before = user.credits_balance
+            resp = await client.post(GENERATE_URL, json={"prompt": "x"}, headers=_auth_headers(user, s))
+            assert resp.status_code == 503
+            assert resp.json()["detail"] == "Song making is coming soon. You haven't been charged."
+            assert await Job.find(Job.user_id == user.id).to_list() == []
+            assert (await user_service.get_user_by_id(str(user.id))).credits_balance == before
 
     async def test_per_request_local_overrides_remote_first_preference(self, monkeypatch, settings):
         _set_availability(monkeypatch, local=True, remote=True)
@@ -402,7 +415,7 @@ class TestComputeRouting:
             )
             assert resp.status_code == 503
             # The 503 names the *requested* target, not a synthetic preference.
-            assert resp.json()["detail"] == "Requested compute target 'local' is unavailable."
+            assert resp.json()["detail"] == "Requested compute target 'local' is unavailable. You haven't been charged."
 
     async def test_resolved_target_visible_in_job_status(self, monkeypatch, settings):
         _set_availability(monkeypatch, local=True, remote=False)

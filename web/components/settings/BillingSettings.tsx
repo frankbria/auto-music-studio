@@ -12,6 +12,7 @@ import {
   PlanTile,
   offeredIntervals,
 } from "@/components/settings/PlanTiles"
+import { SongsComingSoonNotice } from "@/components/billing/SongsComingSoon"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -123,6 +124,8 @@ export function BillingSettings({
   const isPaid = tier !== "free"
   const tierLabel = TIER_LABELS[tier]
   const billingEnabled = subscription?.billing_enabled !== false
+  // While song making isn't live, nobody is offered a way to pay; managing an existing subscription still works.
+  const salesPaused = subscription?.sales_paused === true
   const showPlans = billingEnabled && plans.length > 0
   const { intervals, activeInterval } = offeredIntervals(plans, billingInterval)
 
@@ -195,6 +198,8 @@ export function BillingSettings({
             >
               Manage subscription
             </Button>
+          ) : salesPaused ? (
+            <SongsComingSoonNotice />
           ) : (
             !showPlans && (
               <Button
@@ -250,6 +255,7 @@ export function BillingSettings({
                   features={PAID_PLAN_FEATURES[plan.plan]}
                   action={
                     !isPaid &&
+                    !salesPaused &&
                     plan.available[activeInterval] && (
                       <Button
                         disabled={busy}
@@ -274,7 +280,7 @@ export function BillingSettings({
       {/* US-26.4: top-ups are available on every tier, so this sits outside the
           free-tier branch. A Pro musician who burns 500 credits mid-project needs it
           more than a free user does. */}
-      {packs.length > 0 && billingEnabled && (
+      {packs.length > 0 && billingEnabled && !salesPaused && (
         <Card>
           <CardHeader>
             <CardTitle>Buy credits</CardTitle>

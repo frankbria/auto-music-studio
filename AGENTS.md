@@ -350,6 +350,9 @@ Package manager: `uv` with `hatchling` build backend
   priority, then age). Checkout takes `{plan, interval}`; the webhook grants the plan in the session's metadata, and
   a subscription update reads the tier from its Price (`ApiSettings.stripe_price_tiers`), so a portal plan change
   lands. `ACEMUSIC_API_STRIPE_MANAGED_PAYMENTS=true` sets `managed_payments[enabled]` on every Checkout session.
+  `ACEMUSIC_API_SALES_PAUSED=true` (off by default) refuses checkout and top-ups with "Song making is coming soon"
+  while no song engine is live; `/billing/plans`, `/packs` and `/subscription` report `sales_paused` so Pricing,
+  Billing and Create show the notice instead of buy buttons. Webhooks and the portal are unaffected.
   Credit costs are priced above vendor cost at the worst-case revenue per credit (Enterprise annual, about $0.032):
   see `services/credits.py` before changing one.
 - **Content screening (US-27.1)**: every generation entry point calls `services/screening.enforce(...)`
