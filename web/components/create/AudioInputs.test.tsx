@@ -8,6 +8,7 @@ import {
   EMPTY_AUDIO_INPUTS,
   type AudioInputsValue,
 } from "@/components/create/AudioInputs"
+import { setComingSoonForTests } from "@/lib/coming-soon"
 
 vi.mock("@/hooks/use-clips", () => ({
   useClips: () => ({ data: null, loading: false }),
@@ -65,6 +66,17 @@ describe("AudioInputs", () => {
     expect(
       screen.getByRole("button", { name: /inspiration/i })
     ).toBeInTheDocument()
+  })
+
+  it("marks custom voices coming soon and won't open the picker", async () => {
+    setComingSoonForTests(true)
+    render(<Harness />)
+    const voice = screen.getByRole("button", { name: /voice/i })
+    expect(voice).toBeDisabled()
+    expect(voice).toHaveTextContent("Coming soon")
+    // Reference audio and inspiration don't need a custom voice, so they stay.
+    expect(screen.getByRole("button", { name: /audio/i })).toBeEnabled()
+    expect(screen.getByRole("button", { name: /inspiration/i })).toBeEnabled()
   })
 
   it("shows a removable chip after selecting a voice", async () => {
