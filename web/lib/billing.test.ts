@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { fetchPlans, startCheckout } from "@/lib/billing"
+import { fetchPlanCatalogue, fetchPlans, startCheckout } from "@/lib/billing"
 
 function jsonRes(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status })
@@ -30,6 +30,24 @@ describe("fetchPlans (#695)", () => {
   it("throws on a failed response", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonRes({}, 500)))
     await expect(fetchPlans()).rejects.toThrow(/plans/i)
+  })
+})
+
+describe("fetchPlanCatalogue (sales paused)", () => {
+  it("reports whether sales are paused alongside the plans", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonRes({ plans: [], sales_paused: true }))
+    )
+    expect(await fetchPlanCatalogue()).toEqual({
+      plans: [],
+      salesPaused: true,
+    })
+  })
+
+  it("treats an API that doesn't say as not paused", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonRes({ plans: [] })))
+    expect((await fetchPlanCatalogue()).salesPaused).toBe(false)
   })
 })
 

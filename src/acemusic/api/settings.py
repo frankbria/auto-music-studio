@@ -265,6 +265,11 @@ class ApiSettings(BaseSettings):
     #: Where Stripe returns the musician after checkout. Frontend routes, not API ones.
     stripe_success_url: str = "http://localhost:3000/settings/billing?checkout=success"
     stripe_cancel_url: str = "http://localhost:3000/settings/billing?checkout=cancelled"
+    #: While no song engine is live, refuse upgrades and top-ups and tell visitors that song making is coming soon, so
+    #: nobody pays for credits they can't spend. Off by default; a deployment turns it on with
+    #: ACEMUSIC_API_SALES_PAUSED=true in its env file and off again by removing the line. Webhooks and the billing
+    #: portal keep working either way, so an existing subscriber is never stranded.
+    sales_paused: bool = False
 
     @property
     def stripe_enabled(self) -> bool:

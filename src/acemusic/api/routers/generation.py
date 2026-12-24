@@ -10,6 +10,7 @@ bounds and enumerations come from :mod:`acemusic.constants` so CLI and API
 validation share one source of truth.
 """
 
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -52,7 +53,7 @@ from ..services import (
     screening as screening_service,
     users as user_service,
 )
-from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError
+from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError, no_engine_detail
 from ..services.tiers import Capability
 from ..settings import ApiSettings
 from ._validators import require_voice_model, validate_format, validate_model, validate_time_signature
@@ -63,6 +64,8 @@ from .models import PRO_ONLY_MODELS
 # short sound is roughly fixed. These are advisory hints returned to the client.
 _SONG_BASE_SECONDS = 30
 _SOUND_BASE_SECONDS = 15
+
+logger = logging.getLogger(__name__)
 
 # Router-level dependency gates every route behind a valid Bearer token, so an
 # unauthenticated request is rejected with 401 before any handler runs.
@@ -243,10 +246,13 @@ async def create_generation(
         # 503 doesn't report a synthetic "preference" the client never set.
         # A voice pins local just as explicitly as compute_target="local" does, so it
         # reports the same way rather than blaming a preference the caller never set.
+        # A caller who chose a target is told which one; anyone else gets plain words (#339), and the routing
+        # detail goes to the log for whoever runs the deployment.
         if request.compute_target in ("local", "remote") or request.voice_model_id:
-            detail = f"Requested compute target '{exc.target.value}' is unavailable."
+            detail = f"Requested compute target '{exc.target.value}' is unavailable. You haven't been charged."
         else:
-            detail = f"Compute target '{exc.target.value}' is unavailable (preference: {exc.preference.value})."
+            logger.warning("No song engine available: target %s, preference %s", exc.target.value, exc.preference.value)
+            detail = no_engine_detail(settings)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
     if resolved_target == ComputeTarget.REMOTE:
         # ACE-Step runs its primary model for one it hasn't loaded, so a remote job for such a model would be charged

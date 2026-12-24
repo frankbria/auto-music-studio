@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker compose CLI")
 
 
-def _api_environment(deploy_dir: Path, *env_file_args: str, env_file: str = "") -> dict[str, str]:
+def _environment(service: str, deploy_dir: Path, *env_file_args: str, env_file: str = "") -> dict[str, str]:
     shutil.copy(REPO / "compose.yaml", deploy_dir / "compose.yaml")
     rendered = subprocess.run(
         ["docker", "compose", "--project-directory", str(deploy_dir), *env_file_args, "config", "--format", "json"],
@@ -23,7 +23,11 @@ def _api_environment(deploy_dir: Path, *env_file_args: str, env_file: str = "") 
         | ({"ENV_FILE": env_file} if env_file else {}),
     )
     assert rendered.returncode == 0, rendered.stderr
-    return json.loads(rendered.stdout)["services"]["api"]["environment"]
+    return json.loads(rendered.stdout)["services"][service]["environment"]
+
+
+def _api_environment(deploy_dir: Path, *env_file_args: str, env_file: str = "") -> dict[str, str]:
+    return _environment("api", deploy_dir, *env_file_args, env_file=env_file)
 
 
 def test_a_setting_compose_does_not_list_reaches_the_api(tmp_path: Path) -> None:
@@ -57,3 +61,25 @@ def test_deploy_scripts_env_file_override_is_the_file_loaded(tmp_path: Path) -> 
     environment = _api_environment(tmp_path, "--env-file", str(custom), env_file=str(custom))
 
     assert environment["ACEMUSIC_API_STRIPE_PRICE_ID_PRO_MONTHLY"] == "price_from_custom"
+
+
+# Every deploy copies compose.yaml to the host, so its default is what production shows on /support.
+def test_the_support_contact_defaults_to_the_published_address(tmp_path: Path) -> None:
+    assert _environment("web", tmp_path)["SUPPORT_CONTACT"] == "support@automusicstudio.com"
+
+
+# Hosts copied .env.docker.example, which had `SUPPORT_CONTACT=` blank: blank must not hide the default.
+def test_a_blank_support_contact_in_the_env_file_keeps_the_default(tmp_path: Path) -> None:
+    (tmp_path / ".env.docker").write_text("ACEMUSIC_API_JWT_SECRET_KEY=k\nSUPPORT_CONTACT=\n")
+
+    environment = _environment("web", tmp_path, "--env-file", str(tmp_path / ".env.docker"))
+
+    assert environment["SUPPORT_CONTACT"] == "support@automusicstudio.com"
+
+
+def test_a_host_can_still_set_its_own_support_contact(tmp_path: Path) -> None:
+    (tmp_path / ".env.docker").write_text("ACEMUSIC_API_JWT_SECRET_KEY=k\nSUPPORT_CONTACT=https://help.example.com\n")
+
+    environment = _environment("web", tmp_path, "--env-file", str(tmp_path / ".env.docker"))
+
+    assert environment["SUPPORT_CONTACT"] == "https://help.example.com"
