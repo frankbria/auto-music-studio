@@ -60,10 +60,15 @@ import argparse
 import os
 import sys
 import time
+from pathlib import Path
 
 import httpx
 
-from acemusic.constants import VALID_MODELS, ace_step_model_name
+try:
+    from acemusic.constants import VALID_MODELS, ace_step_model_name
+except ModuleNotFoundError:  # run from a checkout without the package installed: use its src/
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from acemusic.constants import VALID_MODELS, ace_step_model_name
 
 # RunPod's management REST API v2. REST v1 (``https://rest.runpod.io/v1``) was
 # retired on 2026-11-15 (https://docs.runpod.io/api-reference-v2/migrate-from-v1).
