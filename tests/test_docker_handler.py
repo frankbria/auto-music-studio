@@ -128,6 +128,19 @@ class TestLinkCheckpoints:
         assert (target / "acestep-v15-turbo" / "config.json").read_text() == "{}"
         assert (target / "acestep-v15-turbo" / "sub" / "extra.bin").read_text() == "x"
 
+    @pytest.mark.parametrize("cache_under", ["", "sub/deeper"])
+    def test_a_cache_inside_the_checkpoints_folder_is_left_alone(self, handler_mod, tmp_path, cache_under):
+        # Codex, #852: with HF_HOME inside ACE-Step's folder the target is that folder, or lies within it, and
+        # replacing the folder with a link would delete the models.
+        app = tmp_path / "app"
+        link = app / "checkpoints"
+        (link / "acestep-v15-turbo").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "weights").write_text("keep")
+        base = link / cache_under if cache_under else app
+        handler_mod.link_checkpoints(str(base / ".cache"), link=str(link))
+        assert not link.is_symlink()
+        assert (link / "acestep-v15-turbo" / "weights").read_text() == "keep"
+
     def test_is_idempotent_across_warm_invocations(self, handler_mod, tmp_path):
         cache = tmp_path / "volume" / "models" / ".cache"
         link = tmp_path / "app" / "checkpoints"
@@ -139,7 +152,19 @@ class TestLinkCheckpoints:
 
 class TestStartupBudget:
     @pytest.mark.parametrize(
-        ("raw", "attempts"), [(None, 300), ("", 300), ("600", 600), ("90.5", 90), ("5m", 300), ("0", 1), ("-3", 1)]
+        ("raw", "attempts"),
+        [
+            (None, 300),
+            ("", 300),
+            ("600", 600),
+            ("90.5", 90),
+            ("5m", 300),
+            ("0", 1),
+            ("-3", 1),
+            ("NaN", 300),
+            ("inf", 300),
+            ("-inf", 300),
+        ],
     )
     def test_reads_seconds_and_falls_back_on_nonsense(self, handler_mod, raw, attempts):
         assert handler_mod._startup_attempts(raw) == attempts

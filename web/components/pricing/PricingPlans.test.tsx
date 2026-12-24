@@ -52,6 +52,25 @@ describe("PricingPlans (#804)", () => {
     )
   })
 
+  it("keeps the prices but offers no way to pay while song making isn't live", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ...PLANS, sales_paused: true }))
+    )
+    render(<PricingPlans />)
+
+    expect(
+      await screen.findByText(
+        "Song making is coming soon. Upgrades open when it's live."
+      )
+    ).toBeInTheDocument()
+    expect(tile("Pro").getByText("$24.00 / month")).toBeInTheDocument()
+    expect(tile("Pro").queryByRole("link")).toBeNull()
+    expect(tile("Enterprise").queryByRole("link")).toBeNull()
+    // Signing up free still works: nobody is charged for that.
+    expect(tile("Free").getByRole("link")).toHaveAttribute("href", "/create")
+  })
+
   it("switches to annual prices and offers no button for one that can't be bought", async () => {
     vi.stubGlobal(
       "fetch",

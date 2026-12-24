@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import mimetypes
 import os
 import shutil
@@ -110,6 +111,8 @@ def _startup_attempts(raw: str | None) -> int:
     try:
         seconds = float(raw) if raw else _DEFAULT_STARTUP_TIMEOUT
     except ValueError:
+        seconds = math.nan
+    if not math.isfinite(seconds):
         logging.getLogger(__name__).warning(
             "ACESTEP_STARTUP_TIMEOUT=%r is not a number of seconds; using %ss", raw, _DEFAULT_STARTUP_TIMEOUT
         )
@@ -159,9 +162,17 @@ def link_checkpoints(model_cache: str, link: str = CHECKPOINTS_DIR) -> str:
     Idempotent across warm invocations. Anything already in a real folder there (files shipped with the code) is
     merged across, folder by folder, never overwriting a file the volume holds, then the folder is replaced by the
     link. A failure here (a read-only or missing volume) raises, so the worker reports it instead of downloading the
-    models to container disk.
+    models to container disk. Two workers racing on one volume can fail one of them the same way; its retry finds the
+    link in place.
+
+    A cache set inside ACE-Step's own folder (``HF_HOME`` under ``link``) leaves nothing to link: the target is the
+    folder itself or lies within it, and replacing the folder would delete it. That is left as it is, and logged.
     """
     target = os.path.join(os.path.dirname(model_cache), "checkpoints")
+    norm_target, norm_link = os.path.normpath(os.path.abspath(target)), os.path.normpath(os.path.abspath(link))
+    if norm_target == norm_link or norm_target.startswith(norm_link + os.sep):
+        logger.warning("Model cache %s is inside %s; leaving the checkpoints folder unlinked", model_cache, link)
+        return target
     os.makedirs(target, exist_ok=True)
     if os.path.islink(link):
         if os.readlink(link) == target:
@@ -183,6 +194,8 @@ def _merge_without_overwriting(source: str, destination: str) -> None:
             shutil.move(src, dst)
         elif os.path.isdir(src) and os.path.isdir(dst) and not os.path.islink(dst):
             _merge_without_overwriting(src, dst)
+        elif os.path.isdir(src) != os.path.isdir(dst):
+            logger.warning("Not merging %s: the volume holds %s as a different kind of entry", src, dst)
 
 
 class HandlerError(Exception):
