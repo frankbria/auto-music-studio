@@ -7,6 +7,8 @@
  * predicted client-side read the same way.
  */
 
+import { EDITING_TOOLS_COMING_SOON, XL_MODELS_COMING_SOON } from "@/lib/coming-soon"
+
 export type Tier = "free" | "pro" | "enterprise"
 
 const TIER_RANK: Record<Tier, number> = { free: 0, pro: 1, enterprise: 2 }
@@ -95,10 +97,10 @@ export const FREE_FEATURES = [
 export const PRO_FEATURES = [
   "Stems, MIDI, and lossless WAV/FLAC export",
   "Mastering and distribution to streaming platforms",
-  "Custom voice models trained on your own recordings",
+  `Custom voice models trained on your own recordings${EDITING_TOOLS_COMING_SOON ? " (coming soon)" : ""}`,
   "Full multi-track Studio editing",
   "1080p video, without a watermark",
-  "The larger XL music models",
+  `The larger XL music models${XL_MODELS_COMING_SOON ? " (coming soon)" : ""}`,
 ]
 
 export const ENTERPRISE_FEATURES = [

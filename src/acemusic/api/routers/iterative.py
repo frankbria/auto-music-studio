@@ -43,7 +43,7 @@ from ..services import (
     screening as screening_service,
     users as user_service,
 )
-from ._validators import require_voice_model
+from ._validators import require_editing_tools, require_voice_model
 
 # Advisory wall-clock estimates (seconds) returned to the client. Iterative
 # generations run one ACE-Step task each, so the base is the song estimate;
@@ -70,7 +70,9 @@ _MAX_FULL_SONG_SECTIONS = 12
 # the editing/generation routers), so unauthenticated requests get 401. No
 # prefix: clip-scoped routes carry the full ``/clips/{id}/...`` path while
 # ``/mashup`` is a standalone, multi-source route.
-router = APIRouter(tags=["iterative"], dependencies=[Depends(get_current_user)])
+# Every route here hands the engine a file on the worker's disk, so the whole router is "coming soon" until
+# editing_tools_enabled; the gate runs after authentication and before the body is checked or anything is charged.
+router = APIRouter(tags=["iterative"], dependencies=[Depends(get_current_user), Depends(require_editing_tools)])
 
 
 # ---------------------------------------------------------------------------

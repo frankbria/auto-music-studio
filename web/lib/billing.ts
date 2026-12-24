@@ -8,7 +8,13 @@ export type Subscription = {
   cancel_at_period_end: boolean
   /** False on a deployment with no Stripe configured — hide the upgrade CTA. */
   billing_enabled: boolean
+  /** True while song making isn't live yet: upgrades and top-ups are refused, so show the notice instead. */
+  sales_paused?: boolean
 }
+
+/** Shown in place of every buy button while sales are paused (the API refuses with the same words). */
+export const SALES_PAUSED_NOTICE =
+  "Song making is coming soon. Upgrades open when it's live."
 
 export type BillingHistoryEntry = {
   id: string
@@ -78,14 +84,27 @@ export async function fetchCreditPacks(token: string): Promise<CreditPack[]> {
   return body.packs ?? []
 }
 
-/** Public: the pricing page reads it signed out (#804). */
-export async function fetchPlans(): Promise<Plan[]> {
+export type PlanCatalogue = {
+  plans: Plan[]
+  /** True while song making isn't live yet: show the notice, not the buy buttons. */
+  salesPaused: boolean
+}
+
+/** Public: the pricing page reads it signed out (#804), and Create reads whether sales are paused. */
+export async function fetchPlanCatalogue(): Promise<PlanCatalogue> {
   const res = await fetch("/api/billing/plans", {
     signal: AbortSignal.timeout(8000),
   })
   if (!res.ok) throw new Error("Could not load plans.")
-  const body = (await res.json()) as { plans?: Plan[] }
-  return body.plans ?? []
+  const body = (await res.json()) as {
+    plans?: Plan[]
+    sales_paused?: boolean
+  }
+  return { plans: body.plans ?? [], salesPaused: body.sales_paused === true }
+}
+
+export async function fetchPlans(): Promise<Plan[]> {
+  return (await fetchPlanCatalogue()).plans
 }
 
 /**

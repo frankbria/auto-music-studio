@@ -63,6 +63,17 @@ class ComputeUnavailableError(RuntimeError):
         super().__init__(f"compute target {target.value!r} is unavailable (preference {preference.value!r})")
 
 
+#: What a musician is told when no song engine answers. Routing runs before credits are charged, so nothing has been.
+NO_ENGINE_DETAIL = "Song making isn't available right now. Try again in a few minutes. You haven't been charged."
+#: The same, while the deployment says songs aren't live yet (``ACEMUSIC_API_SALES_PAUSED``).
+COMING_SOON_DETAIL = "Song making is coming soon. You haven't been charged."
+
+
+def no_engine_detail(settings: ApiSettings) -> str:
+    """The 503 detail for a generation no engine can take, in the musician's words."""
+    return COMING_SOON_DETAIL if settings.sales_paused else NO_ENGINE_DETAIL
+
+
 async def check_local_availability(url: str, timeout: float = LOCAL_AVAILABILITY_TIMEOUT) -> bool:
     """Return ``True`` if the local ACE-Step server answers ``GET {url}/v1/stats``.
 

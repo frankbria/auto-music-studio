@@ -11,13 +11,14 @@ checked once the caller is resolved. It lives here so the generation and
 iterative routers apply exactly the same rule (US-25.4).
 """
 
-from fastapi import HTTPException, status
+from fastapi import Depends, HTTPException, status
 
 from acemusic.constants import VALID_FORMATS, VALID_MODELS, VALID_TIME_SIGNATURES
 
-from ..auth.dependencies import require_tier_capability
+from ..auth.dependencies import get_settings, require_tier_capability
 from ..services import voice_models as voice_service
 from ..services.tiers import Capability
+from ..settings import ApiSettings
 
 
 def validate_format(value: str | None) -> str | None:
@@ -36,6 +37,23 @@ def validate_time_signature(value: str | None) -> str | None:
     if value is not None and value not in VALID_TIME_SIGNATURES:
         raise ValueError(f"time_signature must be one of {sorted(VALID_TIME_SIGNATURES)}")
     return value
+
+
+EDITING_COMING_SOON_DETAIL = "Editing tools and custom voices are coming soon. You haven't been charged."
+
+
+def refuse_unless_editing_tools(settings: ApiSettings) -> None:
+    """503 while the editing tools and custom voices are switched off (``editing_tools_enabled``).
+
+    Called before anything is charged or queued, so a refused request never costs credits or leaves a job to fail.
+    """
+    if not settings.editing_tools_enabled:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=EDITING_COMING_SOON_DETAIL)
+
+
+def require_editing_tools(settings: ApiSettings = Depends(get_settings)) -> None:
+    """Router or route dependency form of :func:`refuse_unless_editing_tools`."""
+    refuse_unless_editing_tools(settings)
 
 
 async def require_voice_model(voice_model_id: str | None, user_id: str) -> None:

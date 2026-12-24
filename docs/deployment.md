@@ -176,6 +176,29 @@ API_IMAGE=ghcr.io/<owner>/<repo>-api WEB_IMAGE=ghcr.io/<owner>/<repo>-web IMAGE_
   docker compose --env-file .env.docker up -d --no-build --no-deps api
 ```
 
+### RunPod waits: change them together
+
+A song on RunPod passes three limits, and each must be longer than the one before it:
+
+1. The worker waits up to `ACESTEP_STARTUP_TIMEOUT` (endpoint env, default 300 s) for ACE-Step to load the model on a
+   cold start.
+2. The endpoint's own execution timeout (600 s in the setup checklist) stops a job that runs on, and RunPod reports it
+   as timed out.
+3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 900 s) before failing the job itself.
+
+Keep the API's wait above the endpoint's limit, and the endpoint's limit above the model load plus a song. Lowering one
+without the others fails songs that would have finished: the API gives up while the worker is still working, and the
+GPU time is billed anyway.
+
+### RunPod endpoint: volume and worker count
+
+- **The endpoint needs its network volume.** A serverless worker with nothing mounted at `/runpod-volume` (and no
+  `HF_HOME` of its own) fails every job with "no network volume is mounted". Otherwise it would download the models to
+  container disk on every cold start, billed each time.
+- **Max workers must stay at 1.** On a cold start the worker links ACE-Step's checkpoints folder onto the volume and
+  moves any files the image shipped there. That move isn't safe with two workers starting at once on the same volume.
+  Raise the limit only once that's handled.
+
 ### Sign-in providers (#803, #813)
 
 The sign-in page shows a button for each provider whose three settings are all in `.env.docker`. `/auth/callback/...`
@@ -205,11 +228,36 @@ To check, the API logs `OAuth sign-in providers configured: google, discord` at 
 `/api/v1/auth/providers` lists the same names. The app asks Discord for `identify email`; an account with no verified
 email is refused with a message saying so.
 
+### Switching "coming soon" features on
+
+Some features are switched off while the song engine runs on RunPod, and show "Coming soon" in the web app. Each has an
+API setting, read when the container is created, and some also have a web constant that is fixed at build time and so
+needs a pull request.
+
+| Feature | API, in `.env.docker` | Web, in `web/lib/coming-soon.ts` |
+|---|---|---|
+| Editing tools (extend, cover, remix, repaint, mashup, sample, add vocal, full song) and custom voices | `ACEMUSIC_API_EDITING_TOOLS_ENABLED=true`, with a co-located engine and `local_first`: under `remote_first` the picker still offers only RunPod's models, though a custom voice's song runs locally | `EDITING_TOOLS_COMING_SOON = false` |
+| A model in the picker (XL, or base and sft while RunPod has only turbo) | add it to `ACEMUSIC_API_RUNPOD_MODELS`, e.g. `turbo,xl-turbo` | XL only: `XL_MODELS_COMING_SOON = false`, which drops "(coming soon)" from the plan lists |
+| Buying plans and credit packs | `ACEMUSIC_API_SALES_PAUSED=false` | none |
+
+To switch one on:
+1. Set the API setting and [recreate](#applying-a-change-to-envdocker) the `api` service.
+2. Where the table names a web constant, merge a pull request that flips it. It ships with the next deploy.
+
+The model picker needs no web change, and picks up a change within a minute (the web caches the list that long): it
+reads `available` from `/api/v1/models`, which follows
+`ACEMUSIC_API_RUNPOD_MODELS` wherever RunPod is the preferred engine (`remote_only` or `remote_first`). Elsewhere every
+model is available. The models must already be loaded on the endpoint (`scripts/runpod-setup.py --models`, and the
+endpoint's `ACESTEP_CONFIG_PATH*`; see `docs/development.md`). XL can't be set up that way yet, because ACE-Step's
+download map has no XL entries.
+
 ### Support contact (#339)
 
-`SUPPORT_CONTACT` in `.env.docker` is what `/support` shows, and every error page links there: an email address
-becomes a `mailto:` link, an `https://` URL a link. The web container reads it per request, so changing it needs the
-container [recreated](#applying-a-change-to-envdocker), not a rebuild. Unset, the page still explains how to get help.
+`SUPPORT_CONTACT` is what `/support` shows, and every error page links there: an email address becomes a `mailto:`
+link, an `https://` URL a link. `compose.yaml` sets it to support@automusicstudio.com, so every deploy carries it. A
+value in `.env.docker` overrides it on that host, and a blank one keeps the default. The web container reads it per
+request, so changing it needs the container [recreated](#applying-a-change-to-envdocker), not a rebuild. Outside
+compose (the dev server, tests), unset, the page still explains how to get help.
 
 ### Terms and Privacy Policy (#805)
 
@@ -272,13 +320,38 @@ loopback ports behind host nginx and certbot.
 | --- | --- | --- |
 | Variable (repository) | `DEPLOY_ENABLED` | `true` turns the production job on; until then it is skipped. It also needs staging on, since it waits for staging |
 | Protection rule (`production` env) | Deployment branches: protected only | A dispatched feature-branch run stops at staging |
-| Variable (`production` env) | `DEPLOY_PATH` | Host directory holding `compose.yaml` and `.env.docker` |
-| Variable (`production` env) | `DEPLOY_HEALTH_URL` | Host-local health URL `deploy.sh` gates on |
 | Variable (`production` env) | `PRODUCTION_HEALTH_URL` | Public health URL, checked after the rollout |
-| Secret (`production` env) | `DEPLOY_HOST`, `DEPLOY_USER` | SSH target over Tailscale |
+| Variable (repository) | `DEPLOY_USER` | SSH login on the production box: `deploy`, not root (the staging job still reads its own `DEPLOY_USER` secret) |
+| Secret (`production` env) | `DEPLOY_HOST` | SSH target over Tailscale |
 
 The Tailscale OAuth client (`TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET`) is a pair of repository secrets, so both jobs see it. The tailnet policy needs
-an `ssh` rule letting `tag:ci` reach the production tag as the deploy user, as it does for staging.
+an `ssh` rule letting `tag:ci` reach the production tag as `deploy`.
+
+**The production login is unprivileged.** `deploy` is not root and not in the docker group. The job sets
+`DEPLOY_WRAPPER`, so `scripts/ci-deploy.sh` only uploads `compose.yaml` and `scripts/deploy.sh` into
+`/var/lib/prod-deploy/auto-music-studio/incoming/`, writes the SHA to `/var/lib/prod-deploy/auto-music-studio/tag`
+and runs `sudo -n /usr/local/sbin/prod-deploy-auto-music-studio` with no arguments, passing the GHCR login on stdin.
+That root-owned wrapper:
+
+- accepts only a full 40-hex SHA;
+- refuses the deploy if either uploaded file differs from the reviewed copies root keeps in
+  `/usr/local/lib/prod-deploy/auto-music-studio/approved/`;
+- installs those copies into `/opt/auto-music-studio` and runs that `deploy.sh`, with the health URL and image names
+  fixed;
+- logs in to GHCR in a root-only temporary config directory.
+
+The production job sets no `DEPLOY_PATH` or `DEPLOY_HEALTH_URL`; the `production` environment's variables of those names are no longer read.
+
+So **a merged change to `compose.yaml` or `scripts/deploy.sh` fails the next production deploy** (staging is
+unaffected) until an operator, as root on the box, reviews and approves the merged commit:
+
+```bash
+prod-deploy-approve auto-music-studio <40-hex commit on main>          # shows the diff
+prod-deploy-approve auto-music-studio <40-hex commit on main> --yes    # installs it; then re-run the production job
+```
+
+The approve tool fetches the files from GitHub at that commit and checks that the commit is on `main`. It never
+takes them from CI's upload.
 
 Production's `.env.docker` differs from staging's in what it talks to: Stripe **live** keys and the signing secret of a
 live webhook endpoint at `https://www.automusicstudio.com/api/v1/billing/webhook`, a Google OAuth redirect of
@@ -291,8 +364,9 @@ live webhook endpoint at `https://www.automusicstudio.com/api/v1/billing/webhook
   **Deploy to production** job, that job only: *Re-run all jobs* would rebuild and redeploy staging too. It redeploys
   that run's SHA (the images are still in GHCR) through the same health gate. Runs can be
   re-run for 30 days.
-- *By hand, or older than that:* on the host, `./deploy.sh <sha>` in `DEPLOY_PATH`, with the same `API_IMAGE`,
-  `WEB_IMAGE` and `HEALTH_URL` as in [Deploy from scratch](#deploy-from-scratch-on-a-vps-342).
+- *By hand, or older than that:* on the host as root, `./deploy.sh <sha>` in `/opt/auto-music-studio`, with the same
+  `API_IMAGE`, `WEB_IMAGE` and `HEALTH_URL` as in [Deploy from scratch](#deploy-from-scratch-on-a-vps-342). Re-running an
+  older CD run fails at the wrapper if that commit's `compose.yaml` or `deploy.sh` differs from the approved copies.
 
 As on staging, a rollback restores images, not data.
 

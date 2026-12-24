@@ -134,10 +134,14 @@ jobs:
           ENVIRONMENT: production
           DEPLOY_SSH_KEY_OPTIONAL: "true"
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          # The unprivileged `deploy` user, not root. Note the kind: production reads the REPOSITORY VARIABLE
+          # DEPLOY_USER, while staging below still reads its environment SECRET of the same name. `deploy` cannot
+          # run docker; the host's root-owned wrapper does the rollout from reviewed copies, with the stack
+          # directory and health URL fixed on the host (see DEPLOY_WRAPPER in scripts/ci-deploy.sh), so this job
+          # sets no DEPLOY_PATH or DEPLOY_HEALTH_URL.
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_WRAPPER: /var/lib/prod-deploy/auto-music-studio
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/srv/acemusic' }}
-          DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
           IMAGE_TAG: ${{ needs.publish.outputs.sha }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -152,7 +156,25 @@ jobs:
         if: vars.PRODUCTION_HEALTH_URL != ''
         run: |
           set -euo pipefail
-          running="$(curl -fsS --max-time 10 "$HEALTH_URL" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          # Up to 6 tries, 10 s apart: a single 10 s curl timed out on a site that was live (#848,
+          # 87529c0, a0a37da). A wrong build_sha is retried too, in case the old container is still
+          # answering. Only the last result decides, and it still fails loudly.
+          running=""
+          for attempt in 1 2 3 4 5 6; do
+            if body="$(curl -fsS --max-time 10 "$HEALTH_URL")"; then
+              running="$(printf '%s' "$body" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+              if [[ "$running" == "$IMAGE_TAG" ]]; then
+                break
+              fi
+              echo "Try $attempt of 6: $HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
+            else
+              running=""
+              echo "Try $attempt of 6: $HEALTH_URL did not answer."
+            fi
+            if (( attempt < 6 )); then
+              sleep 10
+            fi
+          done
           if [[ "$running" != "$IMAGE_TAG" ]]; then
             echo "::error title=Deploy not live::$HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
             exit 1
@@ -208,7 +230,25 @@ jobs:
         if: vars.STAGING_HEALTH_URL != ''
         run: |
           set -euo pipefail
-          running="$(curl -fsS --max-time 10 "$HEALTH_URL" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          # Up to 6 tries, 10 s apart: a single 10 s curl timed out on a site that was live (#848,
+          # 87529c0, a0a37da). A wrong build_sha is retried too, in case the old container is still
+          # answering. Only the last result decides, and it still fails loudly.
+          running=""
+          for attempt in 1 2 3 4 5 6; do
+            if body="$(curl -fsS --max-time 10 "$HEALTH_URL")"; then
+              running="$(printf '%s' "$body" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+              if [[ "$running" == "$IMAGE_TAG" ]]; then
+                break
+              fi
+              echo "Try $attempt of 6: $HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
+            else
+              running=""
+              echo "Try $attempt of 6: $HEALTH_URL did not answer."
+            fi
+            if (( attempt < 6 )); then
+              sleep 10
+            fi
+          done
           if [[ "$running" != "$IMAGE_TAG" ]]; then
             echo "::error title=Deploy not live::$HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
             exit 1

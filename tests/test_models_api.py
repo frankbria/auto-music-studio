@@ -61,3 +61,39 @@ class TestListModels:
         assert by_key["base"]["pro_only"] is False
         assert by_key["turbo"]["pro_only"] is False
         assert by_key["sft"]["pro_only"] is False
+
+
+async def _availability(settings: ApiSettings) -> dict[str, bool]:
+    async with _async_client(create_app(settings)) as ac:
+        resp = await ac.get(f"{API_V1_PREFIX}/models")
+    assert resp.status_code == 200
+    return {m["key"]: m["available"] for m in resp.json()["models"]}
+
+
+class TestAvailability:
+    """Where RunPod is the preferred engine, only its loaded models are offered; elsewhere nothing changes."""
+
+    _BASE = {"jwt_secret_key": "test-secret-key-at-least-32-bytes-long-xx"}
+    _RUNPOD = {"runpod_api_key": "rp-key", "runpod_endpoint_id": "ep-1"}
+
+    @pytest.mark.parametrize("preference", ["local_first", "local_only"])
+    async def test_every_model_available_without_a_runpod_preference(self, preference):
+        settings = ApiSettings(**self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo")
+        assert set((await _availability(settings)).values()) == {True}
+
+    async def test_every_model_available_when_runpod_is_not_configured(self):
+        settings = ApiSettings(**self._BASE, compute_preference="remote_only", runpod_models="turbo")
+        assert set((await _availability(settings)).values()) == {True}
+
+    @pytest.mark.parametrize("preference", ["remote_only", "remote_first"])
+    async def test_only_loaded_models_available_where_runpod_is_preferred(self, preference):
+        settings = ApiSettings(**self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo")
+        available = await _availability(settings)
+        assert [key for key, ok in available.items() if ok] == ["turbo"]
+
+    async def test_the_setting_alone_brings_a_model_back(self):
+        settings = ApiSettings(
+            **self._BASE, **self._RUNPOD, compute_preference="remote_only", runpod_models="turbo,base"
+        )
+        available = await _availability(settings)
+        assert available["base"] is True and available["xl-base"] is False

@@ -191,7 +191,7 @@ Environment variables (see `.env.example`):
 | `SECRET_KEY` | App secret for sessions/CSRF |
 | `DATABASE_URL` | DB connection (SQLite for dev, PostgreSQL for prod) |
 | `ACEMUSIC_POLL_TIMEOUT` | Generation poll timeout in seconds (default 600) |
-| `SUPPORT_CONTACT` | Web: email or URL shown on `/support`, which every error page links to (#339) |
+| `SUPPORT_CONTACT` | Web: email or URL shown on `/support`, which every error page links to (#339); `compose.yaml` defaults it to support@automusicstudio.com |
 | `LEGAL_OPERATOR_NAME`, `LEGAL_CONTACT_EMAIL`, `LEGAL_GOVERNING_LAW`, `LEGAL_EFFECTIVE_DATE` | Web: who runs the site, filled into `/terms` and `/privacy` (text in `web/content/legal/`) by `web/lib/legal.ts` (#805) |
 
 ## Code Style
@@ -338,6 +338,17 @@ Package manager: `uv` with `hatchling` build backend
   Data paths are absolute *in the image only* (`/data/storage`, `/data/voice-training`) —
   the code defaults stay CWD-relative because `voice_training_root` is sent verbatim to
   ACE-Step, which shares the filesystem
+- The editing tools (`routers/iterative.py`: extend, cover, remix, repaint, sample, add vocal, full song, mashup) and
+  custom voices (training, and `voice_model_id` on a generation) hand the engine a file on the worker's disk, so they
+  only work with ACE-Step beside the API. `ACEMUSIC_API_EDITING_TOOLS_ENABLED` (off by default) gates them: off, the API
+  answers 503 "coming soon" before charging, and the web shows them disabled with a "Coming soon" label
+  (`web/lib/coming-soon.ts`, whose `EDITING_TOOLS_COMING_SOON` must be flipped with it). The test suites run with them
+  on (`mongo_settings`, `vitest.setup.ts`)
+- Where RunPod is the preferred engine, `/api/v1/models` marks each model `available` only if it is in
+  `ACEMUSIC_API_RUNPOD_MODELS`. The picker shows the rest as "Coming soon", and Create falls back to a model the
+  account can use (`usableModelKey` in `web/lib/models.ts`). Without a RunPod preference every model stays available.
+  The plan lists' "(coming soon)" on XL follows `XL_MODELS_COMING_SOON`. How to switch each of these on is in
+  `docs/deployment.md`, "Switching coming soon features on"
 - User stories are numbered `US-{stage}.{sequence}` (e.g., US-2.1 = Stage 2, first story)
 - Integration tests are gated behind `@pytest.mark.integration` and skip gracefully without a server
 - API demos run on `scripts/demo_api_stack.py`: one process holds a throwaway `acemusic_demo_*` database, a seeded
@@ -350,6 +361,10 @@ Package manager: `uv` with `hatchling` build backend
   priority, then age). Checkout takes `{plan, interval}`; the webhook grants the plan in the session's metadata, and
   a subscription update reads the tier from its Price (`ApiSettings.stripe_price_tiers`), so a portal plan change
   lands. `ACEMUSIC_API_STRIPE_MANAGED_PAYMENTS=true` sets `managed_payments[enabled]` on every Checkout session.
+  `ACEMUSIC_API_SALES_PAUSED=true` (off by default) refuses checkout and top-ups with "Song making is coming soon"
+  while no song engine is live; `/billing/plans`, `/packs` and `/subscription` report `sales_paused` so Pricing,
+  Billing and Create show the notice instead of buy buttons. Webhooks and the portal are unaffected, and generation is
+  not gated: free and existing credits still work wherever an engine answers (Create's no-engine 503 says "coming soon").
   Credit costs are priced above vendor cost at the worst-case revenue per credit (Enterprise annual, about $0.032):
   see `services/credits.py` before changing one.
 - **Content screening (US-27.1)**: every generation entry point calls `services/screening.enforce(...)`

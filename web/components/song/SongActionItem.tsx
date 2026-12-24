@@ -5,6 +5,7 @@ import { LockIcon } from "@hugeicons/core-free-icons"
 
 import { Badge } from "@/components/ui/badge"
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
+import { COMING_SOON_LABEL, isSongActionComingSoon } from "@/lib/coming-soon"
 import {
   isSongActionLocked,
   type SongActionDefinition,
@@ -43,11 +44,14 @@ export function SongActionItem({
   // clicking a Pro feature did nothing at all — which reads as a broken menu rather than
   // a boundary. The parent turns the click into an upgrade modal.
   const locked = isSongActionLocked(action, { isFreeTier, nativeFormat })
+  // Unlike a Pro lock, a coming-soon tool can't be bought into, so it is disabled and says why.
+  const comingSoon = isSongActionComingSoon(action.id)
 
   return (
     <DropdownMenuItem
       variant={action.destructive ? "destructive" : "default"}
       data-locked={locked || undefined}
+      disabled={comingSoon}
       onSelect={onSelect}
     >
       {!hideIcon && (
@@ -58,13 +62,18 @@ export function SongActionItem({
         />
       )}
       {label ?? action.label}
-      {action.proOnly && (
+      {comingSoon ? (
+        <Badge variant="secondary" className="ml-auto text-[10px]">
+          {COMING_SOON_LABEL}
+        </Badge>
+      ) : null}
+      {!comingSoon && action.proOnly && (
         <Badge variant="outline" className="ml-auto text-[10px]">
           {locked && <HugeiconsIcon icon={LockIcon} data-icon="inline-start" />}
           Pro
         </Badge>
       )}
-      {action.beta && (
+      {!comingSoon && action.beta && (
         <Badge variant="secondary" className="ml-auto text-[10px]">
           Beta
         </Badge>
