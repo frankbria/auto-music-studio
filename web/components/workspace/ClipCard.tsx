@@ -63,6 +63,7 @@ import type { Clip, Visibility } from "@/lib/workspace-clips"
 // ADD_CLIP placement.
 
 export type { ClipMenuAction } from "@/lib/song-actions"
+import { COMING_SOON_LABEL, isSongActionComingSoon } from "@/lib/coming-soon"
 import {
   SONG_DOWNLOAD_ITEMS,
   findSongAction,
@@ -417,16 +418,27 @@ export function ClipCard({
             <VisibilityToggle value={visibility} onChange={changeVisibility} />
           )}
 
-          {showFullSong && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-1"
-              onClick={() => onGetFullSong(clip.id)}
-            >
-              Get Full Song
-            </Button>
-          )}
+          {showFullSong &&
+            (isSongActionComingSoon("get-full-song") ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-1"
+                disabled
+                title={COMING_SOON_LABEL}
+              >
+                Get Full Song · {COMING_SOON_LABEL}
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-1"
+                onClick={() => onGetFullSong(clip.id)}
+              >
+                Get Full Song
+              </Button>
+            ))}
 
           {isOwner && (
             <div className="ml-auto flex items-center gap-1">

@@ -117,6 +117,20 @@ class TestAuthGate:
         assert client.get(LIST_URL).status_code == 401
 
 
+def test_training_says_coming_soon_while_editing_tools_are_off() -> None:
+    # Off by default; refused before the tier check or the upload is looked at, so nothing is charged.
+    settings = ApiSettings(
+        _env_file=None, jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx", job_processor_enabled=False
+    )
+    token = create_access_token("64b000000000000000000001", "voice@example.com", "pro", settings)
+    client = TestClient(create_app(settings), raise_server_exceptions=False)
+    resp = client.post(
+        TRAIN_URL, files=_files(3), data={"name": "My voice"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "Editing tools and custom voices are coming soon. You haven't been charged."
+
+
 def test_training_costs_the_documented_premium_amount() -> None:
     # The story sets 10; a silent change to this changes what people are charged.
     assert credits_service.get_voice_training_cost("lora") == 75.0

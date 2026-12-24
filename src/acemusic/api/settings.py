@@ -123,6 +123,13 @@ class ApiSettings(BaseSettings):
     # default; a split deployment needs a shared volume here.
     voice_training_root: str = "./acemusic-voice-training"
 
+    #: The editing tools (extend, cover, remix, repaint, sample, add vocal, full song, mashup) and custom voices hand
+    #: the engine a file on the worker's own disk (``tasks/iterative.py``, ``voice_adapter.py``), so they only work
+    #: where the engine runs on the same host as the API. Off by default: they're "coming soon" in the app and the API
+    #: refuses them before charging. A deployment with a co-located engine turns them on with
+    #: ACEMUSIC_API_EDITING_TOOLS_ENABLED=true.
+    editing_tools_enabled: bool = False
+
     # RunPod serverless remote routing (US-11.2). The credentials are optional: a
     # deployment without them runs local-only — ``runpod_enabled`` is False, so the
     # routing engine reports remote unavailable (``*_first`` falls back, ``remote_only``
