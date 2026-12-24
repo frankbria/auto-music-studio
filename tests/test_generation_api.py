@@ -389,12 +389,15 @@ class TestComputeRouting:
             assert await Job.find(Job.user_id == user.id).to_list() == []
             assert (await user_service.get_user_by_id(str(user.id))).credits_balance == before
 
-    async def test_remote_refuses_a_model_the_endpoint_has_not_loaded(self, monkeypatch, settings):
-        # ACE-Step would quietly make it with its primary model, so it is refused before charging instead.
+    @pytest.mark.parametrize("preference", ["remote_only", "remote_first", "local_first"])
+    async def test_remote_refuses_a_model_the_endpoint_has_not_loaded(self, monkeypatch, settings, preference):
+        # ACE-Step would quietly make it with its primary model, so it is refused before charging instead. The refusal
+        # follows the engine the song lands on, not the preference: local_first with local down falls back to RunPod,
+        # where the picker still offers every model, and this refusal is the backstop.
         _set_availability(monkeypatch, local=False, remote=True)
-        s = settings.model_copy(update={"compute_preference": "remote_only", "runpod_models": "turbo"})
+        s = settings.model_copy(update={"compute_preference": preference, "runpod_models": "turbo"})
         async with await self._client_for(s) as client:
-            user = await make_user("route-remote-model@example.com")
+            user = await make_user(f"route-remote-model-{preference}@example.com")
             refused = await client.post(
                 GENERATE_URL, json={"prompt": "x", "model": "base"}, headers=_auth_headers(user, s)
             )

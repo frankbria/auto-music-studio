@@ -236,7 +236,7 @@ needs a pull request.
 
 | Feature | API, in `.env.docker` | Web, in `web/lib/coming-soon.ts` |
 |---|---|---|
-| Editing tools (extend, cover, remix, repaint, mashup, sample, add vocal, full song) and custom voices | `ACEMUSIC_API_EDITING_TOOLS_ENABLED=true` | `EDITING_TOOLS_COMING_SOON = false` |
+| Editing tools (extend, cover, remix, repaint, mashup, sample, add vocal, full song) and custom voices | `ACEMUSIC_API_EDITING_TOOLS_ENABLED=true`, with a co-located engine and `local_first`: under `remote_first` the picker still offers only RunPod's models, though a custom voice's song runs locally | `EDITING_TOOLS_COMING_SOON = false` |
 | A model in the picker (XL, or base and sft while RunPod has only turbo) | add it to `ACEMUSIC_API_RUNPOD_MODELS`, e.g. `turbo,xl-turbo` | XL only: `XL_MODELS_COMING_SOON = false`, which drops "(coming soon)" from the plan lists |
 | Buying plans and credit packs | `ACEMUSIC_API_SALES_PAUSED=false` | none |
 

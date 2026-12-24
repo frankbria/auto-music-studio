@@ -7,6 +7,9 @@
 # Model weights are NOT baked in — they load at runtime from a RunPod Network Volume
 # (models/.cache at the volume root). Pods mount it at /workspace; serverless endpoints
 # always mount it at /runpod-volume, and handler.py switches HF_HOME to match (#799).
+# Never create /runpod-volume in this image: handler.py takes its presence to mean the
+# volume is attached, and fails every job when it's missing rather than downloading the
+# models to container disk on each cold start.
 # See model-deployment.md §3.3, §5.3. Keeping weights
 # out of the image holds it under the 10GB target and lets every worker share one
 # volume.
