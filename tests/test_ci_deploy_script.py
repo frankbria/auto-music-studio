@@ -36,7 +36,9 @@ def stubs(tmp_path: Path) -> Path:
         f'#!/bin/sh\nstdin=$(cat)\necho "ssh $* <<$stdin" >> {log}\ncase "$*" in *deploy.sh*) exit "${{DEPLOY_EXIT:-0}}";; esac\n'
     )
     (bin_dir / "scp").write_text(f'#!/bin/sh\necho "scp $*" >> {log}\nexit "${{SCP_EXIT:-0}}"\n')
-    (bin_dir / "ssh-keyscan").write_text("#!/bin/sh\necho 'host key'\n")
+    (bin_dir / "ssh-keyscan").write_text(
+        f"#!/bin/sh\necho \"ssh-keyscan $*\" >> {tmp_path / 'keyscan.log'}\necho 'host key'\n"
+    )
     for name in ("ssh", "scp", "ssh-keyscan"):
         (bin_dir / name).chmod(0o755)
     return tmp_path
@@ -121,3 +123,67 @@ def test_an_unset_environment_name_still_reports_the_missing_secret(stubs: Path)
     result, _ = _run(stubs, ENVIRONMENT=None, DEPLOY_HOST="")
 
     assert "DEPLOY_HOST is not set on the deploy environment" in result.stdout
+
+
+WRAPPER_ENV = {
+    "ENVIRONMENT": "production",
+    "DEPLOY_USER": "deploy",
+    "DEPLOY_SSH_KEY": "",
+    "DEPLOY_SSH_KEY_OPTIONAL": "true",
+    "DEPLOY_WRAPPER": "/var/lib/prod-deploy/auto-music-studio",
+    "IMAGE_TAG": "0123456789abcdef0123456789abcdef01234567",
+}
+
+
+def test_through_the_wrapper_it_only_uploads_writes_the_tag_and_runs_sudo_with_no_arguments(stubs: Path) -> None:
+    result, calls = _run(stubs, **WRAPPER_ENV)
+
+    assert result.returncode == 0, result.stderr
+    # The stub logs stdin after "<<"; the token is the second stdin line, checked exactly in the next test.
+    assert calls[:3] == [
+        "scp -o BatchMode=yes compose.yaml scripts/deploy.sh "
+        "deploy@staging.example:/var/lib/prod-deploy/auto-music-studio/incoming/",
+        "ssh -o BatchMode=yes deploy@staging.example cat > /var/lib/prod-deploy/auto-music-studio/tag "
+        "<<0123456789abcdef0123456789abcdef01234567",
+        "ssh -o BatchMode=yes deploy@staging.example sudo -n /usr/local/sbin/prod-deploy-auto-music-studio <<bot",
+    ]
+    # No docker command runs as the login user. (The token's route, stdin only, is the next test.)
+    assert not any("docker" in call for call in calls)
+
+
+def test_through_the_wrapper_the_token_goes_on_stdin_after_the_user(stubs: Path) -> None:
+    (stubs / "bin" / "ssh").write_text(
+        f'#!/bin/sh\ncase "$*" in *sudo*) cat > {stubs}/wrapper-stdin;; *) cat >/dev/null;; esac\n'
+    )
+    result, _ = _run(stubs, **WRAPPER_ENV)
+
+    assert result.returncode == 0, result.stderr
+    assert (stubs / "wrapper-stdin").read_text() == "bot\nghs_token\n"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"IMAGE_TAG": "abc123"},
+        {"IMAGE_TAG": "0123456789ABCDEF0123456789ABCDEF01234567"},
+        {"IMAGE_TAG": "0123456789abcdef0123456789abcdef01234567; id"},
+        {"DEPLOY_WRAPPER": "/opt/auto-music-studio"},
+        {"DEPLOY_WRAPPER": "/var/lib/prod-deploy/x; id"},
+        {"DEPLOY_WRAPPER": "/var/lib/prod-deploy/../../etc"},
+    ],
+)
+def test_through_the_wrapper_odd_values_stop_before_anything_reaches_the_host(
+    stubs: Path, overrides: dict[str, str]
+) -> None:
+    result, calls = _run(stubs, **{**WRAPPER_ENV, **overrides})
+
+    assert result.returncode == 1
+    assert calls == []
+    assert not (stubs / "keyscan.log").exists(), "the host was contacted (ssh-keyscan) before validation"
+
+
+def test_a_failed_wrapper_fails_the_job(stubs: Path) -> None:
+    (stubs / "bin" / "ssh").write_text('#!/bin/sh\ncat >/dev/null\ncase "$*" in *sudo*) exit 1;; esac\n')
+    result, _ = _run(stubs, **WRAPPER_ENV)
+
+    assert result.returncode == 1
