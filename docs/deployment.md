@@ -207,9 +207,11 @@ email is refused with a message saying so.
 
 ### Support contact (#339)
 
-`SUPPORT_CONTACT` in `.env.docker` is what `/support` shows, and every error page links there: an email address
-becomes a `mailto:` link, an `https://` URL a link. The web container reads it per request, so changing it needs the
-container [recreated](#applying-a-change-to-envdocker), not a rebuild. Unset, the page still explains how to get help.
+`SUPPORT_CONTACT` is what `/support` shows, and every error page links there: an email address becomes a `mailto:`
+link, an `https://` URL a link. `compose.yaml` sets it to support@automusicstudio.com, so every deploy carries it. A
+value in `.env.docker` overrides it on that host, and a blank one keeps the default. The web container reads it per
+request, so changing it needs the container [recreated](#applying-a-change-to-envdocker), not a rebuild. Outside
+compose (the dev server, tests), unset, the page still explains how to get help.
 
 ### Terms and Privacy Policy (#805)
 

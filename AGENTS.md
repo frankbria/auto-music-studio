@@ -191,7 +191,7 @@ Environment variables (see `.env.example`):
 | `SECRET_KEY` | App secret for sessions/CSRF |
 | `DATABASE_URL` | DB connection (SQLite for dev, PostgreSQL for prod) |
 | `ACEMUSIC_POLL_TIMEOUT` | Generation poll timeout in seconds (default 600) |
-| `SUPPORT_CONTACT` | Web: email or URL shown on `/support`, which every error page links to (#339) |
+| `SUPPORT_CONTACT` | Web: email or URL shown on `/support`, which every error page links to (#339); `compose.yaml` defaults it to support@automusicstudio.com |
 | `LEGAL_OPERATOR_NAME`, `LEGAL_CONTACT_EMAIL`, `LEGAL_GOVERNING_LAW`, `LEGAL_EFFECTIVE_DATE` | Web: who runs the site, filled into `/terms` and `/privacy` (text in `web/content/legal/`) by `web/lib/legal.ts` (#805) |
 
 ## Code Style
@@ -356,6 +356,10 @@ Package manager: `uv` with `hatchling` build backend
   priority, then age). Checkout takes `{plan, interval}`; the webhook grants the plan in the session's metadata, and
   a subscription update reads the tier from its Price (`ApiSettings.stripe_price_tiers`), so a portal plan change
   lands. `ACEMUSIC_API_STRIPE_MANAGED_PAYMENTS=true` sets `managed_payments[enabled]` on every Checkout session.
+  `ACEMUSIC_API_SALES_PAUSED=true` (off by default) refuses checkout and top-ups with "Song making is coming soon"
+  while no song engine is live; `/billing/plans`, `/packs` and `/subscription` report `sales_paused` so Pricing,
+  Billing and Create show the notice instead of buy buttons. Webhooks and the portal are unaffected, and generation is
+  not gated: free and existing credits still work wherever an engine answers (Create's no-engine 503 says "coming soon").
   Credit costs are priced above vendor cost at the worst-case revenue per credit (Enterprise annual, about $0.032):
   see `services/credits.py` before changing one.
 - **Content screening (US-27.1)**: every generation entry point calls `services/screening.enforce(...)`

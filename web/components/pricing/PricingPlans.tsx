@@ -11,9 +11,10 @@ import {
   PlanTile,
   offeredIntervals,
 } from "@/components/settings/PlanTiles"
+import { SongsComingSoonNotice } from "@/components/billing/SongsComingSoon"
 import { Button } from "@/components/ui/button"
 import {
-  fetchPlans,
+  fetchPlanCatalogue,
   formatAmount,
   type BillingInterval,
   type Plan,
@@ -26,10 +27,18 @@ import { FREE_FEATURES, TIER_LABELS, UPGRADE_URL } from "@/lib/tiers"
  */
 export function PricingPlans() {
   const [plans, setPlans] = useState<Plan[] | "failed" | null>(null)
+  // While song making isn't live, the prices stay visible but nobody is offered a way to pay.
+  const [salesPaused, setSalesPaused] = useState(false)
   const [chosen, setChosen] = useState<BillingInterval>("month")
 
   const load = useCallback(() => {
-    fetchPlans().then(setPlans, () => setPlans("failed"))
+    fetchPlanCatalogue().then(
+      (catalogue) => {
+        setPlans(catalogue.plans)
+        setSalesPaused(catalogue.salesPaused)
+      },
+      () => setPlans("failed")
+    )
   }, [])
   useEffect(load, [load])
 
@@ -38,6 +47,7 @@ export function PricingPlans() {
 
   return (
     <div className="flex flex-col gap-4">
+      {salesPaused && <SongsComingSoonNotice />}
       <IntervalToggle
         intervals={intervals}
         active={activeInterval}
@@ -75,6 +85,7 @@ export function PricingPlans() {
             monthlyCredits={plan.monthly_credits}
             features={PAID_PLAN_FEATURES[plan.plan]}
             action={
+              !salesPaused &&
               plan.available[activeInterval] && (
                 <Button asChild>
                   <Link href={`${UPGRADE_URL}?interval=${activeInterval}`}>

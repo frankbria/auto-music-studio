@@ -34,6 +34,10 @@ router = APIRouter(prefix="/billing", tags=["billing"])
 #: archive; anyone needing more has the Stripe portal, which owns the full record.
 HISTORY_LIMIT = 50
 
+#: What checkout and top-up answer while ``sales_paused`` is on, and what the web shows in place of the buy buttons.
+SALES_PAUSED_DETAIL = "Song making is coming soon. Upgrades open when it's live."
+TOPUP_PAUSED_DETAIL = "Song making is coming soon. Credit packs open when it's live."
+
 
 class CheckoutResponse(BaseModel):
     """Where to send the musician to pay."""
@@ -54,6 +58,8 @@ class CreditPack(BaseModel):
 class CreditPacksResponse(BaseModel):
     packs: list[CreditPack]
     billing_enabled: bool
+    #: Upgrades and top-ups are refused for now (``ACEMUSIC_API_SALES_PAUSED``): the UI shows a notice instead.
+    sales_paused: bool = False
 
 
 class TopUpRequest(BaseModel):
@@ -71,6 +77,9 @@ class SubscriptionResponse(BaseModel):
     #: Whether billing is configured at all — lets the UI hide the upgrade button on a
     #: deployment with no Stripe rather than offering a link that 503s.
     billing_enabled: bool
+    #: Upgrades and top-ups are refused for now (``ACEMUSIC_API_SALES_PAUSED``). Managing an existing subscription
+    #: still works.
+    sales_paused: bool = False
 
 
 class BillingHistoryEntry(BaseModel):
@@ -94,6 +103,12 @@ class BillingHistoryResponse(BaseModel):
 
 def _unavailable(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+
+def _refuse_while_paused(settings: ApiSettings, detail: str = SALES_PAUSED_DETAIL) -> None:
+    """Refuse a new purchase while sales are paused, before anything reaches Stripe."""
+    if settings.sales_paused:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
 
 
 async def _current_user_doc(current: CurrentUser):
@@ -124,6 +139,9 @@ class PlanOffer(BaseModel):
 class PlansResponse(BaseModel):
     plans: list[PlanOffer]
     billing_enabled: bool
+    #: Upgrades are refused for now (``ACEMUSIC_API_SALES_PAUSED``): the prices stay visible beside a notice. Public
+    #: like the plans, so Create and Pricing can show the notice to anyone.
+    sales_paused: bool = False
 
 
 @router.get("/plans", response_model=PlansResponse)
@@ -141,6 +159,7 @@ async def get_plans(settings: ApiSettings = Depends(get_settings)) -> PlansRespo
             for plan, prices in billing_service.PLAN_PRICES.items()
         ],
         billing_enabled=settings.stripe_enabled,
+        sales_paused=settings.sales_paused,
     )
 
 
@@ -156,6 +175,7 @@ async def start_checkout(
     302 to a third-party host from an XHR is awkward for the client and invisible to
     the user. The frontend does the navigation.
     """
+    _refuse_while_paused(settings)
     user = await _current_user_doc(current)
     try:
         choice = body or CheckoutRequest()
@@ -204,6 +224,7 @@ async def get_packs(
             for pack_id, pack in billing_service.CREDIT_PACKS.items()
         ],
         billing_enabled=settings.stripe_enabled,
+        sales_paused=settings.sales_paused,
     )
 
 
@@ -214,6 +235,7 @@ async def start_topup(
     settings: ApiSettings = Depends(get_settings),
 ) -> CheckoutResponse:
     """Buy a credit pack — a one-off charge, available on every tier."""
+    _refuse_while_paused(settings, TOPUP_PAUSED_DETAIL)
     user = await _current_user_doc(current)
     try:
         url = await billing_service.create_topup_session(user, body.pack_id, settings)
@@ -245,6 +267,7 @@ async def get_subscription(
         current_period_end=end.isoformat() if end else None,
         cancel_at_period_end=user.subscription_cancel_at_period_end,
         billing_enabled=settings.stripe_enabled,
+        sales_paused=settings.sales_paused,
     )
 
 
