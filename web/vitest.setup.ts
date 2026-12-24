@@ -1,8 +1,13 @@
 import "@testing-library/jest-dom/vitest"
-import { afterEach, vi } from "vitest"
+import { afterEach, beforeEach, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 
+import { setComingSoonForTests } from "@/lib/coming-soon"
+
 import { routerMock } from "./test/router-mock"
+
+// The editing tools' and voices' own suites exercise them; tests of the "coming soon" state turn it back on.
+beforeEach(() => setComingSoonForTests(false))
 
 // One shared router instance so a test capturing `const { push } = useRouter()`
 // holds the same spy the component calls.

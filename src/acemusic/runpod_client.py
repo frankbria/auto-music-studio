@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from acemusic import _http
+from acemusic.constants import ace_step_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -111,8 +112,15 @@ class RunPodClient:
 
     def submit_task(self, **kwargs: Any) -> str:
         """Alias matching :meth:`AceStepClient.submit_task` so the processor can treat
-        both backends uniformly: the keyword generation params become the RunPod input."""
-        return self.submit(kwargs)
+        both backends uniformly: the keyword generation params become the RunPod input.
+
+        The worker forwards its input to ACE-Step's ``/release_task`` unchanged, so it is put
+        in that endpoint's terms here, as :meth:`AceStepClient.submit_task` does for the local
+        server: ``audio_format`` (ACE-Step ignores ``format`` and returns mp3, which would be
+        stored under a ``.wav`` name), ``batch_size`` (two versions per request) and the
+        model's checkpoint directory name.
+        """
+        return self.submit(_release_task_input(kwargs))
 
     def query_result(self, job_id: str, timeout: float = 10.0) -> dict:
         """Poll GET ``/status/{job_id}`` and return a normalised result dict.
@@ -203,6 +211,16 @@ class RunPodClient:
         except ValueError:
             return None
         return body if isinstance(body, dict) else None
+
+
+def _release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Map :meth:`AceStepClient.submit_task`-style keyword arguments onto ``/release_task`` fields."""
+    params = dict(kwargs)
+    params["audio_format"] = params.pop("format", None) or params.get("audio_format") or "wav"
+    params["batch_size"] = params.pop("num_clips", None) or params.get("batch_size") or 2
+    if params.get("model"):
+        params["model"] = ace_step_model_name(params["model"])
+    return params
 
 
 def _extract_audio_urls(output: Any) -> list[str]:

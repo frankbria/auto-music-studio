@@ -16,14 +16,16 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { UpgradeModal } from "@/components/upgrade/UpgradeModal"
 import { useModelSelection } from "@/contexts/model-selection-context"
-import { groupByCategory } from "@/lib/models"
+import { COMING_SOON_LABEL } from "@/lib/coming-soon"
+import { groupByCategory, isModelAvailable } from "@/lib/models"
 import { hasTier, lockedFeature, toTier } from "@/lib/tiers"
 
 /**
  * Model/version selector (US-16.4). A badge-style dropdown showing the current
  * model, with options grouped by category. Pro-only models display a Pro badge
  * and, for free-tier users, a lock: choosing one opens the upgrade prompt and
- * keeps the current model (#807; the API refuses them too). Rendered once above the creation tabs so the
+ * keeps the current model (#807; the API refuses them too). A model the engine can't run yet (the API's
+ * `available`) shows "Coming soon" and can't be picked. Rendered once above the creation tabs so the
  * choice persists as the user switches between Simple, Advanced, and Sounds.
  */
 export function ModelSelector() {
@@ -66,10 +68,12 @@ export function ModelSelector() {
                 {groupIndex > 0 && <DropdownMenuSeparator />}
                 <DropdownMenuLabel>{category}</DropdownMenuLabel>
                 {group.map((model) => {
+                  const comingSoon = !isModelAvailable(model)
                   const locked = model.pro_only && isFreeTier
                   return (
                     <DropdownMenuItem
                       key={model.key}
+                      disabled={comingSoon}
                       onSelect={() =>
                         locked
                           ? setUpgradeOpen(true)
@@ -83,7 +87,11 @@ export function ModelSelector() {
                         <span className="font-medium">
                           {model.display_name}
                         </span>
-                        {model.pro_only && (
+                        {comingSoon ? (
+                          <Badge variant="outline" className="ml-auto">
+                            {COMING_SOON_LABEL}
+                          </Badge>
+                        ) : model.pro_only && (
                           <Badge variant="secondary" className="ml-auto">
                             {locked && (
                               <HugeiconsIcon

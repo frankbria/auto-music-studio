@@ -16,6 +16,7 @@ The handler must speak the *real* ACE-Step API contract (mirroring
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -36,6 +37,38 @@ def _load_handler():
 @pytest.fixture
 def handler_mod():
     return _load_handler()
+
+
+@pytest.fixture(autouse=True)
+def _volume_mounted(handler_mod, monkeypatch):
+    """Most tests are about requests, not mounts: treat the volume as present. TestModelVolume loads its own module."""
+    monkeypatch.setattr(handler_mod, "require_model_volume", lambda env: None)
+
+
+class TestModelVolume:
+    """A serverless worker without its network volume fails loudly instead of downloading the models every start."""
+
+    @pytest.fixture
+    def real(self, monkeypatch, tmp_path):
+        mod = _load_handler()
+        monkeypatch.setattr(mod, "SERVERLESS_VOLUME_ROOT", str(tmp_path / "runpod-volume"))
+        return mod
+
+    @pytest.mark.parametrize("hf_home", [None, "/workspace/models/.cache"])
+    def test_no_volume_fails_the_job_before_starting_anything(self, real, hf_home):
+        env = {} if hf_home is None else {"HF_HOME": hf_home}
+        with patch.dict(real.os.environ, env, clear=True), patch.object(real, "start_api_server") as start:
+            out = real.handler({"input": {"prompt": "x"}})
+        assert out["status"] == "failed"
+        assert "no network volume is mounted" in out["error"]
+        start.assert_not_called()
+
+    def test_a_mounted_volume_passes(self, real):
+        os.mkdir(real.SERVERLESS_VOLUME_ROOT)
+        real.require_model_volume({})
+
+    def test_an_explicit_hf_home_is_trusted(self, real):
+        real.require_model_volume({"HF_HOME": "/models/.cache"})
 
 
 def _resp(json_data: dict, status_code: int = 200) -> MagicMock:
@@ -82,7 +115,128 @@ def _mock_boto3():
     return module, client
 
 
+class TestLinkCheckpoints:
+    """ACE-Step's checkpoints folder is linked onto the volume, so models download there once."""
+
+    def test_links_the_folder_beside_the_cache(self, handler_mod, tmp_path):
+        cache = tmp_path / "volume" / "models" / ".cache"
+        link = tmp_path / "app" / "checkpoints"
+        link.parent.mkdir()
+        target = handler_mod.link_checkpoints(str(cache), link=str(link))
+        assert target == str(tmp_path / "volume" / "models" / "checkpoints")
+        assert link.is_symlink() and os.readlink(link) == target
+
+    def test_keeps_shipped_files_and_never_overwrites_the_volume(self, handler_mod, tmp_path):
+        cache = tmp_path / "volume" / "models" / ".cache"
+        target = tmp_path / "volume" / "models" / "checkpoints"
+        (target / "acestep-v15-turbo").mkdir(parents=True)
+        (target / "acestep-v15-turbo" / "weights").write_text("from the volume")
+        link = tmp_path / "app" / "checkpoints"
+        (link / "acestep-v15-turbo").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "weights").write_text("from the image")
+        (link / "README").write_text("shipped")
+
+        handler_mod.link_checkpoints(str(cache), link=str(link))
+
+        assert link.is_symlink()
+        assert (target / "acestep-v15-turbo" / "weights").read_text() == "from the volume"
+        assert (target / "README").read_text() == "shipped"
+
+    def test_merges_a_model_folder_both_sides_hold_without_losing_files(self, handler_mod, tmp_path):
+        # Codex, #851: a partly downloaded folder on the volume must gain the image's extra files, not lose them.
+        cache = tmp_path / "volume" / "models" / ".cache"
+        target = tmp_path / "volume" / "models" / "checkpoints"
+        (target / "acestep-v15-turbo").mkdir(parents=True)
+        (target / "acestep-v15-turbo" / "model.safetensors").write_text("volume")
+        link = tmp_path / "app" / "checkpoints"
+        (link / "acestep-v15-turbo" / "sub").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "model.safetensors").write_text("image")
+        (link / "acestep-v15-turbo" / "config.json").write_text("{}")
+        (link / "acestep-v15-turbo" / "sub" / "extra.bin").write_text("x")
+
+        handler_mod.link_checkpoints(str(cache), link=str(link))
+
+        assert (target / "acestep-v15-turbo" / "model.safetensors").read_text() == "volume"
+        assert (target / "acestep-v15-turbo" / "config.json").read_text() == "{}"
+        assert (target / "acestep-v15-turbo" / "sub" / "extra.bin").read_text() == "x"
+
+    @pytest.mark.parametrize("cache_under", ["", "sub/deeper"])
+    def test_a_cache_inside_the_checkpoints_folder_fails_loudly(self, handler_mod, tmp_path, cache_under):
+        # Codex and QA, #851: with HF_HOME inside ACE-Step's folder, linking would delete the models, and leaving it
+        # unlinked would download them again on every cold start. So it raises, which fails the job with a message.
+        app = tmp_path / "app"
+        link = app / "checkpoints"
+        (link / "acestep-v15-turbo").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "weights").write_text("keep")
+        base = link / cache_under if cache_under else app
+        with pytest.raises(OSError, match="point it at the volume"):
+            handler_mod.link_checkpoints(str(base / ".cache"), link=str(link))
+        assert not link.is_symlink()
+        assert (link / "acestep-v15-turbo" / "weights").read_text() == "keep"
+
+    def test_a_cache_reached_through_a_symlinked_folder_fails_loudly(self, handler_mod, tmp_path):
+        # Codex, #851: /mnt/models is a symlink to the ACE-Step folder, so /mnt/models/checkpoints is the link itself.
+        app = tmp_path / "app"
+        link = app / "checkpoints"
+        (link / "acestep-v15-turbo").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "weights").write_text("keep")
+        (tmp_path / "mnt").mkdir()
+        (tmp_path / "mnt" / "models").symlink_to(app)
+        with pytest.raises(OSError, match="point it at the volume"):
+            handler_mod.link_checkpoints(str(tmp_path / "mnt" / "models" / ".cache"), link=str(link))
+        assert (link / "acestep-v15-turbo" / "weights").read_text() == "keep"
+
+    def test_a_correct_link_is_left_alone_without_a_false_alarm(self, handler_mod, tmp_path):
+        # QA, #851: on a warm worker the link resolves to the target; that must not read as "inside".
+        cache = tmp_path / "volume" / "models" / ".cache"
+        link = tmp_path / "app" / "checkpoints"
+        link.parent.mkdir()
+        target = handler_mod.link_checkpoints(str(cache), link=str(link))
+        with patch.object(handler_mod.os, "symlink") as symlink:
+            assert handler_mod.link_checkpoints(str(cache), link=str(link)) == target
+        symlink.assert_not_called()
+
+    def test_is_idempotent_across_warm_invocations(self, handler_mod, tmp_path):
+        cache = tmp_path / "volume" / "models" / ".cache"
+        link = tmp_path / "app" / "checkpoints"
+        link.parent.mkdir()
+        first = handler_mod.link_checkpoints(str(cache), link=str(link))
+        assert handler_mod.link_checkpoints(str(cache), link=str(link)) == first
+        assert os.readlink(link) == first
+
+
+class TestStartupBudget:
+    @pytest.mark.parametrize(
+        ("raw", "attempts"),
+        [
+            (None, 300),
+            ("", 300),
+            ("600", 600),
+            ("90.5", 90),
+            ("5m", 300),
+            ("0", 1),
+            ("-3", 1),
+            ("NaN", 300),
+            ("inf", 300),
+            ("-inf", 300),
+        ],
+    )
+    def test_reads_seconds_and_falls_back_on_nonsense(self, handler_mod, raw, attempts):
+        assert handler_mod._startup_attempts(raw) == attempts
+
+    def test_an_unusable_volume_fails_the_job_with_a_clear_message(self, handler_mod):
+        with patch.object(handler_mod, "start_api_server", side_effect=PermissionError("read-only")):
+            out = handler_mod.handler({"input": {"prompt": "x"}})
+        assert out["status"] == "failed"
+        assert "model folder on the volume unusable" in out["error"]
+
+
 class TestStartApiServer:
+    @pytest.fixture(autouse=True)
+    def _no_real_checkpoint_link(self, handler_mod, monkeypatch):
+        # The link touches /app and the volume; it has its own tests above.
+        monkeypatch.setattr(handler_mod, "link_checkpoints", lambda cache: f"{cache}/../checkpoints")
+
     def test_spawns_from_app_dir_with_api_key_and_hf_home(self, handler_mod, monkeypatch):
         monkeypatch.setenv("ACESTEP_API_KEY", "secret-key")
         monkeypatch.delenv("HF_HOME", raising=False)
