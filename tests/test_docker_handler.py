@@ -39,6 +39,38 @@ def handler_mod():
     return _load_handler()
 
 
+@pytest.fixture(autouse=True)
+def _volume_mounted(handler_mod, monkeypatch):
+    """Most tests are about requests, not mounts: treat the volume as present. TestModelVolume loads its own module."""
+    monkeypatch.setattr(handler_mod, "require_model_volume", lambda env: None)
+
+
+class TestModelVolume:
+    """A serverless worker without its network volume fails loudly instead of downloading the models every start."""
+
+    @pytest.fixture
+    def real(self, monkeypatch, tmp_path):
+        mod = _load_handler()
+        monkeypatch.setattr(mod, "SERVERLESS_VOLUME_ROOT", str(tmp_path / "runpod-volume"))
+        return mod
+
+    @pytest.mark.parametrize("hf_home", [None, "/workspace/models/.cache"])
+    def test_no_volume_fails_the_job_before_starting_anything(self, real, hf_home):
+        env = {} if hf_home is None else {"HF_HOME": hf_home}
+        with patch.dict(real.os.environ, env, clear=True), patch.object(real, "start_api_server") as start:
+            out = real.handler({"input": {"prompt": "x"}})
+        assert out["status"] == "failed"
+        assert "no network volume is mounted" in out["error"]
+        start.assert_not_called()
+
+    def test_a_mounted_volume_passes(self, real):
+        os.mkdir(real.SERVERLESS_VOLUME_ROOT)
+        real.require_model_volume({})
+
+    def test_an_explicit_hf_home_is_trusted(self, real):
+        real.require_model_volume({"HF_HOME": "/models/.cache"})
+
+
 def _resp(json_data: dict, status_code: int = 200) -> MagicMock:
     resp = MagicMock(spec=httpx.Response)
     resp.status_code = status_code

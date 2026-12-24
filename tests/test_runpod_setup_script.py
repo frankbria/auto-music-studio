@@ -366,9 +366,9 @@ class TestDownloadScript:
         assert link < script.index("uv run acestep-api")
 
     def test_names_each_model_by_its_ace_step_directory_in_slot_order(self):
-        script = rp.build_download_script(["turbo", "xl-turbo"])
+        script = rp.build_download_script(["turbo", "base"])
         assert "export ACESTEP_CONFIG_PATH=acestep-v15-turbo;" in script
-        assert "export ACESTEP_CONFIG_PATH2=acestep-v15-xl-turbo;" in script
+        assert "export ACESTEP_CONFIG_PATH2=acestep-v15-base;" in script
         assert "ACESTEP_CONFIG_PATH3" not in script
 
     def test_probes_readiness_without_curl(self):
@@ -376,7 +376,9 @@ class TestDownloadScript:
         assert "curl" not in rp.build_download_script()
         assert "urllib.request.urlopen('http://localhost:8001/v1/stats'" in rp.build_download_script()
 
-    @pytest.mark.parametrize("models", [[], ["turbo", "base", "sft", "xl-base"], ["turbo", "huge"]])
+    @pytest.mark.parametrize(
+        "models", [[], ["turbo", "base", "sft", "xl-base"], ["turbo", "huge"], ["xl-turbo"], ["turbo", "xl-base"]]
+    )
     def test_refuses_an_impossible_model_list(self, models):
         with pytest.raises(ValueError):
             rp.build_download_script(models)
@@ -385,3 +387,12 @@ class TestDownloadScript:
         monkeypatch.setenv("RUNPOD_API_KEY", "rp-key")
         assert rp.main(["--models", "turbo,huge", "--yes"]) == 2
         assert "Unknown model" in capsys.readouterr().err
+
+    def test_the_cli_refuses_xl_before_starting_a_paid_pod(self, monkeypatch, capsys):
+        # Codex, #851: ACE-Step's download map has no XL entries, so the pod could only fail after its whole wait.
+        monkeypatch.setenv("RUNPOD_API_KEY", "rp-key")
+        with respx.mock(assert_all_called=False) as router:
+            route = router.route(host="api.runpod.io")
+            assert rp.main(["--models", "turbo,xl-turbo", "--yes"]) == 2
+            assert not route.called
+        assert "download map has no XL entries" in capsys.readouterr().err
