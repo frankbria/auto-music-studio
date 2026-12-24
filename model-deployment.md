@@ -214,9 +214,19 @@ runpod.stop_pod("pod_id")
 
 Use the `scripts/runpod-setup.py` script (US-11.5) to automate the provisioning
 steps below. The script creates the volume, spins up a temporary pod, downloads
-model weights, stops the pod, and prints the volume id to paste into
-`ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID` in `.env`. It is idempotent — re-running
-detects the existing volume and skips creation.
+model weights with ACE-Step's own `acestep-download`, checks each weight file is
+on the volume at a plausible size, terminates the pod, and prints the volume id
+to paste into `ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID` in `.env`. It is
+idempotent: re-running reuses the volume of the same name in the same data
+center, and the downloader skips weights already there.
+
+The script learns the outcome from the pod's log (`ACE_STEP_WEIGHTS_READY`, or a
+line starting `ACE_STEP_WEIGHTS_FAILED`), not from the pod's status: RunPod
+restarts a container that exits, so the pod never stops by itself. The wait is
+capped by `--timeout` (default 30 minutes), after which the pod is terminated
+too. `--volume-type STANDARD` or `HIGH_PERFORMANCE` picks the storage tier of a
+new volume; without it RunPod uses the data center's default, which can be the
+dearer high-performance tier.
 
 ```bash
 # Automated one-time setup (RUNPOD_API_KEY must be set in the environment).
@@ -234,7 +244,7 @@ Manual equivalent (for reference):
 # 1. Create a Network Volume in RunPod dashboard (or via API)
 #    Region: US-TX-3 (or wherever you want pods)
 #    Size: 30GB (model weights + cache + workspace)
-#    Cost: ~$2.10/month
+#    Cost: ~$2.70/month standard ($0.09/GB), ~$4.20 high-performance ($0.14/GB)
 
 # 2. Create a temporary pod with the volume mounted
 #    Mount path: /workspace  (weights go to models/.cache at the volume root, the
