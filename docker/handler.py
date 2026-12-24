@@ -44,8 +44,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import mimetypes
 import os
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -88,10 +90,37 @@ _VOLUME_CACHE_SUBDIR = "models/.cache"
 # Kept for callers and docs that predate the pod/serverless split.
 MODEL_CACHE = POD_MODEL_CACHE
 
-# Health-check tuning: poll GET /v1/stats up to 30 times at 1s intervals while the
-# server loads models on cold start.
-_HEALTH_ATTEMPTS = 30
+# ACE-Step keeps its model files in ``<project>/checkpoints`` and has no setting to move them
+# (``acestep/api/startup_model_init.py``); HF_HOME doesn't cover them. So that folder is linked to
+# ``models/checkpoints`` on the volume, next to the cache, where ``scripts/runpod-setup.py`` downloads
+# them once. Without the link every cold start downloads several GB to container disk.
+CHECKPOINTS_DIR = f"{APP_DIR}/checkpoints"
+
+# Health-check tuning: poll GET /v1/stats once a second while the server loads its models on a cold
+# start. Loading even the turbo model from the volume can take well over the old 30 seconds; the budget
+# is ACESTEP_STARTUP_TIMEOUT seconds (default 300).
 _HEALTH_INTERVAL = 1.0
+_DEFAULT_STARTUP_TIMEOUT = 300
+
+
+def _startup_attempts(raw: str | None) -> int:
+    """Health polls for a startup budget of ``raw`` seconds, one poll per ``_HEALTH_INTERVAL``.
+
+    A missing or malformed value falls back to the default, logged, rather than stopping the worker at import.
+    """
+    try:
+        seconds = float(raw) if raw else _DEFAULT_STARTUP_TIMEOUT
+    except ValueError:
+        seconds = math.nan
+    if not math.isfinite(seconds):
+        logging.getLogger(__name__).warning(
+            "ACESTEP_STARTUP_TIMEOUT=%r is not a number of seconds; using %ss", raw, _DEFAULT_STARTUP_TIMEOUT
+        )
+        seconds = _DEFAULT_STARTUP_TIMEOUT
+    return max(1, int(seconds / _HEALTH_INTERVAL))
+
+
+_HEALTH_ATTEMPTS = _startup_attempts(os.getenv("ACESTEP_STARTUP_TIMEOUT"))
 
 # Result-poll tuning: generation can take minutes on larger models / cold caches.
 _POLL_INTERVAL = 1.0
@@ -127,6 +156,74 @@ def resolve_model_cache(env: dict[str, str]) -> str:
     return POD_MODEL_CACHE
 
 
+def link_checkpoints(model_cache: str, link: str = CHECKPOINTS_DIR) -> str:
+    """Point ACE-Step's checkpoints folder at ``models/checkpoints`` beside ``model_cache`` and return that target.
+
+    Idempotent across warm invocations. Anything already in a real folder there (files shipped with the code) is
+    merged across, folder by folder, never overwriting a file the volume holds, then the folder is replaced by the
+    link. A failure here (a read-only or missing volume) raises, so the worker reports it instead of downloading the
+    models to container disk. Two workers racing on one volume can fail one of them the same way; its retry finds the
+    link in place.
+
+    A cache set inside ACE-Step's own folder (``HF_HOME`` under ``link``, by its written path or through a symlinked
+    folder) can't be linked: the target is the folder itself or lies within it, and replacing the folder would delete
+    it. That raises too, since the worker would otherwise download several GB to container disk on every cold start.
+    """
+    target = os.path.join(os.path.dirname(model_cache), "checkpoints")
+    # Warm worker: already linked. Checked first, because the link itself resolves to the target.
+    if os.path.islink(link) and os.readlink(link) == target:
+        return target
+    if _same_or_inside(target, link):
+        raise OSError(
+            f"HF_HOME {model_cache!r} is inside {link!r}; point it at the volume so the models persist between starts"
+        )
+    os.makedirs(target, exist_ok=True)
+    if os.path.islink(link):
+        os.unlink(link)
+    elif os.path.isdir(link):
+        _merge_without_overwriting(link, target)
+        shutil.rmtree(link)
+    os.symlink(target, link)
+    return target
+
+
+def _same_or_inside(target: str, link: str) -> bool:
+    """Whether ``target`` is ``link`` or lies within it, by its written path or through symlinked folders.
+
+    Only the parents are resolved: ``link`` is normally already a symlink to the volume, and resolving it would make
+    every correctly linked folder look like its own target.
+    """
+
+    def parent_resolved(path: str) -> str:
+        path = os.path.abspath(path)
+        return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+    pairs = [
+        (os.path.normpath(os.path.abspath(target)), os.path.normpath(os.path.abspath(link))),
+        (parent_resolved(target), parent_resolved(link)),
+    ]
+    if not os.path.islink(link):
+        # A real folder can be resolved in full without mistaking a correct link for its target.
+        pairs.append((os.path.realpath(target), os.path.realpath(link)))
+    for t, k in pairs:
+        if t == k or t.startswith(k + os.sep):
+            return True
+    return False
+
+
+def _merge_without_overwriting(source: str, destination: str) -> None:
+    """Move what ``source`` holds into ``destination``, recursing into folders both have; existing files win."""
+    for name in os.listdir(source):
+        src = os.path.join(source, name)
+        dst = os.path.join(destination, name)
+        if not os.path.lexists(dst):
+            shutil.move(src, dst)
+        elif os.path.isdir(src) and os.path.isdir(dst) and not os.path.islink(dst):
+            _merge_without_overwriting(src, dst)
+        elif os.path.isdir(src) != os.path.isdir(dst):
+            logger.warning("Not merging %s: the volume holds %s as a different kind of entry", src, dst)
+
+
 class HandlerError(Exception):
     """Raised when the handler cannot fulfil a request (mapped to a failed output)."""
 
@@ -148,13 +245,16 @@ def start_api_server() -> bool:
         # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
         # weights come from the mount, not the image; an explicit override still wins.
         env["HF_HOME"] = resolve_model_cache(env)
-        logger.info("Starting ACE-Step API server with HF_HOME=%s", env["HF_HOME"])
+        checkpoints = link_checkpoints(env["HF_HOME"])
+        logger.info("Starting ACE-Step API server with HF_HOME=%s, checkpoints at %s", env["HF_HOME"], checkpoints)
         api_process = subprocess.Popen(
             ["uv", "run", "acestep-api"],
             cwd=APP_DIR,
             env=env,
         )
 
+    # Bounded by wall time as well as by attempts: each probe can take up to its own 2 s timeout on top of the pause.
+    deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
     for _ in range(_HEALTH_ATTEMPTS):
         try:
             response = httpx.get(f"{API_BASE_URL}/v1/stats", timeout=2.0)
@@ -162,6 +262,8 @@ def start_api_server() -> bool:
                 return True
         except httpx.HTTPError:
             pass
+        if time.monotonic() >= deadline:
+            break
         time.sleep(_HEALTH_INTERVAL)
     return False
 
@@ -173,7 +275,13 @@ def handler(event: dict) -> dict:
         {"status": "completed", "audio_urls": [...]}                  on success
         {"status": "failed", "error": "...", "audio_urls": []}        on any failure
     """
-    if not start_api_server():
+    try:
+        started = start_api_server()
+    except OSError as exc:
+        # Linking the checkpoints onto the volume failed (missing or read-only mount).
+        logger.exception("Could not prepare the model folder on the volume")
+        return _failure(f"ACE-Step API server failed to start: model folder on the volume unusable ({exc})")
+    if not started:
         return _failure("ACE-Step API server failed to start")
 
     input_data = (event or {}).get("input") or {}

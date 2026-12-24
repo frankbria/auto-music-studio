@@ -253,7 +253,8 @@ class TestRunPodSettings:
         settings = ApiSettings(_env_file=None)
         assert settings.runpod_api_key is None
         assert settings.runpod_endpoint_id is None
-        assert settings.runpod_timeout == 300.0
+        # Above the endpoint's 600 s execution limit, so a cold start's model load plus the song fits (#851).
+        assert settings.runpod_timeout == 900.0
         assert settings.runpod_poll_interval == 5.0
         assert settings.runpod_enabled is False
 
@@ -327,3 +328,21 @@ class TestRunPodVolumeSettings:
     def test_rest_base_url_from_env(self, monkeypatch):
         monkeypatch.setenv("ACEMUSIC_API_RUNPOD_REST_BASE_URL", "https://staging.runpod.io/v1")
         assert ApiSettings(_env_file=None).runpod_rest_base_url == "https://staging.runpod.io/v1"
+
+
+class TestRunPodModels:
+    """Which models the endpoint has loaded: a remote request for any other is refused before charging."""
+
+    def test_defaults_to_turbo_alone(self, monkeypatch):
+        monkeypatch.delenv("ACEMUSIC_API_RUNPOD_MODELS", raising=False)
+        assert ApiSettings(_env_file=None).runpod_model_set == frozenset({"turbo"})
+
+    def test_parsed_from_comma_separated_env(self, monkeypatch):
+        monkeypatch.setenv("ACEMUSIC_API_RUNPOD_MODELS", "turbo, xl-turbo")
+        assert ApiSettings(_env_file=None).runpod_model_set == frozenset({"turbo", "xl-turbo"})
+
+    @pytest.mark.parametrize("value", ["", "turbo,huge", "turbo,base,sft,xl-base", "turbo,turbo"])
+    def test_an_impossible_list_fails_at_startup(self, monkeypatch, value):
+        monkeypatch.setenv("ACEMUSIC_API_RUNPOD_MODELS", value)
+        with pytest.raises(ValidationError):
+            ApiSettings(_env_file=None)

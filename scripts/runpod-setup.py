@@ -60,8 +60,15 @@ import argparse
 import os
 import sys
 import time
+from pathlib import Path
 
 import httpx
+
+try:
+    from acemusic.constants import VALID_MODELS, ace_step_model_name
+except ModuleNotFoundError:  # run from a checkout without the package installed: use its src/
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from acemusic.constants import VALID_MODELS, ace_step_model_name
 
 # RunPod's management REST API v2. REST v1 (``https://rest.runpod.io/v1``) was
 # retired on 2026-11-15 (https://docs.runpod.io/api-reference-v2/migrate-from-v1).
@@ -87,30 +94,54 @@ STORAGE_RATE_USD_PER_GB_MONTH = 0.07
 _FAILED_POD_STATUSES = {"ERROR"}
 _TERMINAL_POD_STATUSES = {"EXITED", "TERMINATED"} | _FAILED_POD_STATUSES
 
-# Default one-shot download: start the ACE-Step API (which pulls weights into
-# HF_HOME on the mounted volume), wait until it is healthy, then exit so the pod
-# stops. Override with --download-cmd if your image downloads weights differently.
-#
-# Crucially, this FAILS LOUDLY: if the server never becomes healthy (bad image,
-# crash, OOM, or a failed weight download) the loop falls through with ``ready=0``
-# and the script exits non-zero *without* printing the success marker — so a pod
-# that never populated the volume is not mistaken for a successful run.
-_DEFAULT_DOWNLOAD_SCRIPT = (
-    "set -e; "
-    "export HF_HOME=/workspace/models/.cache; "
-    'mkdir -p "$HF_HOME"; '
-    "cd /app/ACE-Step-1.5; "
-    "uv run acestep-api & SERVER_PID=$!; "
-    "ready=0; "
-    "for i in $(seq 1 180); do "
-    "if curl -sf http://localhost:8001/v1/stats; then ready=1; break; fi; "
-    "sleep 10; "
-    "done; "
-    'kill "$SERVER_PID" 2>/dev/null || true; '
-    'if [ "$ready" -ne 1 ]; then echo "ACE_STEP_WEIGHTS_FAILED: server never became healthy" >&2; exit 1; fi; '
-    "echo ACE_STEP_WEIGHTS_READY"
-)
-DEFAULT_DOWNLOAD_CMD = ["bash", "-lc", _DEFAULT_DOWNLOAD_SCRIPT]
+# The models the endpoint will load, in the order of ACE-Step's three model slots. The worker must be given the same
+# ACESTEP_CONFIG_PATH* settings, and the API the same list as ACEMUSIC_API_RUNPOD_MODELS.
+DEFAULT_MODELS = ("turbo",)
+_CONFIG_PATH_VARS = ("ACESTEP_CONFIG_PATH", "ACESTEP_CONFIG_PATH2", "ACESTEP_CONFIG_PATH3")
+
+
+def build_download_script(models: tuple[str, ...] | list[str] = DEFAULT_MODELS) -> str:
+    """The default one-shot download, run in the temporary pod via ``bash -lc``.
+
+    It starts the ACE-Step API, which downloads every model it is configured to load, waits until the server is
+    healthy, then exits so the pod stops. ACE-Step keeps model files in ``<project>/checkpoints`` with no setting to
+    move them, so that folder is first linked onto the volume (``models/checkpoints``, where the worker links it too);
+    otherwise they would land on the pod's own disk and vanish with it.
+
+    Crucially, this FAILS LOUDLY: if the server never becomes healthy (bad image, crash, OOM, or a failed weight
+    download) the loop falls through with ``ready=0`` and the script exits non-zero *without* printing the success
+    marker, so a pod that never populated the volume is not mistaken for a successful run. The probe uses Python
+    rather than curl, which the worker image doesn't install.
+    """
+    if not 1 <= len(models) <= len(_CONFIG_PATH_VARS):
+        raise ValueError("Give one to three models: an ACE-Step server loads at most three.")
+    unknown = sorted(set(models) - VALID_MODELS)
+    if unknown:
+        raise ValueError(f"Unknown model(s) {unknown}; choose from {sorted(VALID_MODELS)}.")
+    exports = "".join(f"export {var}={ace_step_model_name(m)}; " for var, m in zip(_CONFIG_PATH_VARS, models))
+    probe = "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/v1/stats', timeout=5)\""
+    return (
+        "set -e; "
+        "export HF_HOME=/workspace/models/.cache; "
+        'mkdir -p "$HF_HOME" /workspace/models/checkpoints; '
+        f"{exports}"
+        "cd /app/ACE-Step-1.5; "
+        "if [ ! -L checkpoints ]; then "
+        "if [ -d checkpoints ]; then cp -an checkpoints/. /workspace/models/checkpoints/; rm -rf checkpoints; fi; "
+        "ln -s /workspace/models/checkpoints checkpoints; fi; "
+        "uv run acestep-api & SERVER_PID=$!; "
+        "ready=0; "
+        "for i in $(seq 1 180); do "
+        f"if {probe} >/dev/null 2>&1; then ready=1; break; fi; "
+        "sleep 10; "
+        "done; "
+        'kill "$SERVER_PID" 2>/dev/null || true; '
+        'if [ "$ready" -ne 1 ]; then echo "ACE_STEP_WEIGHTS_FAILED: server never became healthy" >&2; exit 1; fi; '
+        "echo ACE_STEP_WEIGHTS_READY"
+    )
+
+
+DEFAULT_DOWNLOAD_CMD = ["bash", "-lc", build_download_script()]
 
 
 # Guard against a misbehaving paginator; at v2's default 1,000 items per page this
@@ -449,6 +480,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Override the weight-download command (run via 'bash -lc'). Defaults to warming the HF cache.",
     )
+    parser.add_argument(
+        "--models",
+        default=",".join(DEFAULT_MODELS),
+        help=(
+            "Comma-separated models to download, one to three, the first being the primary (e.g. turbo,base). Give "
+            "the endpoint the matching ACESTEP_CONFIG_PATH* settings and the API ACEMUSIC_API_RUNPOD_MODELS. XL "
+            "models aren't downloadable this way yet: ACE-Step's download map has no XL entries. Ignored with "
+            "--download-cmd."
+        ),
+    )
     parser.add_argument("--timeout", type=float, default=3600.0, help="Max seconds to wait for the download to finish.")
     parser.add_argument("--poll-interval", type=float, default=15.0, help="Seconds between pod-status polls.")
     parser.add_argument("--dry-run", action="store_true", help="Print the plan and cost estimate; make no changes.")
@@ -463,7 +504,15 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: RUNPOD_API_KEY is not set in the environment.", file=sys.stderr)
         return 2
 
-    download_cmd = ["bash", "-lc", args.download_cmd] if args.download_cmd else DEFAULT_DOWNLOAD_CMD
+    if args.download_cmd:
+        download_cmd = ["bash", "-lc", args.download_cmd]
+    else:
+        try:
+            models = [m.strip() for m in args.models.split(",") if m.strip()]
+            download_cmd = ["bash", "-lc", build_download_script(models)]
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     client = RunPodRestClient(api_key=api_key or "")
     try:
         return _run_setup_from_args(client, args, download_cmd)

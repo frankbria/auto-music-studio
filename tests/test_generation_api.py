@@ -389,6 +389,38 @@ class TestComputeRouting:
             assert await Job.find(Job.user_id == user.id).to_list() == []
             assert (await user_service.get_user_by_id(str(user.id))).credits_balance == before
 
+    async def test_remote_refuses_a_model_the_endpoint_has_not_loaded(self, monkeypatch, settings):
+        # ACE-Step would quietly make it with its primary model, so it is refused before charging instead.
+        _set_availability(monkeypatch, local=False, remote=True)
+        s = settings.model_copy(update={"compute_preference": "remote_only", "runpod_models": "turbo"})
+        async with await self._client_for(s) as client:
+            user = await make_user("route-remote-model@example.com")
+            refused = await client.post(
+                GENERATE_URL, json={"prompt": "x", "model": "base"}, headers=_auth_headers(user, s)
+            )
+            loaded = await client.post(
+                GENERATE_URL, json={"prompt": "x", "model": "turbo"}, headers=_auth_headers(user, s)
+            )
+            assert refused.status_code == 503
+            assert refused.json()["detail"] == "The base model isn't available right now. You haven't been charged."
+            assert loaded.status_code == 202, loaded.text
+            jobs = await Job.find(Job.user_id == user.id).to_list()
+            # Only the loaded model's request made a job, so only it was charged.
+            assert [job.input_params.get("model") for job in jobs] == ["turbo"]
+
+    async def test_remote_with_no_model_judges_the_primary_by_the_pro_rule(self, monkeypatch, settings):
+        # Codex, #851: a request naming no model runs on ACE-Step's primary, so an XL primary needs Pro.
+        _set_availability(monkeypatch, local=False, remote=True)
+        s = settings.model_copy(update={"compute_preference": "remote_only", "runpod_models": "xl-turbo,turbo"})
+        async with await self._client_for(s) as client:
+            free = await make_user("route-primary-free@example.com")
+            pro = await make_user("route-primary-pro@example.com", tier=PRO)
+            refused = await client.post(GENERATE_URL, json={"prompt": "x"}, headers=_auth_headers(free, s))
+            allowed = await client.post(GENERATE_URL, json={"prompt": "x"}, headers=_auth_headers(pro, s))
+            assert refused.status_code == 403, refused.text
+            assert await Job.find(Job.user_id == free.id).to_list() == []
+            assert allowed.status_code == 202, allowed.text
+
     async def test_per_request_local_overrides_remote_first_preference(self, monkeypatch, settings):
         _set_availability(monkeypatch, local=True, remote=True)
         s = settings.model_copy(update={"compute_preference": "remote_first"})
