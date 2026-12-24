@@ -1,5 +1,7 @@
 """Guards for .github/workflows/cd.yml: production is a promotion of what staging proved healthy (#700)."""
 
+import os
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -57,3 +59,65 @@ def test_staging_is_unchanged_and_does_not_use_the_wrapper() -> None:
     env = _deploy_env(STAGING)
     assert env["DEPLOY_USER"] == "${{ secrets.DEPLOY_USER }}"
     assert "DEPLOY_WRAPPER" not in env
+
+
+def _confirm_script(job: dict) -> str:
+    return next(step["run"] for step in job["steps"] if step.get("name") == "Confirm the deployed commit")
+
+
+def test_both_environments_confirm_the_deployed_commit_the_same_way() -> None:
+    assert _confirm_script(PRODUCTION) == _confirm_script(STAGING)
+
+
+def _run_confirm(tmp_path: Path, answers: list[str], image_tag: str = "abc123") -> subprocess.CompletedProcess:
+    """Run the real confirm step under bash, with curl and sleep replaced by stubs on PATH.
+
+    Each curl call takes the next answer: a JSON body, or "" for a timeout (exit 28, like curl --max-time).
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for i, answer in enumerate(answers):
+        (tmp_path / f"answer{i}").write_text(answer)
+    (bin_dir / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        f'n=$(cat "{tmp_path}/calls" 2>/dev/null || echo 0); echo $((n + 1)) > "{tmp_path}/calls"\n'
+        f'f="{tmp_path}/answer$n"; [ -s "$f" ] || exit 28; cat "$f"\n'
+    )
+    (bin_dir / "sleep").write_text(f'#!/usr/bin/env bash\necho "$1" >> "{tmp_path}/sleeps"\n')
+    for stub in ("curl", "sleep"):
+        (bin_dir / stub).chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HEALTH_URL": "https://x/health"}
+    env["IMAGE_TAG"] = image_tag
+    return subprocess.run(["bash", "-c", _confirm_script(STAGING)], env=env, capture_output=True, text=True)
+
+
+def _calls(tmp_path: Path) -> int:
+    return int((tmp_path / "calls").read_text())
+
+
+def test_confirm_retries_a_timeout_and_passes_once_the_commit_answers(tmp_path: Path) -> None:
+    # Two timeouts, then the old container, then the new commit: live on the fourth try.
+    result = _run_confirm(tmp_path, ["", "", '{"build_sha": "old999"}', '{"status":"ok","build_sha": "abc123"}'])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "is serving abc123" in result.stdout
+    assert _calls(tmp_path) == 4
+    assert (tmp_path / "sleeps").read_text().split() == ["10", "10", "10"]
+
+
+def test_confirm_fails_loudly_with_the_build_sha_after_six_tries(tmp_path: Path) -> None:
+    result = _run_confirm(tmp_path, ['{"build_sha": "old999"}'] * 6)
+    assert result.returncode == 1
+    assert (
+        "::error title=Deploy not live::https://x/health reports build_sha='old999', expected 'abc123'."
+        in result.stdout
+    )
+    assert _calls(tmp_path) == 6
+    # No pointless wait after the last try.
+    assert (tmp_path / "sleeps").read_text().split() == ["10"] * 5
+
+
+def test_confirm_fails_loudly_when_the_site_never_answers(tmp_path: Path) -> None:
+    result = _run_confirm(tmp_path, [""] * 6)
+    assert result.returncode == 1
+    assert "reports build_sha='', expected 'abc123'." in result.stdout
+    assert _calls(tmp_path) == 6
