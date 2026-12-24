@@ -445,6 +445,30 @@ class TestApiKeyContract:
         sleep.assert_not_called()  # not 300 one-second waits
         post.assert_not_called()
 
+    @pytest.mark.parametrize("server_running", [False, True])
+    def test_a_non_ascii_key_fails_the_job_instead_of_crashing(self, handler_mod, monkeypatch, popen, server_running):
+        # httpx can't put a non-ASCII value in a header (UnicodeEncodeError, not an HTTPError).
+        monkeypatch.setenv("ACESTEP_API_KEY", "cl\u00e9")
+        if server_running:  # a warm worker skips the spawn and goes straight to the probe
+            handler_mod.api_process = popen.return_value
+        get, post = MagicMock(), MagicMock()
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", get),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out == {
+            "status": "failed",
+            "error": "ACESTEP_API_KEY must contain only ASCII characters",
+            "audio_urls": [],
+        }
+        if not server_running:
+            popen.assert_not_called()
+        get.assert_not_called()
+        post.assert_not_called()
+
     def test_a_server_that_exits_fails_at_once_with_its_exit_code(self, handler_mod, popen):
         popen.return_value.poll.return_value = 1
         handler_mod.api_process = None

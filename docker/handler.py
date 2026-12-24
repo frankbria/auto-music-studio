@@ -252,8 +252,15 @@ def _api_key() -> str | None:
     An empty value counts as none. ACE-Step turns its auth on for any key that is not
     ``None`` (``acestep/api/http/auth.py``), so an empty string would make it demand an
     ``Authorization`` header that matches nothing the handler could know to send.
+
+    Raises :class:`HandlerError` for a key that isn't ASCII: it can't be sent in an HTTP
+    header (httpx raises ``UnicodeEncodeError``), so the job fails with the reason instead
+    of the worker crashing on its first request.
     """
-    return os.getenv("ACESTEP_API_KEY") or None
+    key = os.getenv("ACESTEP_API_KEY") or None
+    if key is not None and not key.isascii():
+        raise HandlerError("ACESTEP_API_KEY must contain only ASCII characters")
+    return key
 
 
 def _local_headers() -> dict[str, str]:

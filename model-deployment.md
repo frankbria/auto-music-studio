@@ -318,7 +318,8 @@ def start_api_server() -> bool:
     global api_process
     if api_process is None or api_process.poll() is not None:
         # The key goes to the server only when it has a value: ACE-Step turns auth on for
-        # any key that isn't None, an empty one included (see docker/handler.py).
+        # any key that isn't None, an empty one included. This is a sketch: docker/handler.py
+        # is the source of truth (it also fails fast on a refused key or a dead server).
         env = _server_env()
         api_process = subprocess.Popen(["uv", "run", "acestep-api"], cwd=APP_DIR, env=env)
     for _ in range(30):
