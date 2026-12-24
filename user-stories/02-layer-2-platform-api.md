@@ -533,7 +533,7 @@ Build and publish a Docker image based on the PyTorch CUDA runtime with ACE-Step
 - Serverless mode: `python /app/handler.py` as alternate CMD
 - Handler implements RunPod's `runpod.serverless.start()` pattern
 - Model weights loaded from `/workspace/models` (Network Volume mount point)
-- Image published to Docker Hub as `frankbria/ace-step:latest`
+- Image published to Docker Hub as `frankbria18/ace-step:latest`
 - Image size target: under 10GB
 
 **Acceptance Criteria:**

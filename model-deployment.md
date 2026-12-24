@@ -376,7 +376,7 @@ pods = runpod.get_pods()
 # Create a pod
 pod = runpod.create_pod(
     name="ace-step-dev",
-    image_name="frankbria/ace-step:latest",
+    image_name="frankbria18/ace-step:latest",
     gpu_type_id="NVIDIA GeForce RTX 4090",
     volume_in_gb=0,  # Using network volume instead
     network_volume_id="vol_abc123",
@@ -526,18 +526,22 @@ release cadence.
 
 ### 5.2 Build & Push
 
+The usual path is the "Docker Publish" workflow from main. It pushes `latest` and a
+`sha-<full commit>` tag to `<DOCKERHUB_USERNAME>/ace-step`, the account its token logs in
+as (today `frankbria18`). By hand:
+
 ```bash
 # Build the image
-docker build -t frankbria/ace-step:latest .
+docker build -t frankbria18/ace-step:latest .
 
 # Push to Docker Hub (RunPod pulls from here)
-docker push frankbria/ace-step:latest
+docker push frankbria18/ace-step:latest
 ```
 
 ### 5.3 RunPod Template
 
 Create a template in the RunPod dashboard:
-- **Image:** `frankbria/ace-step:latest`
+- **Image:** `frankbria18/ace-step:latest`
 - **Expose ports:** `8001/http`
 - **Volume mount (pods):** `/workspace` (Network Volume). Serverless endpoints ignore
   this and always mount network volumes at `/runpod-volume`; custom paths are not

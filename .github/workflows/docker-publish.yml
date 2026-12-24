@@ -1,11 +1,12 @@
 # Build and publish the ACE-Step worker image to Docker Hub (US-11.3).
 #
-# RunPod pulls the published image (frankbria/ace-step) for both pods and serverless
-# endpoints. Publishing is automated so remote deployment stays reproducible and
-# versioned.
+# RunPod pulls the published image (<DOCKERHUB_USERNAME>/ace-step, today
+# frankbria18/ace-step) for both pods and serverless endpoints. Publishing is automated
+# so remote deployment stays reproducible and versioned.
 #
 # Required repository secrets (Settings → Secrets and variables → Actions):
-#   - DOCKERHUB_USERNAME  Docker Hub account name (e.g. frankbria)
+#   - DOCKERHUB_USERNAME  Docker Hub account name. It is also the image's namespace: the
+#                         token can only push to its own account, so the two must match.
 #   - DOCKERHUB_TOKEN     Docker Hub access token with read/write scope
 #
 # Publishing is gated on the repository variable DOCKERHUB_PUBLISH_ENABLED, so an
@@ -62,11 +63,14 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Derive tags: `latest` for main plus the git SHA for traceability.
+      # The namespace is the account we just logged in as, not a hard-coded name: a
+      # guessed name (frankbria/ace-step) was refused with insufficient_scope. Because it
+      # comes from a secret, Actions masks it in the log as ***/ace-step.
       - name: Derive image tags
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: frankbria/ace-step
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/ace-step
           tags: |
             type=raw,value=latest
             type=sha,format=long
