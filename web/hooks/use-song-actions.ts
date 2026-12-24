@@ -14,6 +14,7 @@ import {
   type DownloadFormat,
 } from "@/lib/clips"
 import { submitRemaster } from "@/lib/editing"
+import { isSongActionComingSoon } from "@/lib/coming-soon"
 import {
   findSongAction,
   isSongActionLocked,
@@ -92,6 +93,9 @@ export function useSongActions(
 
   function handleAction(action: SongActionId) {
     const definition = findSongAction(action)
+
+    // A coming-soon tool's menu item is disabled; this stops any other entry point opening its modal.
+    if (isSongActionComingSoon(action)) return
 
     // US-26.2 AC2: reaching for a Pro feature on the free tier opens an upgrade
     // prompt — not an error, and not the silence a `disabled` menu item gave. The

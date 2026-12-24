@@ -158,6 +158,22 @@ class TestGenerateWithAVoice:
         job = await Job.get(resp.json()["job_id"])
         assert "voice_model_id" not in job.input_params
 
+    async def test_a_voice_says_coming_soon_while_editing_tools_are_off(self, settings, local_storage) -> None:
+        # Custom voices need the engine on this host, so a deployment without it refuses them before charging.
+        off = settings.model_copy(update={"editing_tools_enabled": False})
+        user = await make_user("soon@example.com", tier=PRO, credits_balance=10.0)
+        voice = await _make_voice(user)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(off)), base_url="http://testserver"
+        ) as client:
+            resp = await client.post(GENERATE_URL, json=_song(voice_model_id=str(voice.id)), headers=_auth(user, off))
+
+        assert resp.status_code == 503, resp.text
+        assert "coming soon" in resp.json()["detail"]
+        assert await Job.find_all().count() == 0
+        assert (await User.get(user.id)).credits_balance == 10.0
+
     async def test_an_unknown_voice_is_refused_without_charging(self, client, settings) -> None:
         user = await make_user("unknown@example.com", tier=PRO, credits_balance=10.0)
 
