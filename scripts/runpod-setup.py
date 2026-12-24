@@ -118,6 +118,14 @@ def build_download_script(models: tuple[str, ...] | list[str] = DEFAULT_MODELS) 
     unknown = sorted(set(models) - VALID_MODELS)
     if unknown:
         raise ValueError(f"Unknown model(s) {unknown}; choose from {sorted(VALID_MODELS)}.")
+    xl = sorted(m for m in models if m.startswith("xl-"))
+    if xl:
+        # Refused here, before a paid pod starts: ACE-Step's download map (MODEL_REPO_MAPPING) has no XL entries, so
+        # the server could never fetch them and the run would only fail after its whole wait.
+        raise ValueError(
+            f"{xl} can't be downloaded this way yet: ACE-Step's download map has no XL entries. "
+            "Use --download-cmd with a download that fetches them."
+        )
     exports = "".join(f"export {var}={ace_step_model_name(m)}; " for var, m in zip(_CONFIG_PATH_VARS, models))
     probe = "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/v1/stats', timeout=5)\""
     return (

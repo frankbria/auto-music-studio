@@ -224,6 +224,24 @@ def _merge_without_overwriting(source: str, destination: str) -> None:
             logger.warning("Not merging %s: the volume holds %s as a different kind of entry", src, dst)
 
 
+def require_model_volume(env) -> None:
+    """Refuse to start a serverless worker that has no network volume to keep its models on.
+
+    Without the volume, ``resolve_model_cache`` falls back to ``/workspace``, which on a serverless worker is container
+    disk, so ACE-Step would download several GB again on every cold start, billed each time. An ``HF_HOME`` set to
+    anything but the image default is an explicit choice and is trusted. This runs only in the serverless handler; a
+    pod runs the plain server and never comes here.
+    """
+    preset = env.get("HF_HOME")
+    if preset and preset != POD_MODEL_CACHE:
+        return
+    if not os.path.isdir(SERVERLESS_VOLUME_ROOT):
+        raise OSError(
+            f"no network volume is mounted at {SERVERLESS_VOLUME_ROOT}; attach the endpoint's volume, or the models "
+            "download again on every cold start"
+        )
+
+
 class HandlerError(Exception):
     """Raised when the handler cannot fulfil a request (mapped to a failed output)."""
 
@@ -276,6 +294,7 @@ def handler(event: dict) -> dict:
         {"status": "failed", "error": "...", "audio_urls": []}        on any failure
     """
     try:
+        require_model_volume(os.environ)
         started = start_api_server()
     except OSError as exc:
         # Linking the checkpoints onto the volume failed (missing or read-only mount).
