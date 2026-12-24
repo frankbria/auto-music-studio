@@ -13,6 +13,10 @@ flag is what ``POST /generate`` enforces (#807), through :data:`PRO_ONLY_MODELS`
 ``available`` says whether the configured engine can run a model. Where RunPod is the preferred engine, that is
 the models it has loaded (``ACEMUSIC_API_RUNPOD_MODELS``): ``POST /generate`` refuses any other there, so the
 selector shows them as coming soon. Anywhere else (local, staging) every model stays available, as before.
+
+It follows the configured preference, not the engine a song ends up on. Under ``local_first`` with the local engine
+down, a song falls back to RunPod and an unloaded model is refused there before any charge: that refusal is the
+backstop, so the picker offering it is not a bug.
 """
 
 from fastapi import APIRouter, Depends

@@ -167,6 +167,36 @@ describe("SettingsPage", () => {
     expect(screen.getByRole("option", { name: "Standard Model" })).toBeEnabled()
   })
 
+  it("marks a model the engine can't run as coming soon, even when it's the saved default", async () => {
+    // /api/v1/models says base isn't loaded on RunPod; a Pro account had saved it as its default.
+    const unavailable = MODELS.map((m) =>
+      m.key === "base" ? { ...m, available: false } : m
+    )
+    const inner = meFetch(
+      jsonRes({ ...PROFILE, subscription_tier: "pro", default_model: "base" })
+    )
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: unknown) =>
+        typeof url === "string" && url.includes("/api/models")
+          ? Promise.resolve(jsonRes({ models: unavailable }))
+          : inner(url)
+      )
+    )
+    renderPage()
+
+    const option = await screen.findByRole("option", {
+      name: "Standard Model (coming soon)",
+    })
+    expect(option).toBeDisabled()
+    // The saved value stays shown; Create resolves it to a model that runs.
+    expect(screen.getByLabelText("Default model")).toHaveValue("base")
+    // Availability, not the Pro badge, decides: the Pro model stays offered to a Pro account.
+    expect(
+      screen.getByRole("option", { name: "Latest Model (XL) (Pro)" })
+    ).toBeEnabled()
+  })
+
   it("disables the default-model select when the models list fails to load", async () => {
     // Route /api/models to a 500 so the dropdown can't populate; the select must
     // disable rather than show "No preference" over a still-set saved value.
