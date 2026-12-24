@@ -8,6 +8,8 @@ respx — no real RunPod account, pod, or GPU is ever touched.
 
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -39,6 +41,19 @@ def _page(volumes, next_cursor=None):
         "networkVolumes": volumes,
         "pagination": {"nextCursor": next_cursor, "hasNextPage": next_cursor is not None},
     }
+
+
+def _sse(*lines: str) -> str:
+    """A v2 pod-log SSE body: one ``id:`` and JSON ``data:`` event per container line."""
+    events = []
+    for i, line in enumerate(lines):
+        data = json.dumps({"ts": f"2026-12-24T15:40:{i:02d}Z", "source": "container", "line": line})
+        events.append(f"id: 2026-12-24T15:40:{i:02d}Z/{i:012d}\ndata: {data}\n\n")
+    return "".join(events)
+
+
+def _log_response(*lines: str) -> httpx.Response:
+    return httpx.Response(200, text=_sse(*lines), headers={"Content-Type": "text/event-stream"})
 
 
 def _client() -> "rp.RunPodRestClient":
@@ -76,6 +91,12 @@ class TestCostEstimate:
         assert large > small > 0
         # Linear in size at the published per-GB rate.
         assert large == pytest.approx(small * 2)
+
+    def test_uses_each_tiers_rate_and_the_higher_one_when_unknown(self):
+        # Catalogue prices read 24 Dec 2026: standard 0.09, high-performance 0.14 USD/GB/month.
+        assert rp.estimate_storage_cost_usd_per_month(30, "STANDARD") == pytest.approx(2.70)
+        assert rp.estimate_storage_cost_usd_per_month(30, "HIGH_PERFORMANCE") == pytest.approx(4.20)
+        assert rp.estimate_storage_cost_usd_per_month(30) == pytest.approx(4.20)
 
 
 class TestListVolumes:
@@ -147,6 +168,44 @@ class TestEnsureVolumeIdempotency:
         body = json.loads(sent.content)
         # v2 renamed dataCenterId -> dataCenter and rejects unknown fields with 422.
         assert body == {"name": "ace-step-models", "size": 100, "dataCenter": "EU-RO-1"}
+
+    @respx.mock
+    def test_sends_the_volume_type_when_given(self):
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([])))
+        create_route = respx.post(VOLUMES_URL).mock(return_value=httpx.Response(201, json={"id": "vol-new"}))
+
+        rp.ensure_volume(_client(), name="w", size_gb=30, data_center_id="US-KS-2", volume_type="STANDARD")
+
+        assert json.loads(create_route.calls.last.request.content) == {
+            "name": "w",
+            "size": 30,
+            "dataCenter": "US-KS-2",
+            "type": "STANDARD",
+        }
+
+    @respx.mock
+    def test_a_same_named_volume_in_another_data_center_is_not_reused(self):
+        # A pod can only mount a volume in its own data center, so reusing this one would fail at pod creation.
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
+        create_route = respx.post(VOLUMES_URL).mock(return_value=httpx.Response(201, json={"id": "vol-ks"}))
+
+        volume, created = rp.ensure_volume(_client(), name="ace-step-models", size_gb=30, data_center_id="US-KS-2")
+
+        assert created is True
+        assert volume["id"] == "vol-ks"
+        assert create_route.called
+
+    @respx.mock
+    def test_an_existing_volume_of_another_tier_is_refused_not_reused(self):
+        high = dict(EXISTING_VOLUME, type="HIGH_PERFORMANCE")
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([high])))
+        create_route = respx.post(VOLUMES_URL).mock(return_value=httpx.Response(201, json={}))
+
+        with pytest.raises(rp.RunPodRestError, match="tier can't be changed"):
+            rp.ensure_volume(
+                _client(), name="ace-step-models", size_gb=30, data_center_id="EU-RO-1", volume_type="STANDARD"
+            )
+        assert not create_route.called
 
 
 class TestPodPayload:
@@ -229,8 +288,9 @@ class TestDryRun:
 
 class TestFullLifecycle:
     @respx.mock
-    def test_provisions_volume_then_terminates_pod_without_deleting_volume(self, capsys):
-        # Volume absent -> created; pod provisions, runs, exits; pod is terminated.
+    def test_provisions_volume_then_terminates_pod_on_the_ready_line(self, capsys):
+        # Volume absent -> created; the pod's log reaches the ready line while the pod is still RUNNING (RunPod
+        # restarts the finished container); the pod is terminated without waiting for EXITED.
         respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([])))
         respx.post(VOLUMES_URL).mock(
             return_value=httpx.Response(201, json={"id": "vol-new", "name": "ace-step-models"})
@@ -238,11 +298,13 @@ class TestFullLifecycle:
         create_pod = respx.post(PODS_URL).mock(
             return_value=httpx.Response(201, json={"id": "pod-1", "status": "PROVISIONING"})
         )
+        respx.get(f"{PODS_URL}/pod-1/logs").mock(
+            return_value=_log_response(
+                "Downloading main model...", "weights check: vae/... 337431388 bytes", "ACE_STEP_WEIGHTS_READY"
+            )
+        )
         get_pod_route = respx.get(f"{PODS_URL}/pod-1").mock(
-            side_effect=[
-                httpx.Response(200, json={"id": "pod-1", "status": "RUNNING"}),
-                httpx.Response(200, json={"id": "pod-1", "status": "EXITED"}),
-            ]
+            return_value=httpx.Response(200, json={"id": "pod-1", "status": "RUNNING"})
         )
         terminate_route = respx.delete(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(204))
         # A volume-DELETE would violate "volume persists after the pod stops".
@@ -252,7 +314,7 @@ class TestFullLifecycle:
 
         assert rc == 0
         assert json.loads(create_pod.calls.last.request.content)["mounts"]["network"][0]["volumeId"] == "vol-new"
-        assert get_pod_route.call_count == 2
+        assert not get_pod_route.called
         assert terminate_route.called
         # AC2: the volume is never deleted.
         assert not volume_delete.called
@@ -260,9 +322,27 @@ class TestFullLifecycle:
         assert "ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID=vol-new" in out
 
     @respx.mock
+    def test_the_failure_line_fails_and_terminates_pod(self, capsys):
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
+        respx.post(PODS_URL).mock(return_value=httpx.Response(201, json={"id": "pod-1"}))
+        respx.get(f"{PODS_URL}/pod-1/logs").mock(
+            return_value=_log_response("ACE_STEP_WEIGHTS_FAILED: missing or too small: vae/x (-1 bytes)")
+        )
+        terminate_route = respx.delete(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(204))
+
+        rc = _run(_client())
+
+        assert rc == 1
+        assert terminate_route.called
+        captured = capsys.readouterr()
+        assert "missing or too small: vae/x" in captured.err
+        assert "ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID" not in captured.out
+
+    @respx.mock
     def test_pod_error_status_fails_and_terminates_pod(self, capsys):
         respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
         respx.post(PODS_URL).mock(return_value=httpx.Response(201, json={"id": "pod-1"}))
+        respx.get(f"{PODS_URL}/pod-1/logs").mock(return_value=_log_response("starting"))
         respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"id": "pod-1", "status": "ERROR"}))
         terminate_route = respx.delete(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(204))
 
@@ -275,10 +355,23 @@ class TestFullLifecycle:
         assert "ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID" not in captured.out
 
     @respx.mock
+    def test_a_pod_that_exits_without_the_ready_line_fails(self, capsys):
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
+        respx.post(PODS_URL).mock(return_value=httpx.Response(201, json={"id": "pod-1"}))
+        respx.get(f"{PODS_URL}/pod-1/logs").mock(return_value=_log_response("starting"))
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "EXITED"}))
+        terminate_route = respx.delete(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(204))
+
+        rc = _run(_client())
+
+        assert rc == 1
+        assert terminate_route.called
+        assert "without printing ACE_STEP_WEIGHTS_READY" in capsys.readouterr().err
+
+    @respx.mock
     def test_timeout_terminates_pod_and_fails(self):
         respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
         respx.post(PODS_URL).mock(return_value=httpx.Response(201, json={"id": "pod-1"}))
-        # Pod never reaches a terminal status -> wait times out.
         respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "RUNNING"}))
         terminate_route = respx.delete(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(204))
 
@@ -309,7 +402,7 @@ class TestFullLifecycle:
     def test_terminate_failure_is_a_warning_not_a_crash(self, capsys):
         respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
         respx.post(PODS_URL).mock(return_value=httpx.Response(201, json={"id": "pod-1"}))
-        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "EXITED"}))
+        respx.get(f"{PODS_URL}/pod-1/logs").mock(return_value=_log_response("ACE_STEP_WEIGHTS_READY"))
         respx.delete(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(500, json={"title": "boom", "status": 500}))
 
         rc = _run(_client())
@@ -356,14 +449,26 @@ class TestCliParsing:
     def test_models_default_to_turbo(self):
         assert rp.parse_args([]).models == "turbo"
 
+    def test_the_wait_is_capped_well_below_an_hour_by_default(self):
+        # The pod bills until terminated; a bad run must not bill a full hour again.
+        assert rp.parse_args([]).timeout == 1800.0
+
+    def test_volume_type(self):
+        assert rp.parse_args([]).volume_type is None
+        assert rp.parse_args(["--volume-type", "STANDARD"]).volume_type == "STANDARD"
+        with pytest.raises(SystemExit):
+            rp.parse_args(["--volume-type", "FAST"])
+
 
 class TestDownloadScript:
     """The one-shot download must leave the models on the volume, not the pod's own disk."""
 
-    def test_links_ace_steps_checkpoints_onto_the_volume_before_starting(self):
+    MAIN_DOWNLOAD = "uv run acestep-download --dir /workspace/models/checkpoints;"
+
+    def test_links_ace_steps_checkpoints_onto_the_volume_before_downloading(self):
         script = rp.build_download_script()
         link = script.index("ln -s /workspace/models/checkpoints checkpoints")
-        assert link < script.index("uv run acestep-api")
+        assert link < script.index(self.MAIN_DOWNLOAD)
 
     def test_names_each_model_by_its_ace_step_directory_in_slot_order(self):
         script = rp.build_download_script(["turbo", "base"])
@@ -371,10 +476,40 @@ class TestDownloadScript:
         assert "export ACESTEP_CONFIG_PATH2=acestep-v15-base;" in script
         assert "ACESTEP_CONFIG_PATH3" not in script
 
-    def test_probes_readiness_without_curl(self):
-        # The worker image installs git only; curl may be absent, which would fail every run after 30 minutes.
-        assert "curl" not in rp.build_download_script()
-        assert "urllib.request.urlopen('http://localhost:8001/v1/stats'" in rp.build_download_script()
+    def test_downloads_with_ace_steps_own_downloader_not_the_lazy_server(self):
+        # 24 Dec 2026: acestep-api loads models on the first request, so its health check passed with no weights.
+        script = rp.build_download_script()
+        assert self.MAIN_DOWNLOAD in script
+        assert "acestep-api" not in script
+        assert "/v1/stats" not in script
+
+    def test_turbo_alone_needs_only_the_main_download(self):
+        # The main repo holds the turbo DiT; a separate turbo download would be a wasted second copy.
+        assert "--model" not in rp.build_download_script(["turbo"])
+
+    def test_each_other_model_is_downloaded_after_the_main_one(self):
+        script = rp.build_download_script(["turbo", "sft"])
+        extra = "uv run acestep-download --model acestep-v15-sft --skip-main --dir /workspace/models/checkpoints"
+        assert script.index(self.MAIN_DOWNLOAD) < script.index(extra)
+
+    def test_never_forces_a_download_so_a_restarted_container_downloads_nothing_twice(self):
+        # RunPod restarts the container after it exits; ACE-Step's downloader skips what is on the volume unless forced.
+        assert "--force" not in rp.build_download_script(["turbo", "base"])
+
+    def test_a_failed_download_prints_the_failure_line_and_stops(self):
+        script = rp.build_download_script(["turbo", "base"])
+        assert 'then echo "ACE_STEP_WEIGHTS_FAILED: download of the main model failed"; exit 1; fi;' in script
+        assert 'then echo "ACE_STEP_WEIGHTS_FAILED: download of acestep-v15-base failed"; exit 1; fi;' in script
+
+    def test_prints_ready_only_after_the_weights_check_as_the_last_step(self):
+        script = rp.build_download_script()
+        check = script.index('python -c "')
+        assert script.index(self.MAIN_DOWNLOAD) < check
+        assert script.rstrip().endswith("echo ACE_STEP_WEIGHTS_READY")
+        # set -e: a failing check (exit 1) stops the script before the ready line.
+        assert script.startswith("set -e;")
+        assert script.count("ACE_STEP_WEIGHTS_READY") == 1
+        assert rp.build_weights_check(["turbo"]) in script
 
     @pytest.mark.parametrize(
         "models", [[], ["turbo", "base", "sft", "xl-base"], ["turbo", "huge"], ["xl-turbo"], ["turbo", "xl-base"]]
@@ -396,3 +531,192 @@ class TestDownloadScript:
             assert rp.main(["--models", "turbo,xl-turbo", "--yes"]) == 2
             assert not route.called
         assert "download map has no XL entries" in capsys.readouterr().err
+
+
+class TestWeightsCheck:
+    """The check the pod runs before the ready line, run here for real against sparse files of chosen sizes."""
+
+    TURBO_FILES = {
+        "vae/diffusion_pytorch_model.safetensors": 337_431_388,
+        "Qwen3-Embedding-0.6B/model.safetensors": 1_191_586_416,
+        "acestep-5Hz-lm-1.7B/model.safetensors": 3_708_521_528,
+        "acestep-v15-turbo/model.safetensors": 4_787_825_604,
+    }
+
+    @staticmethod
+    def _lay_out(root: Path, files: dict[str, int]) -> None:
+        for rel, size in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("wb") as f:
+                f.truncate(size)  # sparse: no disk used
+
+    @staticmethod
+    def _check(models, root: Path) -> subprocess.CompletedProcess:
+        code = rp.build_weights_check(models, str(root))
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+
+    def test_expects_the_main_files_and_each_models_dit(self):
+        assert set(rp.expected_weight_files(["turbo"])) == set(self.TURBO_FILES)
+        assert "acestep-v15-base/model.safetensors" in rp.expected_weight_files(["turbo", "base"])
+
+    def test_floors_sit_just_below_the_real_sizes(self):
+        floors = rp.expected_weight_files(["turbo"])
+        for rel, real in self.TURBO_FILES.items():
+            assert 0.9 * real < floors[rel] < real
+
+    def test_passes_when_every_file_is_full_size(self, tmp_path):
+        self._lay_out(tmp_path, self.TURBO_FILES)
+        result = self._check(["turbo"], tmp_path)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ACE_STEP_WEIGHTS_FAILED" not in result.stdout
+        assert "weights check: acestep-v15-turbo/model.safetensors 4787825604 bytes" in result.stdout
+
+    def test_a_cut_off_file_fails_with_the_failure_line(self, tmp_path):
+        self._lay_out(tmp_path, dict(self.TURBO_FILES, **{"acestep-5Hz-lm-1.7B/model.safetensors": 1_000_000}))
+        result = self._check(["turbo"], tmp_path)
+        assert result.returncode == 1
+        failure = [line for line in result.stdout.splitlines() if line.startswith("ACE_STEP_WEIGHTS_FAILED")]
+        assert len(failure) == 1
+        assert "acestep-5Hz-lm-1.7B/model.safetensors (1000000 bytes" in failure[0]
+        assert rp.classify_log_line(failure[0]) == "failed"
+
+    def test_a_missing_file_fails(self, tmp_path):
+        files = dict(self.TURBO_FILES)
+        del files["vae/diffusion_pytorch_model.safetensors"]
+        self._lay_out(tmp_path, files)
+        result = self._check(["turbo"], tmp_path)
+        assert result.returncode == 1
+        assert "vae/diffusion_pytorch_model.safetensors (-1 bytes" in result.stdout
+
+    def test_an_empty_volume_fails(self, tmp_path):
+        # The 24 Dec 2026 run: nothing was downloaded, yet READY was printed.
+        result = self._check(["turbo"], tmp_path)
+        assert result.returncode == 1
+        assert "ACE_STEP_WEIGHTS_FAILED" in result.stdout
+
+    def test_a_second_model_must_be_there_too(self, tmp_path):
+        self._lay_out(tmp_path, self.TURBO_FILES)
+        result = self._check(["turbo", "base"], tmp_path)
+        assert result.returncode == 1
+        assert "acestep-v15-base/model.safetensors" in result.stdout
+
+    @pytest.mark.parametrize("full", [True, False])
+    def test_the_commands_last_steps_run_through_bash(self, tmp_path, monkeypatch, full):
+        # The real command's tail (the check, then the ready line), quoting and `set -e` included: READY comes out
+        # only when the check passes.
+        monkeypatch.setattr(rp, "VOLUME_CHECKPOINTS_DIR", str(tmp_path))
+        if full:
+            self._lay_out(tmp_path, self.TURBO_FILES)
+        script = rp.build_download_script(["turbo"])
+        tail = script[script.index('python -c "') :].replace("python -c", f"{sys.executable} -c", 1)
+        result = subprocess.run(["bash", "-c", f"set -e; {tail}"], capture_output=True, text=True, timeout=30)
+        lines = result.stdout.splitlines()
+        if full:
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert lines[-1] == "ACE_STEP_WEIGHTS_READY"
+        else:
+            assert result.returncode == 1
+            assert "ACE_STEP_WEIGHTS_READY" not in lines
+            assert rp.classify_log_line(lines[-1]) == "failed"
+
+    def test_uses_no_double_quotes_so_it_fits_the_shell_command(self):
+        assert '"' not in rp.build_weights_check(["turbo", "base"])
+
+
+class TestClassifyLogLine:
+    @pytest.mark.parametrize("line", ["ACE_STEP_WEIGHTS_READY", "  ACE_STEP_WEIGHTS_READY  "])
+    def test_ready(self, line):
+        assert rp.classify_log_line(line) == "ready"
+
+    def test_failed(self):
+        assert rp.classify_log_line("ACE_STEP_WEIGHTS_FAILED: download of the main model failed") == "failed"
+
+    @pytest.mark.parametrize("line", ["+ echo ACE_STEP_WEIGHTS_READY", "Downloading...", ""])
+    def test_other_lines_are_not_an_outcome(self, line):
+        assert rp.classify_log_line(line) is None
+
+
+class _Clock:
+    """A fake monotonic clock that advances ``step`` seconds per read."""
+
+    def __init__(self, step: float = 1.0) -> None:
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+class TestWaitForDownload:
+    LOGS_URL = f"{PODS_URL}/pod-1/logs"
+
+    def _wait(self, timeout=100.0, clock=None):
+        return rp.wait_for_download(
+            _client(), "pod-1", timeout=timeout, poll_interval=0.0, sleep=lambda s: None, clock=clock or _Clock()
+        )
+
+    @respx.mock
+    def test_ends_on_the_ready_line_even_while_the_pod_runs_on(self):
+        respx.get(self.LOGS_URL).mock(return_value=_log_response("Downloading", "ACE_STEP_WEIGHTS_READY"))
+        status = respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "RUNNING"}))
+
+        assert self._wait() == ("ready", "ACE_STEP_WEIGHTS_READY")
+        assert not status.called
+
+    @respx.mock
+    def test_ends_on_the_failure_line(self):
+        respx.get(self.LOGS_URL).mock(return_value=_log_response("ACE_STEP_WEIGHTS_FAILED: download of x failed"))
+        assert self._wait() == ("failed", "ACE_STEP_WEIGHTS_FAILED: download of x failed")
+
+    @respx.mock
+    def test_reads_the_container_log_and_resumes_after_the_last_line_seen(self):
+        logs = respx.get(self.LOGS_URL).mock(
+            side_effect=[_log_response("Downloading main model"), _log_response("ACE_STEP_WEIGHTS_READY")]
+        )
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "RUNNING"}))
+
+        assert self._wait()[0] == "ready"
+        first, second = logs.calls[0].request, logs.calls[1].request
+        assert first.url.params["source"] == "container"
+        assert "Last-Event-ID" not in first.headers
+        assert second.headers["Last-Event-ID"] == "2026-12-24T15:40:00Z/000000000000"
+        assert second.headers["Authorization"] == "Bearer rp-key"
+
+    @respx.mock
+    def test_times_out_when_neither_line_comes(self):
+        respx.get(self.LOGS_URL).mock(return_value=_log_response("still downloading"))
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "RUNNING"}))
+
+        assert self._wait(timeout=10.0) == ("timeout", "")
+
+    @respx.mock
+    def test_a_log_that_never_stops_still_times_out(self):
+        # A chatty download must not hold the wait past its deadline.
+        respx.get(self.LOGS_URL).mock(return_value=_log_response(*[f"progress {i}" for i in range(50)]))
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "RUNNING"}))
+
+        assert self._wait(timeout=10.0) == ("timeout", "")
+
+    @respx.mock
+    def test_an_unreadable_log_falls_back_to_status_checks(self, capsys):
+        respx.get(self.LOGS_URL).mock(return_value=httpx.Response(404, json={"title": "Not Found", "status": 404}))
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "ERROR"}))
+
+        assert self._wait() == ("failed", "pod status ERROR")
+        assert "pod log not readable yet" in capsys.readouterr().out
+
+    @respx.mock
+    def test_a_pod_that_stopped_is_read_once_more_before_giving_up(self):
+        respx.get(self.LOGS_URL).mock(side_effect=[_log_response("working"), _log_response("ACE_STEP_WEIGHTS_READY")])
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "EXITED"}))
+
+        assert self._wait()[0] == "ready"
+
+    @respx.mock
+    def test_a_pod_that_stopped_without_either_line_has_ended(self):
+        respx.get(self.LOGS_URL).mock(return_value=_log_response("working"))
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "EXITED"}))
+
+        assert self._wait() == ("ended", "EXITED")

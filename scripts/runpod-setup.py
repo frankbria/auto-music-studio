@@ -14,13 +14,16 @@ populates it with weights so every future worker downloads nothing on cold start
   1. Find-or-create the Network Volume (idempotent — safe to re-run).
   2. Spin up a *temporary* GPU pod from the US-11.3 image with the volume mounted,
      running a one-shot command that downloads the ACE-Step-1.5 weights into the
-     volume, then exits.
-  3. Poll the pod until that command finishes, then terminate the pod.
+     volume, checks every expected weight file is there at a plausible size, and
+     prints ``ACE_STEP_WEIGHTS_READY`` (or a line starting ``ACE_STEP_WEIGHTS_FAILED``).
+  3. Read the pod's log until one of those two lines appears (or ``--timeout``
+     passes), then terminate the pod. RunPod restarts a container that exits, so
+     the pod never reaches EXITED on its own: the log line is the end signal.
   4. Print the volume id to configure as ``ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID``.
 
 The volume PERSISTS after the temporary pod is gone (that is the whole point); the
 script never deletes a volume. Re-running it detects the existing volume by name
-and reuses it instead of creating a duplicate.
+and data center and reuses it instead of creating a duplicate.
 
 PREREQUISITES
 =============
@@ -46,17 +49,20 @@ and verify it via ``GET /api/v1/compute/remote/volume``.
 
 NOTE ON THE WEIGHT-DOWNLOAD COMMAND
 ===================================
-The default ``--download-cmd`` warms the Hugging Face cache on the volume by
-starting the ACE-Step API server (which downloads weights into ``HF_HOME`` on
-first load) and exiting once it reports healthy. Depending on how the published
-image fetches weights you may need to override ``--download-cmd`` with the exact
-download invocation for your image. The live download requires a paid GPU pod and
-cannot be exercised in CI; ``--dry-run`` prints the full plan without spending.
+The default command runs ACE-Step's own downloader (``acestep-download``) into
+``models/checkpoints`` on the volume. It skips models already there, so a restart
+of the container (or a re-run of this script) downloads nothing twice. The
+ACE-Step API server is NOT used: it loads models lazily, on the first request,
+so a healthy server proves nothing about the weights. A ``--download-cmd``
+override must print the same two marker lines, or the wait runs to ``--timeout``.
+The live download requires a paid GPU pod and cannot be exercised in CI;
+``--dry-run`` prints the full plan without spending.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -84,10 +90,11 @@ VOLUME_MOUNT_PATH = "/workspace"
 # volume, not here, so this only needs to fit the image + runtime).
 CONTAINER_DISK_GB = 50
 
-# Approximate RunPod network-volume storage rate (USD per GB per month). Published
-# pricing changes; this is a planning estimate shown before any spend, not a quote.
-# Last verified: 2026-06-16.
-STORAGE_RATE_USD_PER_GB_MONTH = 0.07
+# RunPod network-volume storage rates (USD per GB per month) by tier, from GET /v2/catalog/datacenters
+# (networkVolumePrice), the same in every data center that offers the tier. Pricing changes; this is a planning
+# estimate shown before any spend, not a quote. Last verified: 2026-12-24. Some data centers offer only one tier
+# (CA-MTL-1: HIGH_PERFORMANCE only), and without --volume-type RunPod uses the data center's default.
+STORAGE_RATES_USD_PER_GB_MONTH = {"STANDARD": 0.09, "HIGH_PERFORMANCE": 0.14}
 
 # v2 pod ``status`` values that mean the one-shot download command has finished
 # (``ERROR`` = it finished badly). Other v2 statuses are PROVISIONING, STARTING, RUNNING.
@@ -100,18 +107,68 @@ DEFAULT_MODELS = ("turbo",)
 _CONFIG_PATH_VARS = ("ACESTEP_CONFIG_PATH", "ACESTEP_CONFIG_PATH2", "ACESTEP_CONFIG_PATH3")
 
 
+# The download command's last line: exactly this on success, or a line starting with the failure marker. The wait
+# reads the pod's log for them (see wait_for_download).
+READY_MARKER = "ACE_STEP_WEIGHTS_READY"
+FAILED_MARKER = "ACE_STEP_WEIGHTS_FAILED"
+
+# Where the pod puts ACE-Step's checkpoints: on the volume, beside the HF cache, where the worker links them too.
+VOLUME_CHECKPOINTS_DIR = f"{VOLUME_MOUNT_PATH}/models/checkpoints"
+
+# The smallest size each weight file may have, about 95% of its size on Hugging Face (ACE-Step/Ace-Step1.5 and the
+# sub-model repos, read 24 Dec 2026), so a missing or cut-off file fails the check. The main repo holds the VAE, the
+# text encoder, the default 1.7B LM and the turbo DiT; every 2B DiT (turbo, base, sft) is 4,787,825,604 bytes.
+_SHARED_WEIGHT_FLOORS = {
+    "vae/diffusion_pytorch_model.safetensors": 320_000_000,  # 337,431,388
+    "Qwen3-Embedding-0.6B/model.safetensors": 1_130_000_000,  # 1,191,586,416
+    "acestep-5Hz-lm-1.7B/model.safetensors": 3_520_000_000,  # 3,708,521,528
+}
+_DIT_WEIGHT_FLOOR = 4_540_000_000
+# The DiT that ACE-Step's main download already contains; any other model is a separate download.
+_MAIN_DIT = "acestep-v15-turbo"
+
+
+def expected_weight_files(models: tuple[str, ...] | list[str]) -> dict[str, int]:
+    """Each weight file the volume must hold for ``models`` (relative to the checkpoints folder), with its floor."""
+    files = dict(_SHARED_WEIGHT_FLOORS)
+    for model in models:
+        files[f"{ace_step_model_name(model)}/model.safetensors"] = _DIT_WEIGHT_FLOOR
+    return files
+
+
+def build_weights_check(models: tuple[str, ...] | list[str], checkpoints_dir: str = VOLUME_CHECKPOINTS_DIR) -> str:
+    """Python source (one line, for ``python -c``) that checks the weight files and exits 1 if any is short.
+
+    It prints each file's size, then on a shortfall one ``ACE_STEP_WEIGHTS_FAILED`` line naming every missing or
+    too-small file. It uses single quotes only, so it can sit inside double quotes in the shell command.
+    """
+    need = expected_weight_files(models)
+    return (
+        "import os, sys; "
+        f"d = {checkpoints_dir!r}; "
+        f"need = {need!r}; "
+        "sizes = {p: (os.path.getsize(os.path.join(d, p)) if os.path.isfile(os.path.join(d, p)) else -1) "
+        "for p in need}; "
+        "[print('weights check: %s %d bytes' % (p, s)) for p, s in sizes.items()]; "
+        "bad = ['%s (%d bytes, want at least %d)' % (p, s, need[p]) for p, s in sizes.items() if s < need[p]]; "
+        f"print('{FAILED_MARKER}: missing or too small: ' + '; '.join(bad)) if bad else None; "
+        "sys.exit(1 if bad else 0)"
+    )
+
+
 def build_download_script(models: tuple[str, ...] | list[str] = DEFAULT_MODELS) -> str:
     """The default one-shot download, run in the temporary pod via ``bash -lc``.
 
-    It starts the ACE-Step API, which downloads every model it is configured to load, waits until the server is
-    healthy, then exits so the pod stops. ACE-Step keeps model files in ``<project>/checkpoints`` with no setting to
-    move them, so that folder is first linked onto the volume (``models/checkpoints``, where the worker links it too);
-    otherwise they would land on the pod's own disk and vanish with it.
+    It runs ACE-Step's own downloader (``acestep-download``): the main model (VAE, text encoder, LM and the turbo
+    DiT), then each other DiT asked for. The downloader skips what is already on the volume, so when RunPod restarts
+    the container after it exits, the second run downloads nothing. ACE-Step keeps model files in
+    ``<project>/checkpoints`` with no setting to move them, so that folder is first linked onto the volume
+    (``models/checkpoints``, where the worker links it too); otherwise they would land on the pod's own disk.
 
-    Crucially, this FAILS LOUDLY: if the server never becomes healthy (bad image, crash, OOM, or a failed weight
-    download) the loop falls through with ``ready=0`` and the script exits non-zero *without* printing the success
-    marker, so a pod that never populated the volume is not mistaken for a successful run. The probe uses Python
-    rather than curl, which the worker image doesn't install.
+    It FAILS LOUDLY: a failed download, or any weight file missing or smaller than its floor, prints a line starting
+    ``ACE_STEP_WEIGHTS_FAILED`` and exits 1. ``ACE_STEP_WEIGHTS_READY`` is printed only after the size check passes.
+    The ACE-Step API server is not started: it loads models on the first request, so its health says nothing about
+    the weights (the cause of the false READY on 24 Dec 2026).
     """
     if not 1 <= len(models) <= len(_CONFIG_PATH_VARS):
         raise ValueError("Give one to three models: an ACE-Step server loads at most three.")
@@ -126,26 +183,29 @@ def build_download_script(models: tuple[str, ...] | list[str] = DEFAULT_MODELS) 
             f"{xl} can't be downloaded this way yet: ACE-Step's download map has no XL entries. "
             "Use --download-cmd with a download that fetches them."
         )
-    exports = "".join(f"export {var}={ace_step_model_name(m)}; " for var, m in zip(_CONFIG_PATH_VARS, models))
-    probe = "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/v1/stats', timeout=5)\""
+    dirs = [ace_step_model_name(m) for m in models]
+    exports = "".join(f"export {var}={name}; " for var, name in zip(_CONFIG_PATH_VARS, dirs))
+    ckpt = VOLUME_CHECKPOINTS_DIR
+    extra = "".join(
+        f"if ! uv run acestep-download --model {name} --skip-main --dir {ckpt}; then "
+        f'echo "{FAILED_MARKER}: download of {name} failed"; exit 1; fi; '
+        for name in dirs
+        if name != _MAIN_DIT
+    )
     return (
         "set -e; "
         "export HF_HOME=/workspace/models/.cache; "
-        'mkdir -p "$HF_HOME" /workspace/models/checkpoints; '
+        f'mkdir -p "$HF_HOME" {ckpt}; '
         f"{exports}"
         "cd /app/ACE-Step-1.5; "
         "if [ ! -L checkpoints ]; then "
-        "if [ -d checkpoints ]; then cp -an checkpoints/. /workspace/models/checkpoints/; rm -rf checkpoints; fi; "
-        "ln -s /workspace/models/checkpoints checkpoints; fi; "
-        "uv run acestep-api & SERVER_PID=$!; "
-        "ready=0; "
-        "for i in $(seq 1 180); do "
-        f"if {probe} >/dev/null 2>&1; then ready=1; break; fi; "
-        "sleep 10; "
-        "done; "
-        'kill "$SERVER_PID" 2>/dev/null || true; '
-        'if [ "$ready" -ne 1 ]; then echo "ACE_STEP_WEIGHTS_FAILED: server never became healthy" >&2; exit 1; fi; '
-        "echo ACE_STEP_WEIGHTS_READY"
+        f"if [ -d checkpoints ]; then cp -an checkpoints/. {ckpt}/; rm -rf checkpoints; fi; "
+        f"ln -s {ckpt} checkpoints; fi; "
+        f"if ! uv run acestep-download --dir {ckpt}; then "
+        f'echo "{FAILED_MARKER}: download of the main model failed"; exit 1; fi; '
+        f"{extra}"
+        f'python -c "{build_weights_check(models, ckpt)}"; '
+        f"echo {READY_MARKER}"
     )
 
 
@@ -174,6 +234,17 @@ def _problem_detail(response: httpx.Response) -> str:
     if isinstance(errors, list):
         parts.extend(str(e) for e in errors)
     return "; ".join(parts) or str(body)[:200]
+
+
+def _log_event_line(data: str) -> str:
+    """The log line of one SSE ``data:`` payload (``{"ts", "source", "line"}``); the raw text if it isn't JSON."""
+    try:
+        event = json.loads(data)
+    except ValueError:
+        return data
+    if isinstance(event, dict) and isinstance(event.get("line"), str):
+        return event["line"]
+    return data
 
 
 class RunPodRestClient:
@@ -233,10 +304,15 @@ class RunPodRestClient:
             params = {"cursor": cursor}
         raise RunPodRestError(f"RunPod API GET /network-volumes exceeded {_MAX_LIST_PAGES} pages")
 
-    def create_network_volume(self, name: str, size_gb: int, data_center_id: str) -> dict:
-        result = self._request(
-            "POST", "/network-volumes", json_body={"name": name, "size": size_gb, "dataCenter": data_center_id}
-        )
+    def create_network_volume(
+        self, name: str, size_gb: int, data_center_id: str, volume_type: str | None = None
+    ) -> dict:
+        """Create a volume. ``volume_type`` (``STANDARD`` or ``HIGH_PERFORMANCE``) is sent only when given; without
+        it RunPod uses the data center's default tier. The tier can't be changed after creation."""
+        body: dict = {"name": name, "size": size_gb, "dataCenter": data_center_id}
+        if volume_type:
+            body["type"] = volume_type
+        result = self._request("POST", "/network-volumes", json_body=body)
         return result if isinstance(result, dict) else {}
 
     def create_pod(self, payload: dict) -> dict:
@@ -247,6 +323,38 @@ class RunPodRestClient:
         result = self._request("GET", f"/pods/{pod_id}")
         return result if isinstance(result, dict) else {}
 
+    def pod_log_lines(self, pod_id: str, last_event_id: str | None = None, read_timeout: float = 30.0):
+        """Yield ``(event_id, line)`` for each container log line of the pod (``GET /pods/{id}/logs``, SSE).
+
+        The stream replays the log from the start, or from just after ``last_event_id`` when given (RunPod's
+        resumable reconnect). It ends when RunPod closes it or when no line arrives within ``read_timeout`` seconds;
+        the caller reconnects. A non-2xx answer or a transport error raises ``RunPodRestError``.
+        """
+        headers = dict(self._headers, Accept="text/event-stream")
+        if last_event_id:
+            headers["Last-Event-ID"] = last_event_id
+        path = f"/pods/{pod_id}/logs"
+        timeout = httpx.Timeout(self._timeout, read=read_timeout)
+        event_id = None
+        try:
+            with httpx.stream(
+                "GET", f"{self.base_url}{path}", headers=headers, params={"source": "container"}, timeout=timeout
+            ) as response:
+                if response.is_error:
+                    response.read()
+                    raise RunPodRestError(
+                        f"RunPod API GET {path} failed: HTTP {response.status_code}: {_problem_detail(response)}"
+                    )
+                for raw in response.iter_lines():
+                    if raw.startswith("id:"):
+                        event_id = raw[3:].strip()
+                    elif raw.startswith("data:"):
+                        yield event_id, _log_event_line(raw[5:].strip())
+        except httpx.ReadTimeout:
+            return  # quiet for read_timeout seconds: the caller checks the pod and reconnects
+        except httpx.HTTPError as exc:
+            raise RunPodRestError(f"RunPod API GET {path} failed: {exc}") from exc
+
     def terminate_pod(self, pod_id: str) -> None:
         """Permanently delete the pod (204). Detaches, never deletes, a network volume.
 
@@ -256,29 +364,45 @@ class RunPodRestClient:
         self._request("DELETE", f"/pods/{pod_id}")
 
 
-def estimate_storage_cost_usd_per_month(size_gb: int) -> float:
-    """Approximate monthly storage cost for a network volume of ``size_gb``."""
-    return size_gb * STORAGE_RATE_USD_PER_GB_MONTH
+def estimate_storage_cost_usd_per_month(size_gb: int, volume_type: str | None = None) -> float:
+    """Approximate monthly storage cost for a network volume of ``size_gb`` in tier ``volume_type``.
+
+    With no tier given, the higher (high-performance) rate, since the data center's default may be that tier.
+    """
+    return size_gb * STORAGE_RATES_USD_PER_GB_MONTH[volume_type or "HIGH_PERFORMANCE"]
 
 
-def find_volume_by_name(client: RunPodRestClient, name: str) -> dict | None:
-    """Return the first existing volume with ``name``, or ``None`` (idempotency check)."""
+def find_volume_by_name(client: RunPodRestClient, name: str, data_center_id: str | None = None) -> dict | None:
+    """Return the first existing volume with ``name`` (in ``data_center_id`` when given), or ``None``."""
     for volume in client.list_network_volumes():
-        if volume.get("name") == name:
+        if volume.get("name") != name:
+            continue
+        if data_center_id is None or volume.get("dataCenter") == data_center_id:
             return volume
     return None
 
 
-def ensure_volume(client: RunPodRestClient, name: str, size_gb: int, data_center_id: str) -> tuple[dict, bool]:
-    """Find-or-create the named volume. Returns ``(volume, created)``.
+def ensure_volume(
+    client: RunPodRestClient, name: str, size_gb: int, data_center_id: str, volume_type: str | None = None
+) -> tuple[dict, bool]:
+    """Find-or-create the named volume in ``data_center_id``. Returns ``(volume, created)``.
 
-    Idempotent: an existing volume with the same name is reused (never duplicated),
-    so re-running the setup script is safe.
+    Idempotent: an existing volume with the same name in the same data center is reused (never duplicated), so
+    re-running the setup script is safe. One in another data center is not reused: a pod can only mount a volume in
+    its own data center. A reused volume whose tier differs from ``volume_type`` is refused rather than silently
+    used, since the tier can't be changed.
     """
-    existing = find_volume_by_name(client, name)
+    existing = find_volume_by_name(client, name, data_center_id)
     if existing is not None:
+        if volume_type and existing.get("type") and existing["type"] != volume_type:
+            raise RunPodRestError(
+                f"Volume {name!r} ({existing.get('id')}) in {data_center_id} is {existing['type']}, not {volume_type}; "
+                "a volume's tier can't be changed. Delete it or pass a different --volume-name."
+            )
         return existing, False
-    created = client.create_network_volume(name=name, size_gb=size_gb, data_center_id=data_center_id)
+    created = client.create_network_volume(
+        name=name, size_gb=size_gb, data_center_id=data_center_id, volume_type=volume_type
+    )
     return created, True
 
 
@@ -321,31 +445,83 @@ def pod_is_finished(pod: dict) -> bool:
     return pod_status(pod) in _TERMINAL_POD_STATUSES
 
 
-def wait_for_pod_finish(
+def classify_log_line(line: str) -> str | None:
+    """``"ready"`` for the success marker line, ``"failed"`` for a failure-marker line, else ``None``.
+
+    The success line must be the marker alone, so a line that merely mentions it (a shell trace, say) can't end the
+    wait as a success.
+    """
+    text = line.strip()
+    if text == READY_MARKER:
+        return "ready"
+    if text.startswith(FAILED_MARKER):
+        return "failed"
+    return None
+
+
+# Longest wait for one log line before checking the pod's status and reconnecting.
+_LOG_READ_TIMEOUT = 30.0
+
+
+def wait_for_download(
     client: RunPodRestClient,
     pod_id: str,
     timeout: float,
     poll_interval: float,
     sleep=time.sleep,
     on_poll=None,
-) -> str | None:
-    """Poll the pod until its download command finishes or ``timeout`` elapses.
+    clock=time.monotonic,
+) -> tuple[str, str]:
+    """Read the pod's log until the download command reports, the pod ends, or ``timeout`` passes.
 
-    Returns the terminal v2 status (e.g. ``"EXITED"``), or ``None`` on timeout. ``sleep``
-    is injectable so tests can drive the loop without real delays; ``on_poll`` (if
-    given) is called with the elapsed seconds after each non-terminal poll so a
-    long download (20-40 min) shows progress instead of hanging silently.
+    Returns ``(outcome, detail)``:
+      - ``("ready", line)``: the ``ACE_STEP_WEIGHTS_READY`` line appeared;
+      - ``("failed", line)``: an ``ACE_STEP_WEIGHTS_FAILED`` line appeared, or the pod went to ERROR;
+      - ``("ended", status)``: the pod stopped (EXITED/TERMINATED) without either line;
+      - ``("timeout", "")``: neither within ``timeout`` seconds.
+
+    The pod's status alone can't say the command finished: RunPod restarts a container that exits, so the pod stays
+    RUNNING (24 Dec 2026: an hour of a pod re-running a finished command). The log is read again after each status
+    check, resuming after the last line seen. ``sleep`` and ``clock`` are injectable for tests; ``on_poll`` gets the
+    elapsed seconds after each status check, so a long download shows progress.
     """
-    start = time.monotonic()
+    start = clock()
     deadline = start + timeout
-    while time.monotonic() < deadline:
-        pod = client.get_pod(pod_id)
-        if pod_is_finished(pod):
-            return pod_status(pod)
+    last_event_id = None
+    log_error_shown = False
+
+    def scan_log() -> tuple[str, str] | None:
+        nonlocal last_event_id, log_error_shown
+        read_timeout = max(1.0, min(_LOG_READ_TIMEOUT, deadline - clock()))
+        try:
+            for event_id, line in client.pod_log_lines(pod_id, last_event_id, read_timeout=read_timeout):
+                if event_id:
+                    last_event_id = event_id
+                outcome = classify_log_line(line)
+                if outcome is not None:
+                    return outcome, line.strip()
+                if clock() >= deadline:
+                    return None
+        except RunPodRestError as exc:
+            if not log_error_shown:  # e.g. before the container exists; the status checks go on regardless
+                print(f"  (pod log not readable yet: {exc})")
+                log_error_shown = True
+        return None
+
+    while clock() < deadline:
+        found = scan_log()
+        if found is not None:
+            return found
+        status = pod_status(client.get_pod(pod_id))
+        if status in _FAILED_POD_STATUSES:
+            return "failed", f"pod status {status}"
+        if status in _TERMINAL_POD_STATUSES:
+            # A last read, for a line written between the end of the stream and the status check.
+            return scan_log() or ("ended", status)
         if on_poll is not None:
-            on_poll(time.monotonic() - start)
+            on_poll(clock() - start)
         sleep(poll_interval)
-    return None
+    return "timeout", ""
 
 
 def _confirm(assume_yes: bool, prompt: str = "Proceed and create RunPod resources? [y/N] ") -> bool:
@@ -369,18 +545,22 @@ def run_setup(
     dry_run: bool,
     assume_yes: bool,
     container_disk_gb: int = CONTAINER_DISK_GB,
+    volume_type: str | None = None,
 ) -> int:
     """Orchestrate the one-time setup. Returns a process exit code (0 = success)."""
-    monthly = estimate_storage_cost_usd_per_month(size_gb)
+    monthly = estimate_storage_cost_usd_per_month(size_gb, volume_type)
+    rate = monthly / size_gb if size_gb else 0.0
     print("RunPod Network Volume setup (ACE-Step-1.5 weights)")
     print(f"  Volume name : {volume_name}")
     print(f"  Size        : {size_gb} GB")
+    print(f"  Volume type : {volume_type or 'the data center default'}")
     print(f"  Region      : {region}")
     print(f"  Worker image: {image}")
     print(f"  Download GPU: {gpu_type} (temporary pod, billed only while downloading)")
     print(
         f"  Estimated cost: ~${monthly:.2f}/month storage "
-        f"(~${STORAGE_RATE_USD_PER_GB_MONTH:.2f}/GB/mo) + temporary GPU pod time during download."
+        f"(~${rate:.2f}/GB/mo{'' if volume_type else ', if the default tier is high-performance'}) "
+        "+ temporary GPU pod time during download."
     )
 
     if dry_run:
@@ -388,14 +568,19 @@ def run_setup(
         print(f"  1. Find-or-create volume {volume_name!r} ({size_gb} GB) in {region}.")
         print(f"  2. Launch temporary {gpu_type} pod from {image} with the volume mounted at {VOLUME_MOUNT_PATH}.")
         print(f"  3. Run download command: {download_cmd}")
-        print("  4. Wait for completion, then terminate the pod (volume persists).")
+        print(
+            f"  4. Read the pod log for {READY_MARKER} or {FAILED_MARKER} (at most {timeout:.0f}s), "
+            "then terminate the pod (volume persists)."
+        )
         return 0
 
     if not _confirm(assume_yes):
         print("Aborted; no resources created.")
         return 1
 
-    volume, created = ensure_volume(client, name=volume_name, size_gb=size_gb, data_center_id=region)
+    volume, created = ensure_volume(
+        client, name=volume_name, size_gb=size_gb, data_center_id=region, volume_type=volume_type
+    )
     volume_id = volume.get("id")
     if not volume_id:
         print("ERROR: RunPod did not return a volume id.", file=sys.stderr)
@@ -419,38 +604,41 @@ def run_setup(
             print("ERROR: RunPod did not return a pod id.", file=sys.stderr)
             return 1
         print(f"Launched temporary download pod: {pod_id}. Waiting for weights to download...")
-        finished = wait_for_pod_finish(
+        outcome, detail = wait_for_download(
             client,
             pod_id,
             timeout=timeout,
             poll_interval=poll_interval,
             on_poll=lambda elapsed: print(f"  ...still downloading ({elapsed:.0f}s elapsed)"),
         )
-        if finished is None:
+        if outcome == "timeout":
             print(
-                f"ERROR: download pod {pod_id} did not finish within {timeout:.0f}s. "
-                "The pod is being terminated; re-run after checking RunPod logs.",
+                f"ERROR: download pod {pod_id} printed neither {READY_MARKER} nor {FAILED_MARKER} within "
+                f"{timeout:.0f}s. The pod is being terminated; check its RunPod log before re-running.",
                 file=sys.stderr,
             )
             return 1
-        if finished in _FAILED_POD_STATUSES:
+        if outcome == "failed":
             print(
-                f"ERROR: download pod {pod_id} ended in status {finished}. "
-                "The pod is being terminated; check RunPod logs before re-running.",
+                f"ERROR: the download failed ({detail}). The pod is being terminated; "
+                "check its RunPod log before re-running.",
                 file=sys.stderr,
             )
             return 1
-        print("Download pod finished.")
+        if outcome != "ready":
+            print(
+                f"ERROR: download pod {pod_id} stopped ({detail}) without printing {READY_MARKER}. "
+                "The pod is being terminated; check its RunPod log before re-running.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"Weights checked on the volume: the pod printed {READY_MARKER}.")
     finally:
-        # Always clean up the temporary pod; the VOLUME is intentionally left intact.
+        # Always clean up the temporary pod, as soon as the wait ends; the VOLUME is intentionally left intact.
         if pod_id:
             _cleanup_pod(client, pod_id)
 
-    # Completion is detected from the pod reaching a terminal state; RunPod's REST
-    # API does not reliably surface the container exit code, so confirm the pod log
-    # shows the success marker before trusting the volume (the default command
-    # prints ACE_STEP_WEIGHTS_READY on success and exits non-zero on failure).
-    print("\nDone. Verify the pod log shows 'ACE_STEP_WEIGHTS_READY', then configure your API environment with:")
+    print("\nDone. Configure your API environment with:")
     print(f"  ACEMUSIC_API_RUNPOD_NETWORK_VOLUME_ID={volume_id}")
     return 0
 
@@ -486,7 +674,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--download-cmd",
         default=None,
-        help="Override the weight-download command (run via 'bash -lc'). Defaults to warming the HF cache.",
+        help=(
+            f"Override the weight-download command (run via 'bash -lc'). It must print {READY_MARKER} alone on a line "
+            f"when the weights are in, or a line starting {FAILED_MARKER}; the wait ends only on those (or --timeout)."
+        ),
+    )
+    parser.add_argument(
+        "--volume-type",
+        choices=("STANDARD", "HIGH_PERFORMANCE"),
+        default=None,
+        help="Storage tier for a new volume (immutable). Default: the data center's default tier.",
     )
     parser.add_argument(
         "--models",
@@ -498,7 +695,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "--download-cmd."
         ),
     )
-    parser.add_argument("--timeout", type=float, default=3600.0, help="Max seconds to wait for the download to finish.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=1800.0,
+        help="Max seconds to wait for the download (the pod is terminated then, so this caps its billing).",
+    )
     parser.add_argument("--poll-interval", type=float, default=15.0, help="Seconds between pod-status polls.")
     parser.add_argument("--dry-run", action="store_true", help="Print the plan and cost estimate; make no changes.")
     parser.add_argument("--yes", action="store_true", help="Skip the confirmation prompt.")
@@ -544,6 +746,7 @@ def _run_setup_from_args(client: RunPodRestClient, args: argparse.Namespace, dow
         dry_run=args.dry_run,
         assume_yes=args.yes,
         container_disk_gb=args.container_disk,
+        volume_type=args.volume_type,
     )
 
 
