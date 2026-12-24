@@ -51,6 +51,23 @@ MODELS: dict[str, dict[str, str]] = {
 }
 VALID_MODELS: frozenset[str] = frozenset(MODELS.keys())
 
+#: The checkpoint directory ACE-Step-1.5 knows each model by: its ``/release_task`` ``model`` field and its
+#: ``ACESTEP_CONFIG_PATH*`` settings take these names. Sent anything else, the server quietly runs its primary model.
+ACE_STEP_MODEL_DIRS: dict[str, str] = {
+    "turbo": "acestep-v15-turbo",
+    "base": "acestep-v15-base",
+    "sft": "acestep-v15-sft",
+    "xl-base": "acestep-v15-xl-base",
+    "xl-sft": "acestep-v15-xl-sft",
+    "xl-turbo": "acestep-v15-xl-turbo",
+}
+
+
+def ace_step_model_name(model: str) -> str:
+    """The name ACE-Step loads ``model`` under; a name that is already ACE-Step's passes through unchanged."""
+    return ACE_STEP_MODEL_DIRS.get(model, model)
+
+
 # Tempo bounds (BPM) — ACE-Step native range.
 BPM_MIN = 60
 BPM_MAX = 180

@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from acemusic.constants import VALID_MODELS
+
 DEFAULT_CORS_ORIGINS = ["http://localhost:3000", "http://localhost:8000"]
 
 # HMAC only: the auth layer signs with a single shared secret. Allowing an
@@ -121,17 +123,31 @@ class ApiSettings(BaseSettings):
     # default; a split deployment needs a shared volume here.
     voice_training_root: str = "./acemusic-voice-training"
 
+    #: The editing tools (extend, cover, remix, repaint, sample, add vocal, full song, mashup) and custom voices hand
+    #: the engine a file on the worker's own disk (``tasks/iterative.py``, ``voice_adapter.py``), so they only work
+    #: where the engine runs on the same host as the API. Off by default: they're "coming soon" in the app and the API
+    #: refuses them before charging. A deployment with a co-located engine turns them on with
+    #: ACEMUSIC_API_EDITING_TOOLS_ENABLED=true.
+    editing_tools_enabled: bool = False
+
     # RunPod serverless remote routing (US-11.2). The credentials are optional: a
     # deployment without them runs local-only — ``runpod_enabled`` is False, so the
     # routing engine reports remote unavailable (``*_first`` falls back, ``remote_only``
     # 503s) rather than crashing. ``runpod_timeout`` caps how long a remote job may run
     # before it is failed; ``runpod_poll_interval`` is the gap between status polls,
     # defaulted high to tolerate serverless cold starts without hammering the API.
+    # ``runpod_timeout`` must outlast the worker: up to 300 s loading the model on a cold start
+    # (``ACESTEP_STARTUP_TIMEOUT``) plus the song, within the endpoint's own execution limit (600 s in
+    # the setup checklist). Above that limit, RunPod times the job out first and the API reports why.
     runpod_api_key: str | None = None
     runpod_endpoint_id: str | None = None
     runpod_base_url: str = "https://api.runpod.ai/v2"
-    runpod_timeout: float = Field(default=300.0, gt=0)
+    runpod_timeout: float = Field(default=900.0, gt=0)
     runpod_poll_interval: float = Field(default=5.0, gt=0)
+    #: The models the RunPod endpoint has loaded, comma-separated app names (``turbo,xl-turbo``): its
+    #: ACESTEP_CONFIG_PATH, ACESTEP_CONFIG_PATH2 and ACESTEP_CONFIG_PATH3, at most three. ACE-Step quietly runs its
+    #: primary model for any other name, so a remote request for one is refused before charging instead.
+    runpod_models: str = "turbo"
 
     # RunPod Network Volume (US-11.5). ``runpod_network_volume_id`` names the
     # persisted weights volume that ``scripts/runpod-setup.py`` provisions once and
@@ -259,6 +275,11 @@ class ApiSettings(BaseSettings):
     #: Where Stripe returns the musician after checkout. Frontend routes, not API ones.
     stripe_success_url: str = "http://localhost:3000/settings/billing?checkout=success"
     stripe_cancel_url: str = "http://localhost:3000/settings/billing?checkout=cancelled"
+    #: While no song engine is live, refuse upgrades and top-ups and tell visitors that song making is coming soon, so
+    #: nobody pays for credits they can't spend. Off by default; a deployment turns it on with
+    #: ACEMUSIC_API_SALES_PAUSED=true in its env file and off again by removing the line. Webhooks and the billing
+    #: portal keep working either way, so an existing subscriber is never stranded.
+    sales_paused: bool = False
 
     @property
     def stripe_enabled(self) -> bool:
@@ -291,6 +312,29 @@ class ApiSettings(BaseSettings):
     def runpod_enabled(self) -> bool:
         """True only when both RunPod credentials are configured (remote routing is usable)."""
         return bool(self.runpod_api_key and self.runpod_endpoint_id)
+
+    @property
+    def runpod_model_set(self) -> frozenset[str]:
+        """``runpod_models`` as a set of app model names."""
+        return frozenset(name.strip() for name in self.runpod_models.split(",") if name.strip())
+
+    @property
+    def runpod_primary_model(self) -> str:
+        """The first of ``runpod_models``: ACE-Step's primary, which runs any request that names no model."""
+        return next(name.strip() for name in self.runpod_models.split(",") if name.strip())
+
+    @field_validator("runpod_models")
+    @classmethod
+    def _check_runpod_models(cls, value: str) -> str:
+        names = [name.strip() for name in value.split(",") if name.strip()]
+        unknown = sorted(set(names) - VALID_MODELS)
+        if len(set(names)) != len(names):
+            raise ValueError(f"runpod_models names a model twice: {value!r}")
+        if not names or unknown:
+            raise ValueError(f"runpod_models must name one to three of {sorted(VALID_MODELS)}; got {value!r}")
+        if len(names) > 3:
+            raise ValueError("runpod_models: an ACE-Step server loads at most three models")
+        return value
 
     @property
     def dolby_enabled(self) -> bool:

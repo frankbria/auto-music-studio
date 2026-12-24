@@ -85,11 +85,22 @@ class TestSubmit:
             with pytest.raises(RunPodError, match="No job id"):
                 _client().submit({"prompt": "x"})
 
-    def test_submit_task_alias_wraps_kwargs(self):
+    def test_submit_task_alias_wraps_kwargs_in_release_task_terms(self):
+        # The worker forwards its input to ACE-Step's /release_task as is, so it must already use that endpoint's
+        # names: ACE-Step ignores "format" (and returns mp3), and only knows models by their checkpoint folder.
         resp = _ok({"id": "job-7"})
         with patch("acemusic.runpod_client.httpx.post", return_value=resp) as mock_post:
-            assert _client().submit_task(prompt="x", format="wav") == "job-7"
-        assert mock_post.call_args.kwargs["json"] == {"input": {"prompt": "x", "format": "wav"}}
+            assert _client().submit_task(prompt="x", format="flac", model="xl-turbo") == "job-7"
+        assert mock_post.call_args.kwargs["json"] == {
+            "input": {"prompt": "x", "audio_format": "flac", "batch_size": 2, "model": "acestep-v15-xl-turbo"}
+        }
+
+    def test_submit_task_defaults_to_wav_and_two_versions(self):
+        # The processor stores a clip as wav when the request named no format, so ACE-Step must be asked for wav.
+        resp = _ok({"id": "job-8"})
+        with patch("acemusic.runpod_client.httpx.post", return_value=resp) as mock_post:
+            _client().submit_task(prompt="x")
+        assert mock_post.call_args.kwargs["json"] == {"input": {"prompt": "x", "audio_format": "wav", "batch_size": 2}}
 
     def test_connection_timeout_raises_connection_error_with_flag(self):
         with patch("acemusic.runpod_client.httpx.post", side_effect=httpx.ReadTimeout("slow")):

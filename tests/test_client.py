@@ -69,6 +69,14 @@ class TestSubmitTask:
         with patch("acemusic.client.httpx.post", return_value=resp):
             assert client.submit_task("upbeat pop") == "abc-123"
 
+    def test_sends_the_model_by_its_ace_step_folder_name(self):
+        """ACE-Step runs its primary model for a name it doesn't know, so "xl-base" must go as its checkpoint folder."""
+        resp = _make_response(200, _wrapped({"task_id": "abc-123"}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
+            client.submit_task("upbeat pop", model="xl-base")
+        assert mock_post.call_args.kwargs["json"]["model"] == "acestep-v15-xl-base"
+
     def test_accepts_id_field_as_fallback(self):
         """Falls back to 'id' key if 'task_id' absent inside data envelope."""
         resp = _make_response(200, _wrapped({"id": "xyz-456"}))

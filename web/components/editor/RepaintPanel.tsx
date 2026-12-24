@@ -12,6 +12,7 @@ import { useClipEdit } from "@/hooks/use-clip-edit"
 import { decodeClipAudio, type ClipAudio } from "@/lib/audio-peaks"
 import { PROMPT_MAX_LENGTH, STYLE_MAX_LENGTH } from "@/lib/constants/generation"
 import { submitRepaint } from "@/lib/editing"
+import { COMING_SOON_LABEL, isSongActionComingSoon } from "@/lib/coming-soon"
 import type { EditOperation, Region } from "@/lib/waveform-edit"
 
 // Repaint panel for the waveform editor (US-18.5). Appears while a region is
@@ -121,6 +122,8 @@ export function RepaintPanel({
 
   const succeeded = edit.state.phase === "success"
   const busy = active || succeeded || applying
+  // Repaint hands the engine a file on its own disk; until the API turns it on, the panel says so instead of charging.
+  const repaintComingSoon = isSongActionComingSoon("repaint")
   const jobError = edit.state.phase === "error" ? edit.state.message : null
   const errorMsg = applyError ?? jobError
 
@@ -262,15 +265,20 @@ export function RepaintPanel({
             maxLength={STYLE_MAX_LENGTH}
             rows={2}
           />
-          <div>
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               size="sm"
               onClick={handleSubmit}
-              disabled={!valid}
+              disabled={!valid || repaintComingSoon}
             >
               Regenerate
             </Button>
+            {repaintComingSoon && (
+              <span className="text-xs text-muted-foreground">
+                {COMING_SOON_LABEL}
+              </span>
+            )}
           </div>
         </div>
       )}

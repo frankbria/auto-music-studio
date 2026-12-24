@@ -169,6 +169,60 @@ class TestBillingDisabled:
         assert partial.stripe_enabled is False
 
 
+class TestSalesPaused:
+    """ACEMUSIC_API_SALES_PAUSED: while no song engine is live, nobody can pay for credits they can't spend.
+
+    Runs without a database: the refusal comes before any user lookup or Stripe call, which is the point.
+    """
+
+    def _client(self, paused: bool) -> tuple[TestClient, dict[str, str]]:
+        settings = ApiSettings(
+            _env_file=None,
+            jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx",
+            stripe_secret_key="sk_test_x",
+            stripe_webhook_secret=WEBHOOK_SECRET,
+            stripe_price_id_pro_monthly="price_x",
+            sales_paused=paused,
+            job_processor_enabled=False,
+        )
+        token = create_access_token("64b000000000000000000001", "paused@example.com", "free", settings)
+        # A request that gets past the pause reaches the database this class doesn't have: report it, don't raise it.
+        return TestClient(create_app(settings), raise_server_exceptions=False), {"Authorization": f"Bearer {token}"}
+
+    def test_it_is_off_by_default(self) -> None:
+        assert ApiSettings(_env_file=None).sales_paused is False
+
+    def test_checkout_is_refused_with_an_honest_message(self) -> None:
+        client, headers = self._client(paused=True)
+        resp = client.post(CHECKOUT_URL, json={"plan": "pro", "interval": "month"}, headers=headers)
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "Song making is coming soon. Upgrades open when it's live."
+
+    def test_a_top_up_is_refused_too(self) -> None:
+        client, headers = self._client(paused=True)
+        resp = client.post(f"{API_V1_PREFIX}/billing/topup", json={"pack_id": "50"}, headers=headers)
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "Song making is coming soon. Credit packs open when it's live."
+
+    def test_the_plans_say_so_to_anyone(self) -> None:
+        # Public, so Pricing and Create can show the notice before sign-in; the prices stay visible.
+        client, _ = self._client(paused=True)
+        body = client.get(f"{API_V1_PREFIX}/billing/plans").json()
+        assert body["sales_paused"] is True
+        assert body["plans"]
+
+    def test_the_packs_say_so(self) -> None:
+        client, headers = self._client(paused=True)
+        assert client.get(f"{API_V1_PREFIX}/billing/packs", headers=headers).json()["sales_paused"] is True
+
+    def test_nothing_is_paused_when_the_setting_is_off(self) -> None:
+        client, headers = self._client(paused=False)
+        assert client.get(f"{API_V1_PREFIX}/billing/plans").json()["sales_paused"] is False
+        # Past the pause check, checkout goes on to look the user up, which needs a database: not a 503 from the pause.
+        resp = client.post(CHECKOUT_URL, json={"plan": "pro", "interval": "month"}, headers=headers)
+        assert resp.status_code != 503 or "coming soon" not in resp.text
+
+
 def _async_client(app) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
 

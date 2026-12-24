@@ -12,6 +12,7 @@ import {
   PlanTile,
   offeredIntervals,
 } from "@/components/settings/PlanTiles"
+import { SongsComingSoonNotice } from "@/components/billing/SongsComingSoon"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,7 +25,7 @@ import {
 import {
   fetchBillingHistory,
   fetchCreditPacks,
-  fetchPlans,
+  fetchPlanCatalogue,
   fetchSubscription,
   formatAmount,
   openPortal,
@@ -34,6 +35,7 @@ import {
   type BillingInterval,
   type CreditPack,
   type Plan,
+  type PlanCatalogue,
   type Subscription,
 } from "@/lib/billing"
 import { FREE_FEATURES, PRO_BENEFITS, TIER_LABELS, toTier } from "@/lib/tiers"
@@ -65,6 +67,7 @@ export function BillingSettings({
   const [history, setHistory] = useState<BillingHistoryEntry[]>([])
   const [packs, setPacks] = useState<CreditPack[]>([])
   const [plans, setPlans] = useState<Plan[]>([])
+  const [cataloguePaused, setCataloguePaused] = useState(false)
   const [billingInterval, setBillingInterval] =
     useState<BillingInterval>(initialInterval)
   const [loading, setLoading] = useState(true)
@@ -81,13 +84,20 @@ export function BillingSettings({
     //
     // A failed history does not fail the page: not knowing past charges is a worse
     // reason to hide the upgrade button than showing an empty table.
+    const catalogue = fetchPlanCatalogue().catch(
+      (): PlanCatalogue => ({ plans: [], salesPaused: false })
+    )
+    // Read on its own as well, so the pause still shows if the subscription request fails.
+    catalogue.then(({ salesPaused }) => {
+      if (active) setCataloguePaused(salesPaused)
+    })
     Promise.all([
       fetchSubscription(accessToken),
       fetchBillingHistory(accessToken).catch(() => [] as BillingHistoryEntry[]),
       fetchCreditPacks(accessToken).catch(() => [] as CreditPack[]),
-      fetchPlans().catch(() => [] as Plan[]),
+      catalogue,
     ])
-      .then(([sub, entries, creditPacks, paidPlans]) => {
+      .then(([sub, entries, creditPacks, { plans: paidPlans }]) => {
         if (!active) return
         setSubscription(sub)
         setHistory(entries)
@@ -123,6 +133,11 @@ export function BillingSettings({
   const isPaid = tier !== "free"
   const tierLabel = TIER_LABELS[tier]
   const billingEnabled = subscription?.billing_enabled !== false
+  // While song making isn't live, nobody is offered a way to pay; managing an existing subscription still works. The
+  // public plan catalogue answers too, so a failed subscription request doesn't bring the buy buttons back.
+  const salesPaused = subscription
+    ? subscription.sales_paused === true
+    : cataloguePaused
   const showPlans = billingEnabled && plans.length > 0
   const { intervals, activeInterval } = offeredIntervals(plans, billingInterval)
 
@@ -183,6 +198,9 @@ export function BillingSettings({
             </p>
           )}
 
+          {/* Every tier sees it: a subscriber loses the credit packs during a pause and should know why. */}
+          {salesPaused && billingEnabled && <SongsComingSoonNotice />}
+
           {!billingEnabled ? (
             <p className="text-sm text-muted-foreground">
               Billing is not configured on this deployment.
@@ -195,7 +213,7 @@ export function BillingSettings({
             >
               Manage subscription
             </Button>
-          ) : (
+          ) : salesPaused ? null : (
             !showPlans && (
               <Button
                 disabled={busy}
@@ -250,6 +268,7 @@ export function BillingSettings({
                   features={PAID_PLAN_FEATURES[plan.plan]}
                   action={
                     !isPaid &&
+                    !salesPaused &&
                     plan.available[activeInterval] && (
                       <Button
                         disabled={busy}
@@ -274,7 +293,7 @@ export function BillingSettings({
       {/* US-26.4: top-ups are available on every tier, so this sits outside the
           free-tier branch. A Pro musician who burns 500 credits mid-project needs it
           more than a free user does. */}
-      {packs.length > 0 && billingEnabled && (
+      {packs.length > 0 && billingEnabled && !salesPaused && (
         <Card>
           <CardHeader>
             <CardTitle>Buy credits</CardTitle>

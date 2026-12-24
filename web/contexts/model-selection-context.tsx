@@ -10,7 +10,7 @@ import {
 } from "react"
 
 import { useAuth } from "@/hooks/use-auth"
-import { DEFAULT_MODEL_KEY, fetchModels, type ModelInfo } from "@/lib/models"
+import { DEFAULT_MODEL_KEY, fetchModels, usableModelKey, type ModelInfo } from "@/lib/models"
 import { fetchCurrentProfile } from "@/lib/profile-request"
 import { hasTier, toTier } from "@/lib/tiers"
 
@@ -121,12 +121,9 @@ export function ModelSelectionProvider({ children }: { children: ReactNode }) {
   const isLoading =
     authLoading || modelsLoading || (!!accessToken && !seedResolved)
 
-  // A saved default can name a Pro model on an account that is free now (#807). The API would refuse it, so create
-  // with the standard model instead.
-  const locked =
-    models.find((m) => m.key === selectedModel)?.pro_only &&
-    !hasTier(toTier(subscriptionTier), "pro")
-  const usableModel = locked ? DEFAULT_MODEL_KEY : selectedModel
+  // The API refuses a Pro model on a free account (#807), and, where RunPod runs the songs, a model it hasn't
+  // loaded. A saved default or the standard default can be either, so create with a model this account can use.
+  const usableModel = usableModelKey(models, selectedModel, hasTier(toTier(subscriptionTier), "pro"))
 
   return (
     <ModelSelectionContext.Provider
