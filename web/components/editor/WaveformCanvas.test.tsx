@@ -30,8 +30,15 @@ function setup() {
       onSelect={onSelect}
     />
   )
+  const canvas = screen.getByRole("img", { name: "Waveform" })
+  // jsdom can't model multitouch: from 31.3 its setPointerCapture treats only the
+  // mouse (pointerId 1) as an active pointer and throws NotFoundError for any other
+  // id, so a second finger would throw before the pinch code sees it. A browser
+  // counts every touch as active, so capture is stubbed rather than the component
+  // changed. Assigned, not spied: jsdom before 31.3 has no such method.
+  canvas.setPointerCapture = vi.fn()
   return {
-    canvas: screen.getByRole("img", { name: "Waveform" }),
+    canvas,
     onSeek,
     onZoom,
     onScrollSec,
@@ -68,6 +75,8 @@ describe("WaveformCanvas input", () => {
     expect(onZoom).toHaveBeenCalled()
     const [nextPx] = onZoom.mock.calls.at(-1)!
     expect(nextPx).toBeCloseTo(80 * 1.5) // pxPerSec * (300/200)
+    // Each finger is captured, so a pinch that leaves the canvas keeps tracking.
+    expect(canvas.setPointerCapture).toHaveBeenCalledWith(2)
   })
 
   it("zooms on Ctrl+wheel and scrolls on a plain wheel", () => {
