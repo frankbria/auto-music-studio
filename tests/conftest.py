@@ -288,6 +288,8 @@ async def mongo_settings(_test_db_name):
         rate_limit_reads_per_minute=100_000,
         rate_limit_writes_per_minute=100_000,
         rate_limit_generations_per_minute=100_000,
+        # The editing tools' and voices' own suites exercise them; the "coming soon" refusal has its own tests.
+        editing_tools_enabled=True,
     )
     client = AsyncMongoClient(url, serverSelectionTimeoutMS=2000)
     try:

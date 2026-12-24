@@ -338,6 +338,12 @@ Package manager: `uv` with `hatchling` build backend
   Data paths are absolute *in the image only* (`/data/storage`, `/data/voice-training`) —
   the code defaults stay CWD-relative because `voice_training_root` is sent verbatim to
   ACE-Step, which shares the filesystem
+- The editing tools (`routers/iterative.py`: extend, cover, remix, repaint, sample, add vocal, full song, mashup) and
+  custom voices (training, and `voice_model_id` on a generation) hand the engine a file on the worker's disk, so they
+  only work with ACE-Step beside the API. `ACEMUSIC_API_EDITING_TOOLS_ENABLED` (off by default) gates them: off, the API
+  answers 503 "coming soon" before charging, and the web shows them disabled with a "Coming soon" label
+  (`web/lib/coming-soon.ts`, whose `EDITING_TOOLS_COMING_SOON` must be flipped with it). The test suites run with them
+  on (`mongo_settings`, `vitest.setup.ts`)
 - User stories are numbered `US-{stage}.{sequence}` (e.g., US-2.1 = Stage 2, first story)
 - Integration tests are gated behind `@pytest.mark.integration` and skip gracefully without a server
 - API demos run on `scripts/demo_api_stack.py`: one process holds a throwaway `acemusic_demo_*` database, a seeded

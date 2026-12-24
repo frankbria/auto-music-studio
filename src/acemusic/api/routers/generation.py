@@ -56,7 +56,13 @@ from ..services import (
 from ..services.routing import ComputePreference, ComputeUnavailableError, no_engine_detail
 from ..services.tiers import Capability
 from ..settings import ApiSettings
-from ._validators import require_voice_model, validate_format, validate_model, validate_time_signature
+from ._validators import (
+    refuse_unless_editing_tools,
+    require_voice_model,
+    validate_format,
+    validate_model,
+    validate_time_signature,
+)
 from .clips import CLIP_TITLE_MAX_LENGTH
 from .models import PRO_ONLY_MODELS
 
@@ -228,7 +234,10 @@ async def create_generation(
     moderation_flags = await screening_service.enforce(
         request.prompt, request.style, request.lyrics, request.vocal_language, request.title
     )
-    # US-25.4: a voice the caller cannot use is rejected before anything is charged.
+    # US-25.4: a voice the caller cannot use is rejected before anything is charged. Custom voices are "coming soon"
+    # while editing_tools_enabled is off, since they only work with the engine on this host.
+    if request.voice_model_id is not None:
+        refuse_unless_editing_tools(settings)
     await require_voice_model(request.voice_model_id, str(user.id))
     # US-11.1: pick the compute target BEFORE charging credits, so an unavailable
     # backend yields a clean 503 without ever touching the balance.

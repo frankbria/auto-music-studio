@@ -8,6 +8,7 @@ import { ClipCard, type ClipCardProps } from "@/components/workspace/ClipCard"
 import { AuthContext } from "@/contexts/auth-context"
 import { PlayerProvider, usePlayer } from "@/contexts/player-context"
 import { parseClipDragData, readDragTrackType } from "@/lib/clip-drag"
+import { setComingSoonForTests } from "@/lib/coming-soon"
 import type { Clip } from "@/lib/workspace-clips"
 
 // The ⋯ menu now dispatches through useSongActions (US-17.5): navigation uses the
@@ -521,6 +522,21 @@ describe("ClipCard", () => {
     expect(
       screen.queryByRole("button", { name: /get full song/i })
     ).not.toBeInTheDocument()
+  })
+
+  it("shows Get Full Song as coming soon, and does nothing on click", async () => {
+    setComingSoonForTests(true)
+    const onGetFullSong = vi.fn()
+    render(
+      <AllProviders>
+        <ClipCard clip={clip({ duration: 30 })} onGetFullSong={onGetFullSong} />
+      </AllProviders>
+    )
+    const button = screen.getByRole("button", { name: /get full song/i })
+    expect(button).toBeDisabled()
+    expect(button).toHaveTextContent("Coming soon")
+    await userEvent.click(button)
+    expect(onGetFullSong).not.toHaveBeenCalled()
   })
 
   it("hides Get Full Song when the caller can't handle it (#616)", () => {

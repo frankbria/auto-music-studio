@@ -74,6 +74,54 @@ class TestAuthGate:
         assert resp.status_code == 401
 
 
+class TestComingSoon:
+    """While editing_tools_enabled is off (the default), every editing tool is refused before anything is charged.
+
+    Runs without a database: the refusal comes before the user, the clip or the balance is looked up.
+    """
+
+    def _client(self, enabled: bool) -> tuple[TestClient, dict[str, str]]:
+        settings = ApiSettings(
+            _env_file=None,
+            jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx",
+            editing_tools_enabled=enabled,
+            job_processor_enabled=False,
+        )
+        token = create_access_token("64b000000000000000000001", "editor@example.com", "pro", settings)
+        # A request that gets past the gate reaches the database this class doesn't have: report it, don't raise it.
+        return TestClient(create_app(settings), raise_server_exceptions=False), {"Authorization": f"Bearer {token}"}
+
+    def test_it_is_off_by_default(self) -> None:
+        assert ApiSettings(_env_file=None).editing_tools_enabled is False
+
+    @pytest.mark.parametrize("operation", [*CLIP_OPS, "full-song"])
+    def test_each_clip_tool_says_coming_soon(self, operation: str) -> None:
+        client, headers = self._client(enabled=False)
+        resp = client.post(
+            _op_url(PydanticObjectId(), operation), json=VALID_BODIES.get(operation, {}), headers=headers
+        )
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "Editing tools and custom voices are coming soon. You haven't been charged."
+
+    def test_mashup_says_coming_soon(self) -> None:
+        client, headers = self._client(enabled=False)
+        body = {"clip_ids": [str(PydanticObjectId()), str(PydanticObjectId())]}
+        resp = client.post(MASHUP_URL, json=body, headers=headers)
+        assert resp.status_code == 503
+        assert "coming soon" in resp.json()["detail"]
+
+    def test_an_invalid_body_is_still_refused_as_coming_soon(self) -> None:
+        # The gate comes before validation, so nobody is told to fix a request that can't run anyway.
+        client, headers = self._client(enabled=False)
+        resp = client.post(_op_url(PydanticObjectId(), "extend"), json={}, headers=headers)
+        assert resp.status_code == 503
+
+    def test_when_enabled_the_request_goes_on_to_validation(self) -> None:
+        client, headers = self._client(enabled=True)
+        resp = client.post(_op_url(PydanticObjectId(), "extend"), json={}, headers=headers)
+        assert resp.status_code == 422
+
+
 # ---------------------------------------------------------------------------
 # Integration — real MongoDB
 # ---------------------------------------------------------------------------

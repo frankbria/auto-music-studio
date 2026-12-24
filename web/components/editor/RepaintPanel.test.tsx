@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { RepaintPanel } from "@/components/editor/RepaintPanel"
 import type { ClipAudio } from "@/lib/audio-peaks"
+import { setComingSoonForTests } from "@/lib/coming-soon"
 
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
@@ -68,6 +69,21 @@ describe("RepaintPanel", () => {
     expect(screen.getByRole("button", { name: "Regenerate" })).toBeDisabled()
     await userEvent.type(screen.getByLabelText(/Instructions/), "make it jazzy")
     expect(screen.getByRole("button", { name: "Regenerate" })).toBeEnabled()
+  })
+
+  it("says repaint is coming soon and keeps Regenerate off, even with instructions", async () => {
+    setComingSoonForTests(true)
+    render(
+      <RepaintPanel
+        selection={selection}
+        clipId="clip-1"
+        onRepainted={vi.fn()}
+      />
+    )
+    await userEvent.type(screen.getByLabelText(/Instructions/), "make it jazzy")
+    expect(screen.getByRole("button", { name: "Regenerate" })).toBeDisabled()
+    expect(screen.getByTestId("repaint-panel")).toHaveTextContent("Coming soon")
+    expect(submitRepaint).not.toHaveBeenCalled()
   })
 
   it("submits the repaint with Ns coords and applies the decoded child on success", async () => {
