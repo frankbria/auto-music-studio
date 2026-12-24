@@ -36,7 +36,8 @@ import {
   type UserProfile,
   type UserProfileUpdate,
 } from "@/lib/profile"
-import { fetchModels, type ModelInfo } from "@/lib/models"
+import { COMING_SOON_LABEL } from "@/lib/coming-soon"
+import { fetchModels, isModelAvailable, type ModelInfo } from "@/lib/models"
 import { hasTier, toTier } from "@/lib/tiers"
 
 type FormState = {
@@ -313,12 +314,17 @@ function SettingsForm({
                     key={m.key}
                     value={m.key}
                     disabled={
-                      m.pro_only &&
-                      !hasTier(toTier(profile.subscription_tier), "pro")
+                      !isModelAvailable(m) ||
+                      (m.pro_only &&
+                        !hasTier(toTier(profile.subscription_tier), "pro"))
                     }
                   >
                     {m.display_name}
-                    {m.pro_only ? " (Pro)" : ""}
+                    {!isModelAvailable(m)
+                      ? ` (${COMING_SOON_LABEL.toLowerCase()})`
+                      : m.pro_only
+                        ? " (Pro)"
+                        : ""}
                   </option>
                 ))}
               </select>

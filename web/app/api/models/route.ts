@@ -9,9 +9,11 @@ import { BACKEND_URL } from "@/lib/auth-server"
 
 const TARGET = `${BACKEND_URL}/api/v1/models`
 
-// The list only changes on deploy, so cache the proxied response — every Create
-// page visit otherwise incurs a backend round-trip.
-export const revalidate = 3600
+// Cache the proxied response briefly, so not every Create page visit costs a
+// backend round-trip. Briefly, because each model's `available` follows the
+// API's ACEMUSIC_API_RUNPOD_MODELS: changing that setting and recreating the
+// api service should reach the picker within a minute, not an hour.
+export const revalidate = 60
 
 export async function GET(): Promise<NextResponse> {
   let res: Response

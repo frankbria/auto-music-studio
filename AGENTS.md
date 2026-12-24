@@ -344,6 +344,11 @@ Package manager: `uv` with `hatchling` build backend
   answers 503 "coming soon" before charging, and the web shows them disabled with a "Coming soon" label
   (`web/lib/coming-soon.ts`, whose `EDITING_TOOLS_COMING_SOON` must be flipped with it). The test suites run with them
   on (`mongo_settings`, `vitest.setup.ts`)
+- Where RunPod is the preferred engine, `/api/v1/models` marks each model `available` only if it is in
+  `ACEMUSIC_API_RUNPOD_MODELS`. The picker shows the rest as "Coming soon", and Create falls back to a model the
+  account can use (`usableModelKey` in `web/lib/models.ts`). Without a RunPod preference every model stays available.
+  The plan lists' "(coming soon)" on XL follows `XL_MODELS_COMING_SOON`. How to switch each of these on is in
+  `docs/deployment.md`, "Switching coming soon features on"
 - User stories are numbered `US-{stage}.{sequence}` (e.g., US-2.1 = Stage 2, first story)
 - Integration tests are gated behind `@pytest.mark.integration` and skip gracefully without a server
 - API demos run on `scripts/demo_api_stack.py`: one process holds a throwaway `acemusic_demo_*` database, a seeded
