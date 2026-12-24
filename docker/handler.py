@@ -165,24 +165,50 @@ def link_checkpoints(model_cache: str, link: str = CHECKPOINTS_DIR) -> str:
     models to container disk. Two workers racing on one volume can fail one of them the same way; its retry finds the
     link in place.
 
-    A cache set inside ACE-Step's own folder (``HF_HOME`` under ``link``) leaves nothing to link: the target is the
-    folder itself or lies within it, and replacing the folder would delete it. That is left as it is, and logged.
+    A cache set inside ACE-Step's own folder (``HF_HOME`` under ``link``, by its written path or through a symlinked
+    folder) can't be linked: the target is the folder itself or lies within it, and replacing the folder would delete
+    it. That raises too, since the worker would otherwise download several GB to container disk on every cold start.
     """
     target = os.path.join(os.path.dirname(model_cache), "checkpoints")
-    norm_target, norm_link = os.path.normpath(os.path.abspath(target)), os.path.normpath(os.path.abspath(link))
-    if norm_target == norm_link or norm_target.startswith(norm_link + os.sep):
-        logger.warning("Model cache %s is inside %s; leaving the checkpoints folder unlinked", model_cache, link)
+    # Warm worker: already linked. Checked first, because the link itself resolves to the target.
+    if os.path.islink(link) and os.readlink(link) == target:
         return target
+    if _same_or_inside(target, link):
+        raise OSError(
+            f"HF_HOME {model_cache!r} is inside {link!r}; point it at the volume so the models persist between starts"
+        )
     os.makedirs(target, exist_ok=True)
     if os.path.islink(link):
-        if os.readlink(link) == target:
-            return target
         os.unlink(link)
     elif os.path.isdir(link):
         _merge_without_overwriting(link, target)
         shutil.rmtree(link)
     os.symlink(target, link)
     return target
+
+
+def _same_or_inside(target: str, link: str) -> bool:
+    """Whether ``target`` is ``link`` or lies within it, by its written path or through symlinked folders.
+
+    Only the parents are resolved: ``link`` is normally already a symlink to the volume, and resolving it would make
+    every correctly linked folder look like its own target.
+    """
+
+    def parent_resolved(path: str) -> str:
+        path = os.path.abspath(path)
+        return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+    pairs = [
+        (os.path.normpath(os.path.abspath(target)), os.path.normpath(os.path.abspath(link))),
+        (parent_resolved(target), parent_resolved(link)),
+    ]
+    if not os.path.islink(link):
+        # A real folder can be resolved in full without mistaking a correct link for its target.
+        pairs.append((os.path.realpath(target), os.path.realpath(link)))
+    for t, k in pairs:
+        if t == k or t.startswith(k + os.sep):
+            return True
+    return False
 
 
 def _merge_without_overwriting(source: str, destination: str) -> None:
@@ -227,6 +253,8 @@ def start_api_server() -> bool:
             env=env,
         )
 
+    # Bounded by wall time as well as by attempts: each probe can take up to its own 2 s timeout on top of the pause.
+    deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
     for _ in range(_HEALTH_ATTEMPTS):
         try:
             response = httpx.get(f"{API_BASE_URL}/v1/stats", timeout=2.0)
@@ -234,6 +262,8 @@ def start_api_server() -> bool:
                 return True
         except httpx.HTTPError:
             pass
+        if time.monotonic() >= deadline:
+            break
         time.sleep(_HEALTH_INTERVAL)
     return False
 

@@ -129,17 +129,40 @@ class TestLinkCheckpoints:
         assert (target / "acestep-v15-turbo" / "sub" / "extra.bin").read_text() == "x"
 
     @pytest.mark.parametrize("cache_under", ["", "sub/deeper"])
-    def test_a_cache_inside_the_checkpoints_folder_is_left_alone(self, handler_mod, tmp_path, cache_under):
-        # Codex, #852: with HF_HOME inside ACE-Step's folder the target is that folder, or lies within it, and
-        # replacing the folder with a link would delete the models.
+    def test_a_cache_inside_the_checkpoints_folder_fails_loudly(self, handler_mod, tmp_path, cache_under):
+        # Codex and QA, #851: with HF_HOME inside ACE-Step's folder, linking would delete the models, and leaving it
+        # unlinked would download them again on every cold start. So it raises, which fails the job with a message.
         app = tmp_path / "app"
         link = app / "checkpoints"
         (link / "acestep-v15-turbo").mkdir(parents=True)
         (link / "acestep-v15-turbo" / "weights").write_text("keep")
         base = link / cache_under if cache_under else app
-        handler_mod.link_checkpoints(str(base / ".cache"), link=str(link))
+        with pytest.raises(OSError, match="point it at the volume"):
+            handler_mod.link_checkpoints(str(base / ".cache"), link=str(link))
         assert not link.is_symlink()
         assert (link / "acestep-v15-turbo" / "weights").read_text() == "keep"
+
+    def test_a_cache_reached_through_a_symlinked_folder_fails_loudly(self, handler_mod, tmp_path):
+        # Codex, #851: /mnt/models is a symlink to the ACE-Step folder, so /mnt/models/checkpoints is the link itself.
+        app = tmp_path / "app"
+        link = app / "checkpoints"
+        (link / "acestep-v15-turbo").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "weights").write_text("keep")
+        (tmp_path / "mnt").mkdir()
+        (tmp_path / "mnt" / "models").symlink_to(app)
+        with pytest.raises(OSError, match="point it at the volume"):
+            handler_mod.link_checkpoints(str(tmp_path / "mnt" / "models" / ".cache"), link=str(link))
+        assert (link / "acestep-v15-turbo" / "weights").read_text() == "keep"
+
+    def test_a_correct_link_is_left_alone_without_a_false_alarm(self, handler_mod, tmp_path):
+        # QA, #851: on a warm worker the link resolves to the target; that must not read as "inside".
+        cache = tmp_path / "volume" / "models" / ".cache"
+        link = tmp_path / "app" / "checkpoints"
+        link.parent.mkdir()
+        target = handler_mod.link_checkpoints(str(cache), link=str(link))
+        with patch.object(handler_mod.os, "symlink") as symlink:
+            assert handler_mod.link_checkpoints(str(cache), link=str(link)) == target
+        symlink.assert_not_called()
 
     def test_is_idempotent_across_warm_invocations(self, handler_mod, tmp_path):
         cache = tmp_path / "volume" / "models" / ".cache"
