@@ -190,6 +190,15 @@ Keep the API's wait above the endpoint's limit, and the endpoint's limit above t
 without the others fails songs that would have finished: the API gives up while the worker is still working, and the
 GPU time is billed anyway.
 
+### RunPod endpoint: volume and worker count
+
+- **The endpoint needs its network volume.** A serverless worker with nothing mounted at `/runpod-volume` (and no
+  `HF_HOME` of its own) fails every job with "no network volume is mounted". Otherwise it would download the models to
+  container disk on every cold start, billed each time.
+- **Max workers must stay at 1.** On a cold start the worker links ACE-Step's checkpoints folder onto the volume and
+  moves any files the image shipped there. That move isn't safe with two workers starting at once on the same volume.
+  Raise the limit only once that's handled.
+
 ### Sign-in providers (#803, #813)
 
 The sign-in page shows a button for each provider whose three settings are all in `.env.docker`. `/auth/callback/...`
