@@ -246,25 +246,66 @@ class HandlerError(Exception):
     """Raised when the handler cannot fulfil a request (mapped to a failed output)."""
 
 
+def _api_key() -> str | None:
+    """The ACE-Step API key the server is started with, or ``None`` when there is none.
+
+    An empty value counts as none. ACE-Step turns its auth on for any key that is not
+    ``None`` (``acestep/api/http/auth.py``), so an empty string would make it demand an
+    ``Authorization`` header that matches nothing the handler could know to send.
+    """
+    return os.getenv("ACESTEP_API_KEY") or None
+
+
+def _local_headers() -> dict[str, str]:
+    """Headers for a request to the worker-local ACE-Step server: the bearer token when a key is set."""
+    key = _api_key()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def _server_env() -> dict[str, str]:
+    """The environment the ACE-Step server is spawned with.
+
+    The key is passed on only when it has a value; otherwise it is removed, so the server
+    runs without auth rather than with an empty key nobody can match. The server binds
+    127.0.0.1 inside the worker container (ACE-Step's default host), so only this handler
+    reaches it either way.
+    """
+    env = os.environ.copy()
+    key = _api_key()
+    if key:
+        env["ACESTEP_API_KEY"] = key
+    else:
+        env.pop("ACESTEP_API_KEY", None)
+    # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
+    # weights come from the mount, not the image; an explicit override still wins.
+    env["HF_HOME"] = resolve_model_cache(env)
+    return env
+
+
 def start_api_server() -> bool:
     """Start the ACE-Step API server subprocess if needed and wait until it is healthy.
 
     Spawns ``uv run acestep-api`` from the installed project dir (``APP_DIR``) so the
     venv resolves, with ``HF_HOME`` set by :func:`resolve_model_cache` so weights load
-    from the Network Volume mount. Forwards ``ACESTEP_API_KEY``, then polls ``GET /v1/stats``
-    until it answers 200. Returns ``True`` once healthy, ``False`` if the server never
-    came up within the health-check budget. Reuses an already-running process across
-    warm invocations.
+    from the Network Volume mount. Polls ``GET /v1/stats`` with the same key the server
+    was started with until it answers 200. Returns ``True`` once healthy, ``False`` if the
+    server never came up within the health-check budget. Reuses an already-running
+    process across warm invocations.
+
+    Raises :class:`HandlerError` at once, rather than waiting out the budget, when the
+    server refuses the handler's key (401/403) or its process has exited: neither gets
+    better by waiting.
     """
     global api_process
     if api_process is None or api_process.poll() is not None:
-        env = os.environ.copy()
-        env["ACESTEP_API_KEY"] = os.getenv("ACESTEP_API_KEY", "")
-        # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
-        # weights come from the mount, not the image; an explicit override still wins.
-        env["HF_HOME"] = resolve_model_cache(env)
+        env = _server_env()
         checkpoints = link_checkpoints(env["HF_HOME"])
-        logger.info("Starting ACE-Step API server with HF_HOME=%s, checkpoints at %s", env["HF_HOME"], checkpoints)
+        logger.info(
+            "Starting ACE-Step API server with HF_HOME=%s, checkpoints at %s, API key %s",
+            env["HF_HOME"],
+            checkpoints,
+            "set" if "ACESTEP_API_KEY" in env else "not set",
+        )
         api_process = subprocess.Popen(
             ["uv", "run", "acestep-api"],
             cwd=APP_DIR,
@@ -275,11 +316,19 @@ def start_api_server() -> bool:
     deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
     for _ in range(_HEALTH_ATTEMPTS):
         try:
-            response = httpx.get(f"{API_BASE_URL}/v1/stats", timeout=2.0)
+            response = httpx.get(f"{API_BASE_URL}/v1/stats", headers=_local_headers(), timeout=2.0)
             if response.status_code == 200:
                 return True
+            if response.status_code in (401, 403):
+                raise HandlerError(
+                    f"ACE-Step API server failed to start: it refused the handler's API key "
+                    f"(HTTP {response.status_code} on /v1/stats)"
+                )
         except httpx.HTTPError:
             pass
+        exit_code = api_process.poll()
+        if exit_code is not None:
+            raise HandlerError(f"ACE-Step API server failed to start: the server process exited with code {exit_code}")
         if time.monotonic() >= deadline:
             break
         time.sleep(_HEALTH_INTERVAL)
@@ -296,6 +345,9 @@ def handler(event: dict) -> dict:
     try:
         require_model_volume(os.environ)
         started = start_api_server()
+    except HandlerError as exc:
+        logger.error("%s", exc)
+        return _failure(str(exc))
     except OSError as exc:
         # Linking the checkpoints onto the volume failed (missing or read-only mount).
         logger.exception("Could not prepare the model folder on the volume")
@@ -315,7 +367,7 @@ def handler(event: dict) -> dict:
 
 def _submit_task(input_data: dict) -> str:
     """POST /release_task and return the task id, unwrapping the data envelope."""
-    response = httpx.post(f"{API_BASE_URL}/release_task", json=input_data, timeout=30.0)
+    response = httpx.post(f"{API_BASE_URL}/release_task", json=input_data, headers=_local_headers(), timeout=30.0)
     response.raise_for_status()
     outer = response.json()
     data = outer.get("data", outer)
@@ -332,6 +384,7 @@ def _poll_until_complete(task_id: str) -> dict:
         response = httpx.post(
             f"{API_BASE_URL}/query_result",
             json={"task_id_list": [task_id]},
+            headers=_local_headers(),
             timeout=10.0,
         )
         response.raise_for_status()
@@ -430,8 +483,7 @@ def _download_clip(url: str) -> bytes:
     (``API_BASE_URL``) — ACE-Step may return absolute third-party URLs, and the
     credential must never be disclosed to an external result host.
     """
-    api_key = os.getenv("ACESTEP_API_KEY")
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key and _is_worker_local(url) else {}
+    headers = _local_headers() if _is_worker_local(url) else {}
     response = httpx.get(url, headers=headers, timeout=120.0, follow_redirects=True)
     response.raise_for_status()
     return response.content

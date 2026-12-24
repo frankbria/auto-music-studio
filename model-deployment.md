@@ -317,13 +317,13 @@ def start_api_server() -> bool:
     """
     global api_process
     if api_process is None or api_process.poll() is not None:
-        env = os.environ.copy()
-        env["ACESTEP_API_KEY"] = os.getenv("ACESTEP_API_KEY", "")
-        env["HF_HOME"] = resolve_model_cache(env)
+        # The key goes to the server only when it has a value: ACE-Step turns auth on for
+        # any key that isn't None, an empty one included (see docker/handler.py).
+        env = _server_env()
         api_process = subprocess.Popen(["uv", "run", "acestep-api"], cwd=APP_DIR, env=env)
     for _ in range(30):
         try:
-            if httpx.get(f"{API_BASE_URL}/v1/stats", timeout=2.0).status_code == 200:
+            if httpx.get(f"{API_BASE_URL}/v1/stats", headers=_local_headers(), timeout=2.0).status_code == 200:
                 return True
         except httpx.HTTPError:
             pass
@@ -556,7 +556,10 @@ Create a template in the RunPod dashboard:
 - **Volume mount (pods):** `/workspace` (Network Volume). Serverless endpoints ignore
   this and always mount network volumes at `/runpod-volume`; custom paths are not
   supported there.
-- **Environment variables:** `ACESTEP_API_KEY`. Leave `HF_HOME` unset: the image
+- **Environment variables:** `ACESTEP_API_KEY` is optional. On a serverless worker the
+  ACE-Step server listens on 127.0.0.1 inside the container and only the handler talks to
+  it; when a key is set the handler sends it on every request, and when it is unset or
+  empty the server runs without one. Leave `HF_HOME` unset: the image
   defaults it to `/workspace/models/.cache` for pods, and the serverless handler switches
   to `/runpod-volume/models/.cache` when that mount exists. Set `HF_HOME` only to force
   a different cache path; setting it to exactly `/workspace/models/.cache` counts as

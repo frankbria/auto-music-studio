@@ -320,8 +320,10 @@ class TestStartApiServer:
         assert handler_mod.resolve_model_cache({}) == f"{volume}/models/.cache"
 
     def test_returns_false_when_never_healthy(self, handler_mod):
+        popen = MagicMock()
+        popen.return_value.poll.return_value = None  # still running, just never answering
         with (
-            patch.object(handler_mod.subprocess, "Popen", MagicMock()),
+            patch.object(handler_mod.subprocess, "Popen", popen),
             patch.object(handler_mod.httpx, "get", side_effect=httpx.ConnectError("down")),
             patch.object(handler_mod.time, "sleep") as sleep,
         ):
@@ -341,6 +343,124 @@ class TestStartApiServer:
         ):
             assert handler_mod.start_api_server() is True
         popen.assert_not_called()
+
+
+def _acestep_auth_server(popen: MagicMock):
+    """A fake ``GET /v1/stats`` that applies ACE-Step's own auth rule to the env the server was spawned with.
+
+    ``acestep/api_server.py`` reads ``os.getenv("ACESTEP_API_KEY", None)`` and
+    ``acestep/api/http/auth.py`` enforces auth for any key that is not ``None`` — an empty
+    string included — answering 401 to a request without a matching ``Authorization`` header.
+    """
+
+    def get(url, headers=None, timeout=None):
+        server_key = popen.call_args.kwargs["env"].get("ACESTEP_API_KEY")
+        if server_key is None:
+            return _resp({"data": {}})
+        sent = (headers or {}).get("Authorization", "")
+        token = sent[7:] if sent.startswith("Bearer ") else sent
+        return _resp({"detail": "Invalid API key"}, 401) if not sent or token != server_key else _resp({"data": {}})
+
+    return get
+
+
+class TestApiKeyContract:
+    """The handler and the ACE-Step server it spawns must agree on the key (24 Dec: every probe got 401).
+
+    The endpoint set no ``ACESTEP_API_KEY``. The handler passed the server an empty one, which
+    ACE-Step treats as auth on, and probed ``/v1/stats`` without a header, so the server that
+    was up in 22 s was refused for the whole 300 s budget and the song failed.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _no_real_checkpoint_link(self, handler_mod, monkeypatch):
+        monkeypatch.setattr(handler_mod, "link_checkpoints", lambda cache: f"{cache}/../checkpoints")
+
+    @pytest.fixture
+    def popen(self):
+        popen = MagicMock()
+        popen.return_value.poll.return_value = None
+        return popen
+
+    @pytest.mark.parametrize("key", [None, "", "a-real-key"])
+    def test_the_server_answers_the_handlers_health_probe(self, handler_mod, monkeypatch, popen, key):
+        if key is None:
+            monkeypatch.delenv("ACESTEP_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("ACESTEP_API_KEY", key)
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", _acestep_auth_server(popen)),
+            patch.object(handler_mod.time, "sleep") as sleep,
+        ):
+            assert handler_mod.start_api_server() is True
+        sleep.assert_not_called()
+
+    @pytest.mark.parametrize("key", [None, ""])
+    def test_no_key_means_the_server_runs_without_one(self, handler_mod, monkeypatch, popen, key):
+        if key is None:
+            monkeypatch.delenv("ACESTEP_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("ACESTEP_API_KEY", key)
+        get = MagicMock(return_value=_resp({"data": {}}))
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", get),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            handler_mod.start_api_server()
+        assert "ACESTEP_API_KEY" not in popen.call_args.kwargs["env"]
+        assert get.call_args.kwargs["headers"] == {}
+
+    def test_a_key_is_sent_on_every_local_request(self, handler_mod, monkeypatch, popen):
+        monkeypatch.setenv("ACESTEP_API_KEY", "k1")
+        get = MagicMock(return_value=_resp({"data": {}}))
+        post = MagicMock(side_effect=[_release("t"), _query(0), _query(1, result="[]")])
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", get),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            handler_mod.handler({"input": {"prompt": "x"}})
+        bearer = {"Authorization": "Bearer k1"}
+        assert get.call_args.kwargs["headers"] == bearer
+        assert [c.kwargs["headers"] for c in post.call_args_list] == [bearer, bearer, bearer]
+
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_a_refused_key_fails_at_once_with_the_reason(self, handler_mod, monkeypatch, popen, status):
+        monkeypatch.setenv("ACESTEP_API_KEY", "k1")
+        post = MagicMock()
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", return_value=_resp({"detail": "Invalid API key"}, status)),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep") as sleep,
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert out["error"].startswith("ACE-Step API server failed to start: it refused the handler's API key")
+        assert f"HTTP {status}" in out["error"]
+        assert "k1" not in out["error"]
+        sleep.assert_not_called()  # not 300 one-second waits
+        post.assert_not_called()
+
+    def test_a_server_that_exits_fails_at_once_with_its_exit_code(self, handler_mod, popen):
+        popen.return_value.poll.return_value = 1
+        handler_mod.api_process = None
+        get = MagicMock(side_effect=httpx.ConnectError("refused"))
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", get),
+            patch.object(handler_mod.time, "sleep") as sleep,
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out == {
+            "status": "failed",
+            "error": "ACE-Step API server failed to start: the server process exited with code 1",
+            "audio_urls": [],
+        }
+        sleep.assert_not_called()
 
 
 class TestHandlerHappyPath:
