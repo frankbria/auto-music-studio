@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
 import { SongActionsMenu } from "@/components/song/SongActionsMenu"
+import { setComingSoonForTests } from "@/lib/coming-soon"
 
 function renderMenu(
   props: Partial<React.ComponentProps<typeof SongActionsMenu>> = {}
@@ -141,6 +142,35 @@ describe("SongActionsMenu", () => {
     const editor = screen.getByRole("menuitem", { name: /open in editor/i })
     expect(editor).not.toHaveAttribute("data-locked")
     expect(screen.getAllByText("Pro")).toHaveLength(4)
+  })
+
+  it("marks the editing tools coming soon and won't start them", async () => {
+    setComingSoonForTests(true)
+    const { onAction } = renderMenu({ isFreeTier: false })
+    await openMenu()
+
+    for (const name of [
+      /^remix/i,
+      /^edit \(repaint\)/i,
+      /^cover/i,
+      /^extend/i,
+      /^mashup/i,
+      /^sample from song/i,
+      /^get full song/i,
+      /^add vocal/i,
+      /^replace section/i,
+    ]) {
+      const item = screen.getByRole("menuitem", { name })
+      expect(item).toHaveAttribute("aria-disabled", "true")
+      expect(item).toHaveTextContent("Coming soon")
+    }
+    await userEvent.click(screen.getByRole("menuitem", { name: /^extend/i }))
+    expect(onAction).not.toHaveBeenCalled()
+
+    // Tools that don't need the engine stay as they were.
+    expect(
+      screen.getByRole("menuitem", { name: /^crop/i })
+    ).not.toHaveAttribute("aria-disabled")
   })
 
   it("supports keyboard navigation: arrows move focus, Escape closes", async () => {

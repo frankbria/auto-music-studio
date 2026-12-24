@@ -10,6 +10,11 @@ export type ModelInfo = {
   category: string
   description: string
   pro_only: boolean
+  /**
+   * Whether the engine can run it. Where RunPod is the preferred engine, only the models it has loaded are
+   * (`ACEMUSIC_API_RUNPOD_MODELS`); the rest show as coming soon. Absent from an older API, which means yes.
+   */
+  available?: boolean
   vram: string
   steps: string
   dit_size: string
@@ -17,6 +22,24 @@ export type ModelInfo = {
 
 /** The fallback selection when a user has no saved default model preference. */
 export const DEFAULT_MODEL_KEY = "base"
+
+/** Whether the engine can run `model` now. */
+export function isModelAvailable(model: ModelInfo): boolean {
+  return model.available !== false
+}
+
+/**
+ * The model to create with when `selected` can't be used: an engine that can't run it, or a Pro model on a free
+ * account. Prefers the standard default, then the first model this account can use. `selected` itself when it can
+ * be used, or when the list hasn't loaded yet.
+ */
+export function usableModelKey(models: ModelInfo[], selected: string, isPro: boolean): string {
+  const canUse = (m: ModelInfo) => isModelAvailable(m) && (isPro || !m.pro_only)
+  const current = models.find((m) => m.key === selected)
+  if (!current || canUse(current)) return selected
+  const fallback = models.find((m) => m.key === DEFAULT_MODEL_KEY && canUse(m)) ?? models.find(canUse)
+  return fallback?.key ?? selected
+}
 
 /** Fetch the available models through the same-origin BFF proxy. */
 export async function fetchModels(): Promise<ModelInfo[]> {

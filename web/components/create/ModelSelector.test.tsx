@@ -117,6 +117,26 @@ describe("ModelSelector", () => {
     expect(setSelectedModel).toHaveBeenCalledWith("xl-base")
   })
 
+  it("shows a model the engine can't run as coming soon and won't select it", async () => {
+    const models = MODELS.map((m) =>
+      m.key === "xl-base" ? { ...m, available: false } : m
+    )
+    setCtx({ models, subscriptionTier: "pro" })
+    const user = userEvent.setup()
+    render(<ModelSelector />)
+
+    await user.click(screen.getByTestId("model-selector-trigger"))
+    const option = screen.getByTestId("model-option-xl-base")
+    expect(option).toHaveTextContent("Coming soon")
+    expect(option).not.toHaveTextContent("Pro")
+    expect(option).toHaveAttribute("aria-disabled", "true")
+    await user.click(option)
+    expect(setSelectedModel).not.toHaveBeenCalled()
+    expect(screen.getByTestId("model-option-base")).not.toHaveTextContent(
+      "Coming soon"
+    )
+  })
+
   it("renders an empty state when no models are available", async () => {
     setCtx({ models: [] })
     const user = userEvent.setup()

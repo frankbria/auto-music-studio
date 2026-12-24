@@ -18,6 +18,7 @@ import type {
   InspirationSelection,
   VoiceSelection,
 } from "@/lib/audio-inputs"
+import { COMING_SOON_LABEL, areCustomVoicesComingSoon } from "@/lib/coming-soon"
 
 export type AudioInputsValue = {
   audio: AudioSelection | null
@@ -56,6 +57,7 @@ export function AudioInputs({
   const [inspirationOpen, setInspirationOpen] = useState(false)
 
   const hasChips = value.audio || value.voice || value.inspiration
+  const voicesComingSoon = areCustomVoicesComingSoon()
 
   return (
     <div className="flex flex-col gap-2">
@@ -74,11 +76,18 @@ export function AudioInputs({
           type="button"
           variant="outline"
           size="sm"
-          disabled={disabled}
+          // Custom voices need the engine beside the API; until then the API refuses them.
+          disabled={disabled || voicesComingSoon}
+          title={voicesComingSoon ? COMING_SOON_LABEL : undefined}
           onClick={() => setVoiceOpen(true)}
         >
           <HugeiconsIcon icon={VoiceIcon} data-icon="inline-start" />
           Voice
+          {voicesComingSoon && (
+            <span className="text-xs text-muted-foreground">
+              · {COMING_SOON_LABEL}
+            </span>
+          )}
         </Button>
         <Button
           type="button"

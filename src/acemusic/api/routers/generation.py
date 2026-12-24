@@ -10,6 +10,7 @@ bounds and enumerations come from :mod:`acemusic.constants` so CLI and API
 validation share one source of truth.
 """
 
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -52,10 +53,16 @@ from ..services import (
     screening as screening_service,
     users as user_service,
 )
-from ..services.routing import ComputePreference, ComputeUnavailableError
+from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError, no_engine_detail
 from ..services.tiers import Capability
 from ..settings import ApiSettings
-from ._validators import require_voice_model, validate_format, validate_model, validate_time_signature
+from ._validators import (
+    refuse_unless_editing_tools,
+    require_voice_model,
+    validate_format,
+    validate_model,
+    validate_time_signature,
+)
 from .clips import CLIP_TITLE_MAX_LENGTH
 from .models import PRO_ONLY_MODELS
 
@@ -63,6 +70,8 @@ from .models import PRO_ONLY_MODELS
 # short sound is roughly fixed. These are advisory hints returned to the client.
 _SONG_BASE_SECONDS = 30
 _SOUND_BASE_SECONDS = 15
+
+logger = logging.getLogger(__name__)
 
 # Router-level dependency gates every route behind a valid Bearer token, so an
 # unauthenticated request is rejected with 401 before any handler runs.
@@ -225,7 +234,10 @@ async def create_generation(
     moderation_flags = await screening_service.enforce(
         request.prompt, request.style, request.lyrics, request.vocal_language, request.title
     )
-    # US-25.4: a voice the caller cannot use is rejected before anything is charged.
+    # US-25.4: a voice the caller cannot use is rejected before anything is charged. Custom voices are "coming soon"
+    # while editing_tools_enabled is off, since they only work with the engine on this host.
+    if request.voice_model_id is not None:
+        refuse_unless_editing_tools(settings)
     await require_voice_model(request.voice_model_id, str(user.id))
     # US-11.1: pick the compute target BEFORE charging credits, so an unavailable
     # backend yields a clean 503 without ever touching the balance.
@@ -243,11 +255,25 @@ async def create_generation(
         # 503 doesn't report a synthetic "preference" the client never set.
         # A voice pins local just as explicitly as compute_target="local" does, so it
         # reports the same way rather than blaming a preference the caller never set.
+        # A caller who chose a target is told which one; anyone else gets plain words (#339), and the routing
+        # detail goes to the log for whoever runs the deployment.
         if request.compute_target in ("local", "remote") or request.voice_model_id:
-            detail = f"Requested compute target '{exc.target.value}' is unavailable."
+            detail = f"Requested compute target '{exc.target.value}' is unavailable. You haven't been charged."
         else:
-            detail = f"Compute target '{exc.target.value}' is unavailable (preference: {exc.preference.value})."
+            logger.warning("No song engine available: target %s, preference %s", exc.target.value, exc.preference.value)
+            detail = no_engine_detail(settings)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
+    if resolved_target == ComputeTarget.REMOTE:
+        # ACE-Step runs its primary model for one it hasn't loaded, so a remote job for such a model would be charged
+        # and quietly made with another. Refused instead, before charging.
+        if request.model is not None and request.model not in settings.runpod_model_set:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"The {request.model} model isn't available right now. You haven't been charged.",
+            )
+        # A request naming no model runs on the primary, so the #807 tier rule is judged on that model too.
+        if request.model is None and settings.runpod_primary_model in PRO_ONLY_MODELS:
+            await require_tier_capability(current.user_id, Capability.XL_MODELS)
     # US-9.6: credits are deducted atomically at queue time. Cost is judged on
     # the merged request, since a preset may supply the mode.
     job = await credits_service.charge_and_create(

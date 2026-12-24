@@ -7,6 +7,9 @@
 # Model weights are NOT baked in — they load at runtime from a RunPod Network Volume
 # (models/.cache at the volume root). Pods mount it at /workspace; serverless endpoints
 # always mount it at /runpod-volume, and handler.py switches HF_HOME to match (#799).
+# Never create /runpod-volume in this image: handler.py takes its presence to mean the
+# volume is attached, and fails every job when it's missing rather than downloading the
+# models to container disk on each cold start.
 # See model-deployment.md §3.3, §5.3. Keeping weights
 # out of the image holds it under the 10GB target and lets every worker share one
 # volume.
@@ -19,8 +22,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 
-# uv drives ACE-Step's Python environment (matches local deployment in §2.3).
-RUN pip install --no-cache-dir uv
+# uv drives ACE-Step's Python environment (matches local deployment in §2.3). It's copied
+# in from Astral's image, pinned by version and digest, rather than pip-installed: the
+# base image's Python is marked externally managed (PEP 668), so a plain `pip install`
+# fails the build.
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /bin/
 
 # Clone the ACE-Step-1.5 fork and install its dependencies. The code lives in the
 # image; only the weights come from the Network Volume.
@@ -32,7 +38,9 @@ RUN uv venv && uv sync
 # Serverless extras: the RunPod SDK, httpx for the handler's API proxy (httpx is the
 # HTTP client used throughout the platform), and boto3 so the handler can upload
 # generated clips to S3 and return presigned URLs the platform can fetch (US-11.x).
-RUN pip install --no-cache-dir runpod httpx boto3
+# They go into the system Python that runs `python /app/handler.py`, not ACE-Step's venv;
+# the container is isolated, so overriding the externally-managed marker is safe here.
+RUN uv pip install --system --break-system-packages --no-cache runpod httpx boto3
 
 # Serverless handler (bridges RunPod events to the local ACE-Step API).
 COPY handler.py /app/handler.py

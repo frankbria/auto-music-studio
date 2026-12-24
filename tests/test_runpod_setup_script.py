@@ -352,3 +352,47 @@ class TestCliParsing:
     def test_container_disk_flag(self):
         assert rp.parse_args([]).container_disk == 50
         assert rp.parse_args(["--container-disk", "120"]).container_disk == 120
+
+    def test_models_default_to_turbo(self):
+        assert rp.parse_args([]).models == "turbo"
+
+
+class TestDownloadScript:
+    """The one-shot download must leave the models on the volume, not the pod's own disk."""
+
+    def test_links_ace_steps_checkpoints_onto_the_volume_before_starting(self):
+        script = rp.build_download_script()
+        link = script.index("ln -s /workspace/models/checkpoints checkpoints")
+        assert link < script.index("uv run acestep-api")
+
+    def test_names_each_model_by_its_ace_step_directory_in_slot_order(self):
+        script = rp.build_download_script(["turbo", "base"])
+        assert "export ACESTEP_CONFIG_PATH=acestep-v15-turbo;" in script
+        assert "export ACESTEP_CONFIG_PATH2=acestep-v15-base;" in script
+        assert "ACESTEP_CONFIG_PATH3" not in script
+
+    def test_probes_readiness_without_curl(self):
+        # The worker image installs git only; curl may be absent, which would fail every run after 30 minutes.
+        assert "curl" not in rp.build_download_script()
+        assert "urllib.request.urlopen('http://localhost:8001/v1/stats'" in rp.build_download_script()
+
+    @pytest.mark.parametrize(
+        "models", [[], ["turbo", "base", "sft", "xl-base"], ["turbo", "huge"], ["xl-turbo"], ["turbo", "xl-base"]]
+    )
+    def test_refuses_an_impossible_model_list(self, models):
+        with pytest.raises(ValueError):
+            rp.build_download_script(models)
+
+    def test_the_cli_refuses_an_unknown_model_before_calling_runpod(self, monkeypatch, capsys):
+        monkeypatch.setenv("RUNPOD_API_KEY", "rp-key")
+        assert rp.main(["--models", "turbo,huge", "--yes"]) == 2
+        assert "Unknown model" in capsys.readouterr().err
+
+    def test_the_cli_refuses_xl_before_starting_a_paid_pod(self, monkeypatch, capsys):
+        # Codex, #851: ACE-Step's download map has no XL entries, so the pod could only fail after its whole wait.
+        monkeypatch.setenv("RUNPOD_API_KEY", "rp-key")
+        with respx.mock(assert_all_called=False) as router:
+            route = router.route(host="api.runpod.io")
+            assert rp.main(["--models", "turbo,xl-turbo", "--yes"]) == 2
+            assert not route.called
+        assert "download map has no XL entries" in capsys.readouterr().err

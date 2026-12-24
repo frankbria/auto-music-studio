@@ -1,0 +1,62 @@
+# Build the RunPod worker image (docker/) on pull requests that change it. Build only;
+# publishing is "Docker Publish", from main.
+#
+# The worker image went unbuilt for months: publishing was switched off, and the "build
+# images" job in ci.yml builds the API image, not this one. A base-image bump (#260)
+# broke `pip install` in it, and nobody saw until the first real publish. This job runs
+# the build where the change is made, then checks the things the worker needs at
+# runtime: uv on PATH, ACE-Step's server installed in its venv, and the handler's
+# packages importable by the `python` that runs `python /app/handler.py`.
+name: Worker image
+
+on:
+  pull_request:
+    paths:
+      - "docker/**"
+      - ".github/workflows/worker-image.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build worker image
+    runs-on: ubuntu-latest
+    # The CUDA base and ACE-Step's dependencies are large; a cold build takes a while.
+    timeout-minutes: 45
+    steps:
+      # The image is several GB and is loaded into the local daemon for the checks
+      # below, which the runner's free disk can't hold alongside its preinstalled SDKs.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+
+      - name: Build the worker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker
+          push: false
+          load: true
+          tags: ace-step-worker:ci
+          # Reads the cache "Docker Publish" fills on main; a PR doesn't write to it.
+          cache-from: type=gha
+
+      - name: uv is on PATH
+        run: docker run --rm --entrypoint uv ace-step-worker:ci --version
+
+      - name: ACE-Step's server is installed in its venv
+        run: docker run --rm --entrypoint test ace-step-worker:ci -x /app/ACE-Step-1.5/.venv/bin/acestep-api
+
+      - name: The handler's Python has its packages
+        run: >-
+          docker run --rm --entrypoint python ace-step-worker:ci
+          -c "import sys; sys.path.insert(0, '/app'); import runpod, httpx, boto3, handler; print('handler imports ok')"
