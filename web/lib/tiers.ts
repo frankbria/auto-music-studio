@@ -1,4 +1,3 @@
-import { EDITING_TOOLS_COMING_SOON, XL_MODELS_COMING_SOON } from "@/lib/coming-soon"
 /**
  * Tier vocabulary shared by the UI (US-26.2).
  *
@@ -7,6 +6,8 @@ import { EDITING_TOOLS_COMING_SOON, XL_MODELS_COMING_SOON } from "@/lib/coming-s
  * `feature`/`message`/`upgrade_url` fields, so a lock discovered server-side and one
  * predicted client-side read the same way.
  */
+
+import { EDITING_TOOLS_COMING_SOON, XL_MODELS_COMING_SOON } from "@/lib/coming-soon"
 
 export type Tier = "free" | "pro" | "enterprise"
 

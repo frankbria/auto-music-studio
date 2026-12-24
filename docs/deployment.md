@@ -235,7 +235,8 @@ To switch one on:
 1. Set the API setting and [recreate](#applying-a-change-to-envdocker) the `api` service.
 2. Where the table names a web constant, merge a pull request that flips it. It ships with the next deploy.
 
-The model picker needs no web change: it reads `available` from `/api/v1/models`, which follows
+The model picker needs no web change, and picks up a change within a minute (the web caches the list that long): it
+reads `available` from `/api/v1/models`, which follows
 `ACEMUSIC_API_RUNPOD_MODELS` wherever RunPod is the preferred engine (`remote_only` or `remote_first`). Elsewhere every
 model is available. The models must already be loaded on the endpoint (`scripts/runpod-setup.py --models`, and the
 endpoint's `ACESTEP_CONFIG_PATH*`; see `docs/development.md`). XL can't be set up that way yet, because ACE-Step's
