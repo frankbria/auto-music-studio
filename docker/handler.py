@@ -98,8 +98,26 @@ CHECKPOINTS_DIR = f"{APP_DIR}/checkpoints"
 # Health-check tuning: poll GET /v1/stats once a second while the server loads its models on a cold
 # start. Loading even the turbo model from the volume can take well over the old 30 seconds; the budget
 # is ACESTEP_STARTUP_TIMEOUT seconds (default 300).
-_HEALTH_ATTEMPTS = int(os.getenv("ACESTEP_STARTUP_TIMEOUT", "300"))
 _HEALTH_INTERVAL = 1.0
+_DEFAULT_STARTUP_TIMEOUT = 300
+
+
+def _startup_attempts(raw: str | None) -> int:
+    """Health polls for a startup budget of ``raw`` seconds, one poll per ``_HEALTH_INTERVAL``.
+
+    A missing or malformed value falls back to the default, logged, rather than stopping the worker at import.
+    """
+    try:
+        seconds = float(raw) if raw else _DEFAULT_STARTUP_TIMEOUT
+    except ValueError:
+        logging.getLogger(__name__).warning(
+            "ACESTEP_STARTUP_TIMEOUT=%r is not a number of seconds; using %ss", raw, _DEFAULT_STARTUP_TIMEOUT
+        )
+        seconds = _DEFAULT_STARTUP_TIMEOUT
+    return max(1, int(seconds / _HEALTH_INTERVAL))
+
+
+_HEALTH_ATTEMPTS = _startup_attempts(os.getenv("ACESTEP_STARTUP_TIMEOUT"))
 
 # Result-poll tuning: generation can take minutes on larger models / cold caches.
 _POLL_INTERVAL = 1.0
@@ -139,7 +157,9 @@ def link_checkpoints(model_cache: str, link: str = CHECKPOINTS_DIR) -> str:
     """Point ACE-Step's checkpoints folder at ``models/checkpoints`` beside ``model_cache`` and return that target.
 
     Idempotent across warm invocations. Anything already in a real folder there (files shipped with the code) is
-    copied across without overwriting what the volume holds, then the folder is replaced by the link.
+    merged across, folder by folder, never overwriting a file the volume holds, then the folder is replaced by the
+    link. A failure here (a read-only or missing volume) raises, so the worker reports it instead of downloading the
+    models to container disk.
     """
     target = os.path.join(os.path.dirname(model_cache), "checkpoints")
     os.makedirs(target, exist_ok=True)
@@ -148,13 +168,21 @@ def link_checkpoints(model_cache: str, link: str = CHECKPOINTS_DIR) -> str:
             return target
         os.unlink(link)
     elif os.path.isdir(link):
-        for name in os.listdir(link):
-            destination = os.path.join(target, name)
-            if not os.path.exists(destination):
-                shutil.move(os.path.join(link, name), destination)
+        _merge_without_overwriting(link, target)
         shutil.rmtree(link)
     os.symlink(target, link)
     return target
+
+
+def _merge_without_overwriting(source: str, destination: str) -> None:
+    """Move what ``source`` holds into ``destination``, recursing into folders both have; existing files win."""
+    for name in os.listdir(source):
+        src = os.path.join(source, name)
+        dst = os.path.join(destination, name)
+        if not os.path.lexists(dst):
+            shutil.move(src, dst)
+        elif os.path.isdir(src) and os.path.isdir(dst) and not os.path.islink(dst):
+            _merge_without_overwriting(src, dst)
 
 
 class HandlerError(Exception):
@@ -204,7 +232,13 @@ def handler(event: dict) -> dict:
         {"status": "completed", "audio_urls": [...]}                  on success
         {"status": "failed", "error": "...", "audio_urls": []}        on any failure
     """
-    if not start_api_server():
+    try:
+        started = start_api_server()
+    except OSError as exc:
+        # Linking the checkpoints onto the volume failed (missing or read-only mount).
+        logger.exception("Could not prepare the model folder on the volume")
+        return _failure(f"ACE-Step API server failed to start: model folder on the volume unusable ({exc})")
+    if not started:
         return _failure("ACE-Step API server failed to start")
 
     input_data = (event or {}).get("input") or {}

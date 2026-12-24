@@ -479,8 +479,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--models",
         default=",".join(DEFAULT_MODELS),
         help=(
-            "Comma-separated models to download, one to three (e.g. turbo,xl-turbo). Give the endpoint the matching "
-            "ACESTEP_CONFIG_PATH* settings and the API ACEMUSIC_API_RUNPOD_MODELS. Ignored with --download-cmd."
+            "Comma-separated models to download, one to three, the first being the primary (e.g. turbo,base). Give "
+            "the endpoint the matching ACESTEP_CONFIG_PATH* settings and the API ACEMUSIC_API_RUNPOD_MODELS. XL "
+            "models aren't downloadable this way yet: ACE-Step's download map has no XL entries. Ignored with "
+            "--download-cmd."
         ),
     )
     parser.add_argument("--timeout", type=float, default=3600.0, help="Max seconds to wait for the download to finish.")

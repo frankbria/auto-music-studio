@@ -303,6 +303,11 @@ class ApiSettings(BaseSettings):
         """``runpod_models`` as a set of app model names."""
         return frozenset(name.strip() for name in self.runpod_models.split(",") if name.strip())
 
+    @property
+    def runpod_primary_model(self) -> str:
+        """The first of ``runpod_models``: ACE-Step's primary, which runs any request that names no model."""
+        return next(name.strip() for name in self.runpod_models.split(",") if name.strip())
+
     @field_validator("runpod_models")
     @classmethod
     def _check_runpod_models(cls, value: str) -> str:

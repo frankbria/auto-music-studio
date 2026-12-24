@@ -395,6 +395,19 @@ class TestComputeRouting:
             # Only the loaded model's request made a job, so only it was charged.
             assert [job.input_params.get("model") for job in jobs] == ["turbo"]
 
+    async def test_remote_with_no_model_judges_the_primary_by_the_pro_rule(self, monkeypatch, settings):
+        # Codex, #851: a request naming no model runs on ACE-Step's primary, so an XL primary needs Pro.
+        _set_availability(monkeypatch, local=False, remote=True)
+        s = settings.model_copy(update={"compute_preference": "remote_only", "runpod_models": "xl-turbo,turbo"})
+        async with await self._client_for(s) as client:
+            free = await make_user("route-primary-free@example.com")
+            pro = await make_user("route-primary-pro@example.com", tier=PRO)
+            refused = await client.post(GENERATE_URL, json={"prompt": "x"}, headers=_auth_headers(free, s))
+            allowed = await client.post(GENERATE_URL, json={"prompt": "x"}, headers=_auth_headers(pro, s))
+            assert refused.status_code == 403, refused.text
+            assert await Job.find(Job.user_id == free.id).to_list() == []
+            assert allowed.status_code == 202, allowed.text
+
     async def test_per_request_local_overrides_remote_first_preference(self, monkeypatch, settings):
         _set_availability(monkeypatch, local=True, remote=True)
         s = settings.model_copy(update={"compute_preference": "remote_first"})

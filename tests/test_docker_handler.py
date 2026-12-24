@@ -110,6 +110,24 @@ class TestLinkCheckpoints:
         assert (target / "acestep-v15-turbo" / "weights").read_text() == "from the volume"
         assert (target / "README").read_text() == "shipped"
 
+    def test_merges_a_model_folder_both_sides_hold_without_losing_files(self, handler_mod, tmp_path):
+        # Codex, #851: a partly downloaded folder on the volume must gain the image's extra files, not lose them.
+        cache = tmp_path / "volume" / "models" / ".cache"
+        target = tmp_path / "volume" / "models" / "checkpoints"
+        (target / "acestep-v15-turbo").mkdir(parents=True)
+        (target / "acestep-v15-turbo" / "model.safetensors").write_text("volume")
+        link = tmp_path / "app" / "checkpoints"
+        (link / "acestep-v15-turbo" / "sub").mkdir(parents=True)
+        (link / "acestep-v15-turbo" / "model.safetensors").write_text("image")
+        (link / "acestep-v15-turbo" / "config.json").write_text("{}")
+        (link / "acestep-v15-turbo" / "sub" / "extra.bin").write_text("x")
+
+        handler_mod.link_checkpoints(str(cache), link=str(link))
+
+        assert (target / "acestep-v15-turbo" / "model.safetensors").read_text() == "volume"
+        assert (target / "acestep-v15-turbo" / "config.json").read_text() == "{}"
+        assert (target / "acestep-v15-turbo" / "sub" / "extra.bin").read_text() == "x"
+
     def test_is_idempotent_across_warm_invocations(self, handler_mod, tmp_path):
         cache = tmp_path / "volume" / "models" / ".cache"
         link = tmp_path / "app" / "checkpoints"
@@ -117,6 +135,20 @@ class TestLinkCheckpoints:
         first = handler_mod.link_checkpoints(str(cache), link=str(link))
         assert handler_mod.link_checkpoints(str(cache), link=str(link)) == first
         assert os.readlink(link) == first
+
+
+class TestStartupBudget:
+    @pytest.mark.parametrize(
+        ("raw", "attempts"), [(None, 300), ("", 300), ("600", 600), ("90.5", 90), ("5m", 300), ("0", 1), ("-3", 1)]
+    )
+    def test_reads_seconds_and_falls_back_on_nonsense(self, handler_mod, raw, attempts):
+        assert handler_mod._startup_attempts(raw) == attempts
+
+    def test_an_unusable_volume_fails_the_job_with_a_clear_message(self, handler_mod):
+        with patch.object(handler_mod, "start_api_server", side_effect=PermissionError("read-only")):
+            out = handler_mod.handler({"input": {"prompt": "x"}})
+        assert out["status"] == "failed"
+        assert "model folder on the volume unusable" in out["error"]
 
 
 class TestStartApiServer:
