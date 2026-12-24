@@ -149,6 +149,18 @@ back, and exits non-zero — a deploy that leaves the site down must not report 
 Re-running the same SHA is a no-op, gated on what is actually serving rather than on the
 recorded tag alone, so a stack that has since fallen over is still brought back.
 
+### The public check runs on the host
+
+After the rollout, each deploy job asks the public health URL which commit it serves ("Confirm the deployed
+commit"). It fetches the URL **on the host**, over the same ssh login the rollout used, so the request still goes
+through DNS, the public address, TLS and nginx to the new container. It doesn't fetch it from the runner, because
+GitHub runs some jobs on AWS. From 24 Dec, every AWS runner's connection to both hosts' port 443 timed out while every
+Azure runner's passed, so a runner-side check failed live deploys depending on where the job happened to run.
+
+The step then tries the URL from the runner too, for information only. If that fails, it adds a warning with the
+runner's public address, to match against the host's firewall or blocklist. A site that outside clients can't reach
+matters beyond CD, since Stripe's webhooks also come from outside.
+
 ### Enabling it
 
 The deploy job is skipped until it is configured — *skipped*, not green having done
@@ -191,6 +203,10 @@ without the others fails songs that would have finished: the API gives up while 
 GPU time is billed anyway.
 
 ### RunPod endpoint: volume and worker count
+
+- **The start command is `python /app/handler.py`**: the `python` on the image's PATH, which has the handler's
+  packages (`runpod`, `httpx`, `boto3`). ACE-Step's own `.venv` python doesn't have them. The image's default CMD
+  starts the ACE-Step API, not the RunPod worker, so the endpoint must override it.
 
 - **The endpoint needs its network volume.** A serverless worker with nothing mounted at `/runpod-volume` (and no
   `HF_HOME` of its own) fails every job with "no network volume is mounted". Otherwise it would download the models to
@@ -289,7 +305,7 @@ local runbook. Both deploy jobs run `scripts/ci-deploy.sh`, so staging and produ
 | Variable (repository) | `STAGING_DEPLOY_ENABLED` | `true` turns the staging job on; until then it is skipped |
 | Variable (`staging` env) | `DEPLOY_PATH` | Host directory holding `compose.yaml` and `.env.docker` |
 | Variable (`staging` env) | `DEPLOY_HEALTH_URL` | Host-local health URL `deploy.sh` gates on (the stack's own API port, not the shared box's 8000) |
-| Variable (`staging` env) | `STAGING_HEALTH_URL` | Public health URL, checked after the rollout |
+| Variable (`staging` env) | `STAGING_HEALTH_URL` | Public health URL, checked from the host after the rollout ([why](#the-public-check-runs-on-the-host)) |
 | Secret (`staging` env) | `DEPLOY_HOST`, `DEPLOY_USER` | SSH target over Tailscale |
 | Secret (`staging` env) | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | Tailscale OAuth client (scope `auth_keys`, tag `tag:ci`) the runner joins the tailnet with |
 
@@ -320,7 +336,7 @@ loopback ports behind host nginx and certbot.
 | --- | --- | --- |
 | Variable (repository) | `DEPLOY_ENABLED` | `true` turns the production job on; until then it is skipped. It also needs staging on, since it waits for staging |
 | Protection rule (`production` env) | Deployment branches: protected only | A dispatched feature-branch run stops at staging |
-| Variable (`production` env) | `PRODUCTION_HEALTH_URL` | Public health URL, checked after the rollout |
+| Variable (`production` env) | `PRODUCTION_HEALTH_URL` | Public health URL, checked from the host after the rollout ([why](#the-public-check-runs-on-the-host)) |
 | Variable (repository) | `DEPLOY_USER` | SSH login on the production box: `deploy`, not root (the staging job still reads its own `DEPLOY_USER` secret) |
 | Secret (`production` env) | `DEPLOY_HOST` | SSH target over Tailscale |
 

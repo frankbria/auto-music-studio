@@ -151,17 +151,29 @@ jobs:
         env:
           HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
           IMAGE_TAG: ${{ needs.publish.outputs.sha }}
-        # Independent of the host's own check: asks the public endpoint which commit it is
-        # serving. The workflow reporting success is not evidence that it did.
+          # The same login as the rollout step: `deploy` runs only curl here, no docker and no sudo.
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        # Independent of the host's own check: asks the public URL which commit it is serving.
+        # The workflow reporting success is not evidence that it did.
         if: vars.PRODUCTION_HEALTH_URL != ''
         run: |
           set -euo pipefail
-          # Up to 6 tries, 10 s apart: a single 10 s curl timed out on a site that was live (#848,
-          # 87529c0, a0a37da). A wrong build_sha is retried too, in case the old container is still
-          # answering. Only the last result decides, and it still fails loudly.
+          # The public URL is fetched ON the host, over the ssh login ci-deploy.sh just used, not from
+          # this runner. It still goes through DNS, the public address, TLS and nginx to the new
+          # container. From the runner it failed whenever GitHub placed the job on AWS: every AWS
+          # runner's connection to both hosts' port 443 timed out from 24 Dec, while every Azure
+          # runner's passed (#848). Where the runner sits must not decide a deploy.
+          ssh_opts=(-n -o BatchMode=yes -o ConnectTimeout=15)
+          if [[ -f ~/.ssh/deploy_key ]]; then
+            ssh_opts+=(-i ~/.ssh/deploy_key)
+          fi
+          fetch="curl -fsS --max-time 10 $(printf '%q' "$HEALTH_URL")"
+          # Up to 6 tries, 10 s apart. A wrong build_sha is retried too, in case the old container is
+          # still answering. Only the last result decides, and it still fails loudly.
           running=""
           for attempt in 1 2 3 4 5 6; do
-            if body="$(curl -fsS --max-time 10 "$HEALTH_URL")"; then
+            if body="$(ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" "$fetch")"; then
               running="$(printf '%s' "$body" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
               if [[ "$running" == "$IMAGE_TAG" ]]; then
                 break
@@ -179,7 +191,16 @@ jobs:
             echo "::error title=Deploy not live::$HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
             exit 1
           fi
-          echo "$HEALTH_URL is serving $running"
+          echo "$HEALTH_URL is serving $running (fetched on the host)"
+          # Information only, never a failure: can this runner reach the site from outside? If not,
+          # name the runner's public address, so it can be matched against the host's firewall or
+          # blocklist. Stripe's webhooks, for one, come from outside.
+          if curl -fsS -o /dev/null --max-time 10 "$HEALTH_URL"; then
+            echo "This runner also reached $HEALTH_URL from outside."
+          else
+            runner_ip="$(curl -fsS --max-time 5 https://checkip.amazonaws.com || true)"
+            echo "::warning title=Site unreachable from this runner::$HEALTH_URL did not answer this runner (public address ${runner_ip:-unknown}). The deploy is live; see the host's firewall or blocklist."
+          fi
 
   deploy-staging:
     name: Deploy to staging
@@ -227,15 +248,26 @@ jobs:
         env:
           HEALTH_URL: ${{ vars.STAGING_HEALTH_URL }}
           IMAGE_TAG: ${{ needs.publish.outputs.sha }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
         if: vars.STAGING_HEALTH_URL != ''
         run: |
           set -euo pipefail
-          # Up to 6 tries, 10 s apart: a single 10 s curl timed out on a site that was live (#848,
-          # 87529c0, a0a37da). A wrong build_sha is retried too, in case the old container is still
-          # answering. Only the last result decides, and it still fails loudly.
+          # The public URL is fetched ON the host, over the ssh login ci-deploy.sh just used, not from
+          # this runner. It still goes through DNS, the public address, TLS and nginx to the new
+          # container. From the runner it failed whenever GitHub placed the job on AWS: every AWS
+          # runner's connection to both hosts' port 443 timed out from 24 Dec, while every Azure
+          # runner's passed (#848). Where the runner sits must not decide a deploy.
+          ssh_opts=(-n -o BatchMode=yes -o ConnectTimeout=15)
+          if [[ -f ~/.ssh/deploy_key ]]; then
+            ssh_opts+=(-i ~/.ssh/deploy_key)
+          fi
+          fetch="curl -fsS --max-time 10 $(printf '%q' "$HEALTH_URL")"
+          # Up to 6 tries, 10 s apart. A wrong build_sha is retried too, in case the old container is
+          # still answering. Only the last result decides, and it still fails loudly.
           running=""
           for attempt in 1 2 3 4 5 6; do
-            if body="$(curl -fsS --max-time 10 "$HEALTH_URL")"; then
+            if body="$(ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" "$fetch")"; then
               running="$(printf '%s' "$body" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
               if [[ "$running" == "$IMAGE_TAG" ]]; then
                 break
@@ -253,4 +285,13 @@ jobs:
             echo "::error title=Deploy not live::$HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
             exit 1
           fi
-          echo "$HEALTH_URL is serving $running"
+          echo "$HEALTH_URL is serving $running (fetched on the host)"
+          # Information only, never a failure: can this runner reach the site from outside? If not,
+          # name the runner's public address, so it can be matched against the host's firewall or
+          # blocklist. Stripe's webhooks, for one, come from outside.
+          if curl -fsS -o /dev/null --max-time 10 "$HEALTH_URL"; then
+            echo "This runner also reached $HEALTH_URL from outside."
+          else
+            runner_ip="$(curl -fsS --max-time 5 https://checkip.amazonaws.com || true)"
+            echo "::warning title=Site unreachable from this runner::$HEALTH_URL did not answer this runner (public address ${runner_ip:-unknown}). The deploy is live; see the host's firewall or blocklist."
+          fi
