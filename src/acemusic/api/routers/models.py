@@ -9,12 +9,19 @@ ship without a frontend change.
 The endpoint is **public** (no auth): model info is not sensitive, and the
 selector renders before a user is necessarily authenticated. The ``pro_only``
 flag is what ``POST /generate`` enforces (#807), through :data:`PRO_ONLY_MODELS`.
+
+``available`` says whether the configured engine can run a model. Where RunPod is the preferred engine, that is
+the models it has loaded (``ACEMUSIC_API_RUNPOD_MODELS``): ``POST /generate`` refuses any other there, so the
+selector shows them as coming soon. Anywhere else (local, staging) every model stays available, as before.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from acemusic.constants import MODELS
+
+from ..auth.dependencies import get_settings
+from ..settings import ApiSettings
 
 router = APIRouter(prefix="/models", tags=["models"])
 
@@ -40,6 +47,7 @@ class ModelInfo(BaseModel):
     category: str
     description: str
     pro_only: bool
+    available: bool = True
     vram: str
     steps: str
     dit_size: str
@@ -83,7 +91,19 @@ _MODELS_LIST: list[ModelInfo] = _build_models()
 PRO_ONLY_MODELS = frozenset(model.key for model in _MODELS_LIST if model.pro_only)
 
 
+def available_models(settings: ApiSettings) -> frozenset[str] | None:
+    """The models the preferred engine can run, or ``None`` when nothing limits them (no RunPod preference)."""
+    if settings.runpod_enabled and settings.compute_preference in ("remote_only", "remote_first"):
+        return settings.runpod_model_set
+    return None
+
+
 @router.get("", response_model=ModelsListResponse)
-def list_models() -> ModelsListResponse:
-    """Return all model variants with display metadata for the UI selector."""
-    return ModelsListResponse(models=_MODELS_LIST)
+def list_models(settings: ApiSettings = Depends(get_settings)) -> ModelsListResponse:
+    """Return all model variants with display metadata for the UI selector, marking those the engine can't run."""
+    limit = available_models(settings)
+    if limit is None:
+        return ModelsListResponse(models=_MODELS_LIST)
+    return ModelsListResponse(
+        models=[model.model_copy(update={"available": model.key in limit}) for model in _MODELS_LIST]
+    )

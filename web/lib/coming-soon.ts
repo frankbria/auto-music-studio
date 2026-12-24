@@ -7,6 +7,13 @@ import type { SongActionId } from "@/lib/song-actions"
  */
 export const EDITING_TOOLS_COMING_SOON = true
 
+/**
+ * The plan lists (Pricing, Billing, the upgrade prompt) mark the XL models "coming soon" while this is true. The model
+ * picker itself follows the API's `available` instead (`ACEMUSIC_API_RUNPOD_MODELS`). When XL is loaded on the engine,
+ * set this to false too.
+ */
+export const XL_MODELS_COMING_SOON = true
+
 export const COMING_SOON_LABEL = "Coming soon"
 
 const COMING_SOON_ACTIONS: ReadonlySet<SongActionId> = new Set<SongActionId>([

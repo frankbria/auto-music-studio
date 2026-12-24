@@ -205,6 +205,28 @@ To check, the API logs `OAuth sign-in providers configured: google, discord` at 
 `/api/v1/auth/providers` lists the same names. The app asks Discord for `identify email`; an account with no verified
 email is refused with a message saying so.
 
+### Switching "coming soon" features on
+
+Some features are switched off while the song engine runs on RunPod, and show "Coming soon" in the web app. Each has an
+API setting, read when the container is created, and some also have a web constant that is fixed at build time and so
+needs a pull request.
+
+| Feature | API, in `.env.docker` | Web, in `web/lib/coming-soon.ts` |
+|---|---|---|
+| Editing tools (extend, cover, remix, repaint, mashup, sample, add vocal, full song) and custom voices | `ACEMUSIC_API_EDITING_TOOLS_ENABLED=true` | `EDITING_TOOLS_COMING_SOON = false` |
+| A model in the picker (XL, or base and sft while RunPod has only turbo) | add it to `ACEMUSIC_API_RUNPOD_MODELS`, e.g. `turbo,xl-turbo` | XL only: `XL_MODELS_COMING_SOON = false`, which drops "(coming soon)" from the plan lists |
+| Buying plans and credit packs | `ACEMUSIC_API_SALES_PAUSED=false` | none |
+
+To switch one on:
+1. Set the API setting and [recreate](#applying-a-change-to-envdocker) the `api` service.
+2. Where the table names a web constant, merge a pull request that flips it. It ships with the next deploy.
+
+The model picker needs no web change: it reads `available` from `/api/v1/models`, which follows
+`ACEMUSIC_API_RUNPOD_MODELS` wherever RunPod is the preferred engine (`remote_only` or `remote_first`). Elsewhere every
+model is available. The models must already be loaded on the endpoint (`scripts/runpod-setup.py --models`, and the
+endpoint's `ACESTEP_CONFIG_PATH*`; see `docs/development.md`). XL can't be set up that way yet, because ACE-Step's
+download map has no XL entries.
+
 ### Support contact (#339)
 
 `SUPPORT_CONTACT` in `.env.docker` is what `/support` shows, and every error page links there: an email address
