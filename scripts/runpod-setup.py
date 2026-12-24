@@ -28,7 +28,7 @@ PREREQUISITES
   (This is the Layer-1 / ops credential, read directly here — the API layer's
   ``ACEMUSIC_API_RUNPOD_*`` settings are separate.)
 - The US-11.3 worker image published and pullable (default
-  ``frankbria/ace-step:latest``; override with ``--image``).
+  ``frankbria18/ace-step:latest``; override with ``--image``).
 
 USAGE
 =====
@@ -73,7 +73,7 @@ except ModuleNotFoundError:  # run from a checkout without the package installed
 # RunPod's management REST API v2. REST v1 (``https://rest.runpod.io/v1``) was
 # retired on 2026-11-15 (https://docs.runpod.io/api-reference-v2/migrate-from-v1).
 DEFAULT_REST_BASE_URL = "https://api.runpod.io/v2"
-DEFAULT_IMAGE = "frankbria/ace-step:latest"
+DEFAULT_IMAGE = "frankbria18/ace-step:latest"
 DEFAULT_VOLUME_NAME = "ace-step-models"
 DEFAULT_REGION = "EU-RO-1"
 DEFAULT_SIZE_GB = 100

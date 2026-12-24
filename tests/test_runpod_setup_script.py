@@ -50,7 +50,7 @@ def _run(client, **overrides):
         volume_name="ace-step-models",
         size_gb=100,
         region="EU-RO-1",
-        image="frankbria/ace-step:latest",
+        image="frankbria18/ace-step:latest",
         gpu_type="NVIDIA GeForce RTX 4090",
         download_cmd=["bash", "-lc", "echo hi"],
         timeout=60.0,
@@ -153,7 +153,7 @@ class TestPodPayload:
     def test_v2_shape_with_volume_image_and_download_command(self):
         payload = rp.build_download_pod_payload(
             volume_id="vol-1",
-            image="frankbria/ace-step:latest",
+            image="frankbria18/ace-step:latest",
             gpu_type="NVIDIA GeForce RTX 4090",
             download_cmd=["bash", "-lc", "echo hi"],
             name="ace-step-weights-download",
@@ -162,7 +162,7 @@ class TestPodPayload:
         )
         assert payload == {
             "name": "ace-step-weights-download",
-            "image": "frankbria/ace-step:latest",
+            "image": "frankbria18/ace-step:latest",
             "gpu": {"id": "NVIDIA GeForce RTX 4090", "count": 1},
             # The pod must be pinned to the volume's data center to be able to attach it.
             "dataCenterIds": ["EU-RO-1"],
