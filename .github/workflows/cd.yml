@@ -156,7 +156,25 @@ jobs:
         if: vars.PRODUCTION_HEALTH_URL != ''
         run: |
           set -euo pipefail
-          running="$(curl -fsS --max-time 10 "$HEALTH_URL" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          # Up to 6 tries, 10 s apart: a single 10 s curl timed out on a site that was live (#848,
+          # 87529c0, a0a37da). A wrong build_sha is retried too, in case the old container is still
+          # answering. Only the last result decides, and it still fails loudly.
+          running=""
+          for attempt in 1 2 3 4 5 6; do
+            if body="$(curl -fsS --max-time 10 "$HEALTH_URL")"; then
+              running="$(printf '%s' "$body" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+              if [[ "$running" == "$IMAGE_TAG" ]]; then
+                break
+              fi
+              echo "Try $attempt of 6: $HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
+            else
+              running=""
+              echo "Try $attempt of 6: $HEALTH_URL did not answer."
+            fi
+            if (( attempt < 6 )); then
+              sleep 10
+            fi
+          done
           if [[ "$running" != "$IMAGE_TAG" ]]; then
             echo "::error title=Deploy not live::$HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
             exit 1
@@ -212,7 +230,25 @@ jobs:
         if: vars.STAGING_HEALTH_URL != ''
         run: |
           set -euo pipefail
-          running="$(curl -fsS --max-time 10 "$HEALTH_URL" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          # Up to 6 tries, 10 s apart: a single 10 s curl timed out on a site that was live (#848,
+          # 87529c0, a0a37da). A wrong build_sha is retried too, in case the old container is still
+          # answering. Only the last result decides, and it still fails loudly.
+          running=""
+          for attempt in 1 2 3 4 5 6; do
+            if body="$(curl -fsS --max-time 10 "$HEALTH_URL")"; then
+              running="$(printf '%s' "$body" | sed -n 's/.*"build_sha"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+              if [[ "$running" == "$IMAGE_TAG" ]]; then
+                break
+              fi
+              echo "Try $attempt of 6: $HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
+            else
+              running=""
+              echo "Try $attempt of 6: $HEALTH_URL did not answer."
+            fi
+            if (( attempt < 6 )); then
+              sleep 10
+            fi
+          done
           if [[ "$running" != "$IMAGE_TAG" ]]; then
             echo "::error title=Deploy not live::$HEALTH_URL reports build_sha='$running', expected '$IMAGE_TAG'."
             exit 1
