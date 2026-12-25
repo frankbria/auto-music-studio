@@ -297,17 +297,43 @@ def required_weight_files(env) -> list[str]:
     return files
 
 
+def _nonempty_file(path: str) -> bool:
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def _weights_present(checkpoints: str, name: str) -> bool:
+    """Whether ``name`` (``<model>/model.safetensors``) is on the volume, whole or as shards.
+
+    Larger models (the 4B language model) ship ``model.safetensors.index.json`` and the shards it lists instead of one
+    file; every listed shard must be there and non-empty.
+    """
+    path = os.path.join(checkpoints, name)
+    if _nonempty_file(path):
+        return True
+    try:
+        with open(f"{path}.index.json", encoding="utf-8") as index:
+            shards = set(json.load(index)["weight_map"].values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    folder = os.path.dirname(path)
+    return bool(shards) and all(_nonempty_file(os.path.join(folder, str(shard))) for shard in shards)
+
+
 def require_model_weights(checkpoints: str, env) -> None:
     """Refuse to start the server unless every weight file it loads is already in ``checkpoints``.
 
     A missing or empty file would make ACE-Step download it onto the shared volume at start-up. Raises
     :class:`HandlerError` naming each one, so the job fails with the fix instead of a long, billed download.
+
+    Also refuses a language model left to chance: with the language model on and ``ACESTEP_LM_MODEL_PATH`` unset,
+    ACE-Step picks one for the GPU itself, which this check can't know, and downloads it if it isn't there.
     """
-    missing = [
-        name
-        for name in required_weight_files(env)
-        if not os.path.isfile(os.path.join(checkpoints, name)) or os.path.getsize(os.path.join(checkpoints, name)) == 0
-    ]
+    if not _expected_lm(env) and (env.get("ACESTEP_INIT_LLM") or "").strip().lower() not in _FALSE_WORDS:
+        raise HandlerError(
+            "ACESTEP_LM_MODEL_PATH is not set: set it to the language model on the volume, "
+            "or set ACESTEP_INIT_LLM=false to run without one"
+        )
+    missing = [name for name in required_weight_files(env) if not _weights_present(checkpoints, name)]
     if missing:
         raise HandlerError(
             f"model weights missing on the volume: {', '.join(missing)}; run scripts/runpod-setup.py to download them"
@@ -324,7 +350,12 @@ def _check_models_loaded(env) -> None:
     """
     response = httpx.get(f"{API_BASE_URL}/health", headers=_local_headers(), timeout=5.0)
     response.raise_for_status()
-    health = response.json().get("data") or {}
+    try:
+        health = response.json().get("data") or {}
+        if not isinstance(health, dict):
+            raise TypeError(type(health).__name__)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise HandlerError(f"ACE-Step API server failed to start: unreadable /health answer ({exc})") from exc
     if not health.get("models_initialized"):
         raise HandlerError("ACE-Step API server failed to start: it answered, but reports its model is not loaded")
     lm = _expected_lm(env)
@@ -388,6 +419,20 @@ def _server_env() -> dict[str, str]:
     return env
 
 
+def _stop_api_server() -> None:
+    """Stop the ACE-Step server process, if any, so the next job starts a fresh one."""
+    global api_process
+    process, api_process = api_process, None
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=10)
+
+
 def start_api_server() -> bool:
     """Start the ACE-Step API server subprocess if needed and wait until it is healthy.
 
@@ -425,7 +470,13 @@ def start_api_server() -> bool:
         try:
             response = httpx.get(f"{API_BASE_URL}/v1/stats", headers=_local_headers(), timeout=2.0)
             if response.status_code == 200:
-                _check_models_loaded(env)
+                try:
+                    _check_models_loaded(env)
+                except HandlerError:
+                    # Don't leave a server without its models for the next job to reuse: it would fail the same way
+                    # every time. Stopped, the next job starts a fresh one and loads again.
+                    _stop_api_server()
+                    raise
                 return True
             if response.status_code in (401, 403):
                 raise HandlerError(

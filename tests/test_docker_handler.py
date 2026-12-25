@@ -16,6 +16,7 @@ The handler must speak the *real* ACE-Step API contract (mirroring
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -690,6 +691,23 @@ class TestFirstSongOnAFreshWorker:
             "error": "ACE-Step API server failed to start: it answered, but reports its model is not loaded",
             "audio_urls": [],
         }
+        # Not left running for the next job to reuse and fail on: the next job starts a fresh server.
+        popen.return_value.terminate.assert_called_once()
+        assert handler_mod.api_process is None
+
+    @pytest.mark.parametrize("body", [b"", b"not json", b"[1, 2]", b'{"data": "ok"}'])
+    def test_an_unreadable_health_answer_fails_the_job_cleanly(self, handler_mod, popen, body):
+        bad = MagicMock(status_code=200, content=body)
+        bad.json.side_effect = lambda: json.loads(body)
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(bad)),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert out["error"].startswith("ACE-Step API server failed to start: unreadable /health answer")
+        assert handler_mod.api_process is None
 
     def test_a_configured_language_model_must_be_loaded(self, handler_mod, monkeypatch, popen):
         monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
@@ -772,6 +790,26 @@ class TestModelWeights:
         ]
         assert real.required_weight_files({})[-1] == "acestep-v15-turbo/model.safetensors"
 
+    def test_a_language_model_left_unset_is_refused(self, real, tmp_path):
+        with pytest.raises(real.HandlerError, match="ACESTEP_LM_MODEL_PATH is not set"):
+            real.require_model_weights(str(tmp_path), {})
+        env = {"ACESTEP_INIT_LLM": "false"}
+        for name in real.required_weight_files(env):
+            self._write(tmp_path, name)
+        real.require_model_weights(str(tmp_path), env)  # turned off: no language model needed
+
+    def test_a_sharded_model_counts_when_every_shard_is_there(self, real, tmp_path):
+        env = {"ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-4B"}
+        for name in real.required_weight_files(env)[:-1]:
+            self._write(tmp_path, name)
+        index = {"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}
+        self._write(tmp_path, "acestep-5Hz-lm-4B/model-00001-of-00002.safetensors")
+        (tmp_path / "acestep-5Hz-lm-4B/model.safetensors.index.json").write_text(json.dumps(index))
+        with pytest.raises(real.HandlerError, match="acestep-5Hz-lm-4B/model.safetensors"):
+            real.require_model_weights(str(tmp_path), env)  # second shard missing
+        self._write(tmp_path, "acestep-5Hz-lm-4B/model-00002-of-00002.safetensors")
+        real.require_model_weights(str(tmp_path), env)
+
     def test_every_model_slot_is_required(self, real):
         env = {"ACESTEP_CONFIG_PATH2": "acestep-v15-base", "ACESTEP_CONFIG_PATH3": " acestep-v15-sft/ "}
         files = real.required_weight_files(env)
@@ -811,6 +849,7 @@ class TestModelWeights:
         assert "scripts/runpod-setup.py" in message
 
     def test_a_worker_without_its_weights_fails_the_job_before_spawning(self, real, tmp_path, monkeypatch):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
         monkeypatch.setattr(real, "require_model_volume", lambda env: None)
         monkeypatch.setattr(real, "link_checkpoints", lambda cache: str(tmp_path))
         popen = MagicMock()
