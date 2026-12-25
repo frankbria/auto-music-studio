@@ -39,6 +39,9 @@ export function useClips(
   const [errorQuery, setErrorQuery] = useState<string | null>(null)
   // A moderation notice (a flag, removal or appeal outcome) changes a clip's state, so the list refetches (#589).
   const latestModerationNotice = useLatestNoticeId("moderation")
+  // A song finishing anywhere in the app ("Your song is ready.", from GenerationJobsProvider) refetches,
+  // so it appears without a reload even when the Create page stopped watching it.
+  const latestSongReady = useLatestNoticeId("generation_complete")
   // A list that failed while offline loads again once the connection is back (#339).
   const [reconnects, setReconnects] = useState(0)
   useOnReconnect(() => {
@@ -76,6 +79,7 @@ export function useClips(
     authLoading,
     refreshKey,
     latestModerationNotice,
+    latestSongReady,
     reconnects,
   ])
 

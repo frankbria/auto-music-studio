@@ -10,6 +10,7 @@ import { CreditsProvider } from "@/contexts/credits-context"
 import { NotificationsProvider } from "@/contexts/notifications-context"
 import { PlayerProvider } from "@/contexts/player-context"
 import { VideoJobsProvider } from "@/contexts/video-jobs-context"
+import { GenerationJobsProvider } from "@/contexts/generation-jobs-context"
 import { cn } from "@/lib/utils"
 
 export const metadata: Metadata = {
@@ -46,11 +47,15 @@ export default function RootLayout({
                   notifies globally (US-22.3). Inside Notifications (needs notify)
                   and Auth (needs the token). */}
                 <VideoJobsProvider>
-                  <PlayerProvider>
-                    <AppShell>{children}</AppShell>
-                    {/* Sibling of AppShell so the fixed playbar stays viewport-anchored. */}
-                    <BottomPlaybar />
-                  </PlayerProvider>
+                  {/* The same for songs still being made (a cold start can take minutes), across
+                    navigation and reloads. */}
+                  <GenerationJobsProvider>
+                    <PlayerProvider>
+                      <AppShell>{children}</AppShell>
+                      {/* Sibling of AppShell so the fixed playbar stays viewport-anchored. */}
+                      <BottomPlaybar />
+                    </PlayerProvider>
+                  </GenerationJobsProvider>
                 </VideoJobsProvider>
               </NotificationsProvider>
             </CreditsProvider>
