@@ -86,6 +86,13 @@ class TestRulesFor:
         rules = free_credits.rules_for(_request(app, "10.0.0.5", "198.51.100.9"), app.state.settings)
         assert rules is not None and rules.ip_key == "198.51.100.9"
 
+    def test_skips_the_network_rule_when_no_trusted_proxy_is_configured(self, caplog):
+        # Every sign-up arrives from the web app's proxy: counting by its address would refuse everyone.
+        app = self._app(free_credit_rules_enabled=True)
+        rules = free_credits.rules_for(_request(app, "172.18.0.4"), app.state.settings)
+        assert rules is not None and rules.ip_key is None
+        assert "TRUSTED_PROXIES is not set" in caplog.text
+
     def test_skips_the_network_rule_when_no_client_ip_was_forwarded(self, caplog):
         app = self._app(free_credit_rules_enabled=True, trusted_proxies=["10.0.0.5"])
         rules = free_credits.rules_for(_request(app, "10.0.0.5"), app.state.settings)
@@ -93,13 +100,41 @@ class TestRulesFor:
         assert "per-network limit is skipped" in caplog.text
 
 
+_OPEN = {
+    "stripe_secret_key": "sk_test_not_real",
+    "stripe_webhook_secret": "whsec_not_real",
+    "stripe_price_id_pro_monthly": "price_not_real",
+}
+
+
 class TestNotice:
+    def _settings(self, **update) -> ApiSettings:
+        return ApiSettings(_env_file=None, **update)
+
+    def _refused(self, reason=free_credits.ADDRESS_HAS_ACCOUNT, tier="free") -> User:
+        return User.model_construct(subscription_tier=tier, free_credits_withheld=reason)
+
+    def test_while_sales_are_open_it_says_credits_can_be_bought(self):
+        note = free_credits.notice(self._refused(), self._settings(**_OPEN))
+        assert note == (
+            "Free credits go to one account per email address, and this address already has one. "
+            "You can still buy credits or a plan."
+        )
+
+    def test_while_sales_are_paused_it_does_not(self):
+        note = free_credits.notice(self._refused(), self._settings(**_OPEN, sales_paused=True))
+        assert note == "Free credits go to one account per email address, and this address already has one."
+        assert "buy" not in free_credits.notice(
+            self._refused(free_credits.NETWORK_LIMIT), self._settings(**_OPEN, sales_paused=True)
+        )
+
+    def test_nor_while_billing_is_not_set_up(self):
+        assert "buy" not in free_credits.notice(self._refused(), self._settings())
+
     def test_only_a_free_plan_account_that_was_refused_the_credits_gets_one(self):
-        refused = User.model_construct(subscription_tier="free", free_credits_withheld=free_credits.ADDRESS_HAS_ACCOUNT)
-        assert "already has one" in free_credits.notice(refused)
-        refused.subscription_tier = "pro"
-        assert free_credits.notice(refused) is None
-        assert free_credits.notice(User.model_construct(subscription_tier="free", free_credits_withheld=None)) is None
+        settings = self._settings(**_OPEN)
+        assert free_credits.notice(self._refused(tier="pro"), settings) is None
+        assert free_credits.notice(self._refused(reason=None), settings) is None
 
 
 # ---------------------------------------------------------------------------
@@ -108,7 +143,8 @@ class TestNotice:
 
 
 def _rules_on(base: ApiSettings) -> ApiSettings:
-    return _enabled(base).model_copy(update={"free_credit_rules_enabled": True})
+    # A proxy is configured, as in production; the test clients connect directly, so each keys on its own IP.
+    return _enabled(base).model_copy(update={"free_credit_rules_enabled": True, "trusted_proxies": ["10.9.9.9"]})
 
 
 @pytest.fixture
@@ -193,6 +229,8 @@ class TestEmailSignup:
             body = (await client.get(BALANCE, headers={"Authorization": f"Bearer {token}"})).json()
         assert body["balance"] == 0
         assert "already has one" in body["notice"]
+        # The test settings have no billing set up, so sales aren't open: no word of buying.
+        assert "buy" not in body["notice"]
 
 
 @pytest.mark.integration

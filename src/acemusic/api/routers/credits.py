@@ -8,7 +8,7 @@ polls something small; sending the last fifty ledger rows along with it would be
 waste on every navigation. Both read the same user document, so they cannot drift.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 
 from ..auth.dependencies import CurrentUser, get_current_user
@@ -30,7 +30,7 @@ class BalanceResponse(BaseModel):
 
 
 @router.get("/balance", response_model=BalanceResponse)
-async def get_balance(current: CurrentUser = Depends(get_current_user)) -> BalanceResponse:
+async def get_balance(request: Request, current: CurrentUser = Depends(get_current_user)) -> BalanceResponse:
     """The authenticated user's current credit balance.
 
     Read from the user document rather than the token claims, so it reflects every
@@ -51,7 +51,7 @@ async def get_balance(current: CurrentUser = Depends(get_current_user)) -> Balan
         balance=credits_service.spendable(user),
         tier=user.subscription_tier,
         upgrade_url=credits_service.UPGRADE_URL,
-        notice=free_credits.notice(user),
+        notice=free_credits.notice(user, request.app.state.settings),
     )
 
 
