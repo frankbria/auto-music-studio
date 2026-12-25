@@ -10,9 +10,10 @@ import {
   Loading03Icon,
 } from "@hugeicons/core-free-icons"
 
+import { EmailCodeForm } from "@/components/auth/EmailCodeForm"
 import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Button } from "@/components/ui/button"
-import { RETURN_TO_KEY, safeInternalPath } from "@/lib/auth"
+import { EMAIL_PROVIDER, RETURN_TO_KEY, safeInternalPath } from "@/lib/auth"
 import { useAuth } from "@/hooks/use-auth"
 
 const PROVIDERS = [
@@ -47,6 +48,8 @@ function LoginForm() {
   const buttons = Array.isArray(available)
     ? PROVIDERS.filter((p) => available.includes(p.id))
     : []
+  // Email sign-in by code, offered only once the deployment can send the email.
+  const emailCode = Array.isArray(available) && available.includes(EMAIL_PROVIDER)
 
   // Already signed in? Skip the login screen.
   useEffect(() => {
@@ -102,7 +105,7 @@ function LoginForm() {
             </Button>
           </div>
         )}
-        {Array.isArray(available) && buttons.length === 0 && (
+        {Array.isArray(available) && buttons.length === 0 && !emailCode && (
           <p role="alert" className="text-center text-sm text-muted-foreground">
             Sign-in is not available right now. Please try again later.
           </p>
@@ -128,6 +131,23 @@ function LoginForm() {
           <p role="alert" className="text-center text-sm text-destructive">
             Could not start sign-in. Please try again.
           </p>
+        )}
+        {emailCode && buttons.length > 0 && (
+          <div
+            aria-hidden
+            className="flex items-center gap-3 text-xs text-muted-foreground"
+          >
+            <span className="h-px flex-1 bg-border" />
+            or
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        )}
+        {emailCode && (
+          <EmailCodeForm
+            disabled={pending !== null}
+            // A full load to the return path: the app restores the new session from its cookie on load.
+            onSignedIn={() => window.location.assign(from)}
+          />
         )}
         <p className="text-center text-sm text-muted-foreground">
           By continuing you agree to the{" "}

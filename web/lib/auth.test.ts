@@ -6,8 +6,29 @@ import {
   isSupportedProvider,
   parseStateSetCookies,
   safeInternalPath,
+  setCookieValue,
   signInHref,
 } from "@/lib/auth"
+
+describe("setCookieValue", () => {
+  it("finds the named cookie among several and drops its attributes", () => {
+    expect(
+      setCookieValue(
+        ["other=1; Path=/", "email_signin_challenge=abc-123; HttpOnly; Path=/api/v1/auth"],
+        "email_signin_challenge"
+      )
+    ).toBe("abc-123")
+  })
+
+  it.each([
+    [[] as string[]],
+    [["email_signin_challenge=; Path=/"]],
+    [["email_signin_challenge_old=x"]],
+    [["garbage"]],
+  ])("is null when it isn't set: %j", (setCookies) => {
+    expect(setCookieValue(setCookies, "email_signin_challenge")).toBeNull()
+  })
+})
 
 const jwt = (payload: object) =>
   `header.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`
