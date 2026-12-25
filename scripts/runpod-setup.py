@@ -263,11 +263,18 @@ class RunPodRestClient:
         self._headers = {"Authorization": f"Bearer {api_key}"}
         self._timeout = timeout
 
-    def _request(self, method: str, path: str, json_body: dict | None = None, params: dict | None = None) -> object:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        json_body: dict | None = None,
+        params: dict | None = None,
+        timeout: float | None = None,
+    ) -> object:
         url = f"{self.base_url}{path}"
         try:
             response = httpx.request(
-                method, url, headers=self._headers, json=json_body, params=params, timeout=self._timeout
+                method, url, headers=self._headers, json=json_body, params=params, timeout=timeout or self._timeout
             )
         except httpx.HTTPError as exc:
             raise RunPodRestError(f"RunPod API {method} {path} failed: {exc}") from exc
@@ -325,22 +332,31 @@ class RunPodRestClient:
         result = self._request("POST", "/pods", json_body=payload)
         return result if isinstance(result, dict) else {}
 
-    def get_pod(self, pod_id: str) -> dict:
-        result = self._request("GET", f"/pods/{pod_id}")
+    def get_pod(self, pod_id: str, timeout: float | None = None) -> dict:
+        """The pod; ``timeout`` (seconds) bounds the request, so a caller with a deadline is never held past it."""
+        result = self._request("GET", f"/pods/{pod_id}", timeout=min(timeout, self._timeout) if timeout else None)
         return result if isinstance(result, dict) else {}
 
-    def pod_log_lines(self, pod_id: str, last_event_id: str | None = None, read_timeout: float = 30.0):
+    def pod_log_lines(
+        self,
+        pod_id: str,
+        last_event_id: str | None = None,
+        read_timeout: float = 30.0,
+        request_timeout: float | None = None,
+    ):
         """Yield ``(event_id, line)`` for each container log line of the pod (``GET /pods/{id}/logs``, SSE).
 
         The stream replays the log from the start, or from just after ``last_event_id`` when given (RunPod's
         resumable reconnect). It ends when RunPod closes it or when no line arrives within ``read_timeout`` seconds;
-        the caller reconnects. A non-2xx answer or a transport error raises ``RunPodRestError``.
+        the caller reconnects. ``request_timeout`` bounds connecting, as ``read_timeout`` bounds each read. A non-2xx
+        answer or a transport error raises ``RunPodRestError``.
         """
         headers = dict(self._headers, Accept="text/event-stream")
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id
         path = f"/pods/{pod_id}/logs"
-        timeout = httpx.Timeout(self._timeout, read=read_timeout)
+        connect = min(request_timeout, self._timeout) if request_timeout else self._timeout
+        timeout = httpx.Timeout(connect, read=read_timeout)
         event_id = None
         try:
             with httpx.stream(
@@ -556,6 +572,10 @@ def wait_for_download(
     RUNNING (24 Dec 2026: an hour of a pod re-running a finished command). The log is read again after each status
     check, resuming after the last line seen. ``sleep`` and ``clock`` are injectable for tests; ``on_poll`` gets the
     elapsed seconds after each status check, so a long download shows progress.
+
+    ``timeout`` is a hard limit, because the cost cap (``--max-cost-usd``) is priced on it: every log read, status
+    check and sleep gets at most the time left, and a status check cut off at the deadline is a timeout. The caller
+    terminates the pod as soon as this returns.
     """
     start = clock()
     deadline = start + timeout
@@ -564,9 +584,13 @@ def wait_for_download(
 
     def scan_log() -> tuple[str, str] | None:
         nonlocal last_event_id, log_error_shown
-        read_timeout = max(1.0, min(_LOG_READ_TIMEOUT, deadline - clock()))
+        left = deadline - clock()
+        if left <= 0:
+            return None
         try:
-            for event_id, line in client.pod_log_lines(pod_id, last_event_id, read_timeout=read_timeout):
+            for event_id, line in client.pod_log_lines(
+                pod_id, last_event_id, read_timeout=min(_LOG_READ_TIMEOUT, left), request_timeout=left
+            ):
                 if event_id:
                     last_event_id = event_id
                 outcome = classify_log_line(line)
@@ -584,7 +608,15 @@ def wait_for_download(
         found = scan_log()
         if found is not None:
             return found
-        status = pod_status(client.get_pod(pod_id))
+        left = deadline - clock()
+        if left <= 0:
+            break
+        try:
+            status = pod_status(client.get_pod(pod_id, timeout=left))
+        except RunPodRestError:
+            if clock() >= deadline:  # cut off by the deadline, not refused
+                break
+            raise
         if status in _FAILED_POD_STATUSES:
             return "failed", f"pod status {status}"
         if status in _TERMINAL_POD_STATUSES:
@@ -592,7 +624,7 @@ def wait_for_download(
             return scan_log() or ("ended", status)
         if on_poll is not None:
             on_poll(clock() - start)
-        sleep(poll_interval)
+        sleep(max(0.0, min(poll_interval, deadline - clock())))
     return "timeout", ""
 
 

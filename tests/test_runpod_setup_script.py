@@ -866,3 +866,99 @@ class TestAnyPod:
         args = rp.parse_args(["--any-pod", "--max-cost-usd", "0.10"])
         assert args.any_pod is True and args.max_cost_usd == 0.10
         assert rp.parse_args([]).any_pod is False
+
+
+class _ManualClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _SlowPodClient:
+    """A pod that runs on with a quiet log; each call spends the time it is allowed, as a stalled network would."""
+
+    def __init__(self, clock: _ManualClock, status_error_at_deadline: bool = False) -> None:
+        self.clock = clock
+        self.status_timeouts: list[float] = []
+        self.log_timeouts: list[tuple[float, float]] = []
+        self.status_error_at_deadline = status_error_at_deadline
+
+    def pod_log_lines(self, pod_id, last_event_id=None, read_timeout=30.0, request_timeout=None):
+        self.log_timeouts.append((read_timeout, request_timeout))
+        self.clock.now += read_timeout  # quiet until the read timeout
+        return iter(())
+
+    def get_pod(self, pod_id, timeout=None):
+        self.status_timeouts.append(timeout)
+        self.clock.now += timeout  # answers only at its limit
+        if self.status_error_at_deadline:
+            raise rp.RunPodRestError("RunPod API GET /pods/pod-1 failed: ReadTimeout")
+        return {"status": "RUNNING"}
+
+
+class TestWaitIsAHardLimit:
+    """The cost cap is priced on --timeout, so nothing in the wait may run past it."""
+
+    def _wait(self, client, clock, timeout, poll_interval, sleeps):
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock.now += seconds
+
+        return rp.wait_for_download(
+            client, "pod-1", timeout=timeout, poll_interval=poll_interval, sleep=sleep, clock=clock
+        )
+
+    def test_no_read_check_or_sleep_runs_past_the_deadline(self):
+        clock = _ManualClock()
+        client = _SlowPodClient(clock)
+        sleeps: list[float] = []
+
+        # The thread's example: a 5 s limit with the default 15 s polling.
+        assert self._wait(client, clock, timeout=5.0, poll_interval=15.0, sleeps=sleeps) == ("timeout", "")
+        assert clock.now <= 5.0
+        assert all(s >= 0 for s in sleeps)
+
+    def test_each_call_gets_at_most_the_time_left(self):
+        clock = _ManualClock()
+        client = _SlowPodClient(clock)
+        clock.now = 0.0
+
+        self._wait(client, clock, timeout=40.0, poll_interval=15.0, sleeps=[])
+        # Log read first (read timeout 30, the cap), then a status check with the 10 s left.
+        assert client.log_timeouts[0] == (30.0, 40.0)
+        assert client.status_timeouts[0] == pytest.approx(10.0)
+        assert clock.now <= 40.0
+
+    def test_a_status_check_cut_off_at_the_deadline_is_a_timeout(self):
+        clock = _ManualClock()
+        client = _SlowPodClient(clock, status_error_at_deadline=True)
+
+        assert self._wait(client, clock, timeout=40.0, poll_interval=15.0, sleeps=[]) == ("timeout", "")
+
+    def test_a_status_error_before_the_deadline_is_still_raised(self):
+        clock = _ManualClock()
+
+        class Refusing(_SlowPodClient):
+            def get_pod(self, pod_id, timeout=None):
+                raise rp.RunPodRestError("RunPod API GET /pods/pod-1 failed: HTTP 500: boom")
+
+        with pytest.raises(rp.RunPodRestError, match="500"):
+            self._wait(Refusing(clock), clock, timeout=40.0, poll_interval=15.0, sleeps=[])
+
+    @respx.mock
+    def test_the_status_request_carries_the_time_left_as_its_timeout(self, monkeypatch):
+        seen = {}
+        real = httpx.request
+
+        def spy(method, url, **kwargs):
+            seen["timeout"] = kwargs.get("timeout")
+            return real(method, url, **kwargs)
+
+        monkeypatch.setattr(rp.httpx, "request", spy)
+        respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "RUNNING"}))
+        _client().get_pod("pod-1", timeout=7.5)
+        assert seen["timeout"] == 7.5
+        _client().get_pod("pod-1")
+        assert seen["timeout"] == 30.0
