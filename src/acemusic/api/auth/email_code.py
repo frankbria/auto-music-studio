@@ -46,7 +46,8 @@ ADDRESS_SEND_LIMITS: tuple[tuple[timedelta, int], ...] = (
 IP_SENDS_PER_HOUR = 10
 IP_SENDS_PER_DAY = 30
 IP_VERIFIES_PER_HOUR = 30
-#: Codes sent in one UTC day above which each send logs a warning: the free sending plan stops at 100.
+#: Emails in one UTC day above which each send logs a warning: the free sending plan stops at 100. Counted for the
+#: whole Resend account (Auto Author sends from the same one), from the quota Resend reports on each send.
 DAILY_VOLUME_WARNING = 80
 
 #: The cookie that binds a code to the browser that asked for it.
@@ -154,8 +155,11 @@ async def send_code_email(
     idempotency_key: str,
     settings: ApiSettings,
     client: httpx.AsyncClient | None = None,
-) -> None:
-    """Send ``code`` to ``to`` through Resend's HTTP API.
+) -> int | None:
+    """Send ``code`` to ``to`` through Resend's HTTP API; return the account's emails so far today, if Resend says.
+
+    Resend reports the whole account's daily use in ``x-resend-daily-quota`` (on the free plan, the only one with a
+    daily cap), which counts every sender on the account, not just this app.
 
     ``idempotency_key`` (the code record's id) makes a retried request send at most one email.
     Raises :class:`EmailSendError` for any failure, including Resend's daily-cap 429; its message
@@ -184,3 +188,5 @@ async def send_code_email(
         raise EmailSendError(f"email service unreachable ({type(exc).__name__})") from None
     if not response.is_success:
         raise EmailSendError(f"email service answered HTTP {response.status_code}")
+    used = response.headers.get("x-resend-daily-quota", "").strip()
+    return int(used) if used.isdigit() else None
