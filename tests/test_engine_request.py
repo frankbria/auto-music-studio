@@ -8,9 +8,41 @@ from acemusic.engine_request import (
     DEFAULT_LM_TEMPERATURE,
     DEFAULT_SONG_SECONDS,
     INSTRUMENTAL_LYRICS,
+    VOCAL_HINT,
+    has_sung_words,
     lm_temperature,
     release_task_fields,
+    vocal_hint_query,
 )
+
+
+class TestSungWords:
+    @pytest.mark.parametrize(
+        ("lyrics", "expected"),
+        [
+            ("[Verse]\nhello", True),
+            ("just one line", True),
+            ("[Intro]\n(humming)\n[Outro]", False),
+            (INSTRUMENTAL_LYRICS, False),
+            ("  \n ", False),
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_has_sung_words(self, lyrics, expected):
+        assert has_sung_words(lyrics) is expected
+
+    @pytest.mark.parametrize(
+        ("prompt", "expected"),
+        [
+            ("soft piano", f"soft piano. {VOCAL_HINT}"),
+            ("soft piano.", f"soft piano. {VOCAL_HINT}"),
+            ("  ", VOCAL_HINT),
+            ("", VOCAL_HINT),
+        ],
+    )
+    def test_vocal_hint_query(self, prompt, expected):
+        assert vocal_hint_query(prompt) == expected
 
 
 class TestStyle:

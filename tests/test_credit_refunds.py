@@ -270,6 +270,41 @@ class TestProcessorRefundsOnFailure:
         assert refreshed.status is JobStatus.FAILED
         assert await _balance(user) == 10.0, "a failed generation kept the credit"
 
+    async def test_a_song_whose_lyrics_could_not_be_written_is_refunded(self, mongo_db, tmp_path) -> None:
+        """A song meant to have vocals fails loudly when no words come back, and costs nothing."""
+        from acemusic.api.tasks.processor import JobProcessor
+        from acemusic.client import AceStepError
+        from acemusic.storage import LocalStorage
+
+        user = await make_user("proc-no-lyrics@example.com", credits_balance=10.0)
+        job = await _job(user)
+        await _charge(user, job, 1.0)
+
+        class _NoLyricsAce:
+            base_url = "http://ace-step.test"
+
+            def submit_task(self, **kwargs) -> str:
+                raise AceStepError("ACE-Step could not write lyrics: it wrote only section tags, no words to sing")
+
+            def query_result(self, task_id: str, timeout: float = 10.0) -> dict:  # pragma: no cover
+                return {}
+
+            def download_audio(self, url: str) -> bytes:  # pragma: no cover - never reached
+                return b""
+
+        processor = JobProcessor(
+            concurrency=1,
+            poll_interval=0.05,
+            ace_poll_interval=0.01,
+            client_factory=_NoLyricsAce,
+            storage_factory=lambda: LocalStorage(root_dir=tmp_path),
+        )
+        await processor._process_job(job)
+
+        refreshed = await Job.get(job.id)
+        assert refreshed.status is JobStatus.FAILED
+        assert await _balance(user) == 10.0, "a song with no lyrics kept the credit"
+
     async def test_a_successful_generation_keeps_the_charge(self, mongo_db, tmp_path) -> None:
         # The other half of the guarantee: success must not refund.
         from acemusic.api.tasks.processor import JobProcessor
