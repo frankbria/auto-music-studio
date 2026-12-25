@@ -571,6 +571,31 @@ class TestHandlerFailurePaths:
         assert "OOM on GPU" in out["error"]
         assert out["audio_urls"] == []
 
+    @pytest.mark.parametrize(
+        "result",
+        [
+            # What ACE-Step reports when it couldn't save the file: success, empty path.
+            json.dumps([{"file": "", "wave": "", "status": 1}]),
+            "[]",
+            None,
+        ],
+    )
+    def test_completed_without_an_audio_file_is_a_failure(self, handler_mod, result):
+        # None: an answer with no "result" key at all.
+        query = _query(1, result=result) if result is not None else _resp({"data": [{"status": 1}], "code": 200})
+        post = MagicMock(side_effect=[_release("t"), query])
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+            patch.object(handler_mod, "_deliver_audio") as deliver,
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert "without an audio file" in out["error"]
+        assert out["audio_urls"] == []
+        deliver.assert_not_called()
+
     def test_missing_task_id_returns_failed(self, handler_mod):
         post = MagicMock(return_value=_resp({"data": {}, "code": 200}))
         with (
