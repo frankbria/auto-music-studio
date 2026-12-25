@@ -43,6 +43,32 @@ describe("callback route", () => {
     expect(await res.json()).toEqual({ access_token: "a", expires_in: 900 })
   })
 
+  it("forwards the visitor's IP so the backend counts new accounts per visitor", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ access_token: "a", refresh_token: "r", expires_in: 900 }),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+    const req = new NextRequest(
+      new URL("http://localhost:3000/api/auth/callback/google"),
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "198.51.100.9, 10.0.0.1",
+        },
+        body: JSON.stringify({ code: "c", state: "s" }),
+      }
+    )
+
+    await POST(req, ctx)
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect((init.headers as Record<string, string>)["x-forwarded-for"]).toBe(
+      "198.51.100.9"
+    )
+  })
+
   it("400s for an unknown provider without calling the backend", async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)

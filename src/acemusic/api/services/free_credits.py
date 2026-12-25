@@ -1,0 +1,142 @@
+"""Who gets the free monthly credits: one account per address, a few new accounts per network a day.
+
+Off unless ``ACEMUSIC_API_FREE_CREDIT_RULES_ENABLED`` is on. While on:
+
+* Email sign-in refuses throwaway domains (``data/disposable_email_domains.txt``) and their subdomains.
+* A new account starts without the free monthly credits, and isn't topped up to them each
+  month, when its address read canonically (:func:`canonical_email`) already has an account,
+  or when its network has already opened :data:`NEW_ACCOUNTS_PER_IP_PER_DAY` new accounts
+  that day. It can still sign in, buy credits or a plan; :func:`notice` says why it has none.
+
+Signing in to an existing account is never affected. Every new account stores its canonical
+address whether or not the rules are on, so turning them on later also sees accounts opened before.
+
+shortcut: the per-network count is in memory, like the other per-IP limits: a restart resets it,
+and each API worker counts alone. Two sign-ups racing on one canonical address can both get the credits.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
+from fastapi import Request
+
+from ..models.user import User
+from ..settings import ApiSettings
+from ..utils.rate_limit import FixedWindowRateLimiter, _is_trusted, client_key
+from . import tiers
+
+logger = logging.getLogger(__name__)
+
+NEW_ACCOUNTS_PER_IP_PER_DAY = 3
+
+#: Why a new account was opened without the free credits (stored on ``User.free_credits_withheld``).
+ADDRESS_HAS_ACCOUNT = "address_has_account"
+NETWORK_LIMIT = "network_limit"
+
+_NOTICES = {
+    ADDRESS_HAS_ACCOUNT: (
+        "Free credits go to one account per email address, and this address already has one. "
+        "You can still buy credits or a plan."
+    ),
+    NETWORK_LIMIT: (
+        f"Free credits go to at most {NEW_ACCOUNTS_PER_IP_PER_DAY} new accounts per network each day, "
+        "and this account was opened after that. You can still buy credits or a plan."
+    ),
+}
+
+_GMAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+_DOMAIN_LIST = Path(__file__).resolve().parent.parent / "data" / "disposable_email_domains.txt"
+
+
+def canonical_email(email: str) -> str:
+    """The form two addresses share when they reach the same inbox.
+
+    Lower case, with a ``+tag`` removed; for Gmail, dots removed and googlemail.com read as
+    gmail.com. Only used to tell whether an address already has an account: the account
+    keeps, and signs in with, the address as it was given.
+    """
+    email = email.strip().lower()
+    local, at, domain = email.rpartition("@")
+    if not at or not local:
+        return email
+    local = local.split("+", 1)[0]
+    if domain in _GMAIL_DOMAINS:
+        local, domain = local.replace(".", ""), "gmail.com"
+    return f"{local}@{domain}" if local else email
+
+
+@cache
+def _throwaway_domains() -> frozenset[str]:
+    lines = _DOMAIN_LIST.read_text(encoding="utf-8").splitlines()
+    return frozenset(line.strip() for line in lines if line.strip() and not line.startswith("#"))
+
+
+def is_throwaway(email: str) -> bool:
+    """True when the address's domain, or a domain it is under, is on the throwaway list."""
+    domain = email.strip().lower().rpartition("@")[2]
+    parts = domain.split(".")
+    listed = _throwaway_domains()
+    return any(".".join(parts[i:]) in listed for i in range(len(parts) - 1))
+
+
+@dataclass(frozen=True)
+class SignupRules:
+    """What a sign-in that may open an account needs to apply the rules."""
+
+    #: The client's IP, or None when it can't be told apart from the proxy's (the network rule is then skipped).
+    ip_key: str | None
+    ip_limiter: FixedWindowRateLimiter
+
+
+def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
+    """The rules for this request, or None while they are off."""
+    if not settings.free_credit_rules_enabled:
+        return None
+    key = client_key(request, settings.trusted_proxy_set)
+    if _is_trusted(key, settings.trusted_proxy_set):
+        # The proxy didn't forward the visitor's IP: every sign-up would share one count,
+        # so after three a day nobody would get the free credits. Skip that rule, loudly.
+        logger.warning("Free-credit rules: no client IP was forwarded, so the per-network limit is skipped")
+        key = None
+    return SignupRules(ip_key=key, ip_limiter=request.app.state.new_account_ip_limiter)
+
+
+async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | None:
+    """Why the account about to be opened for ``canonical`` gets no free credits, or None if it gets them."""
+    if rules is None:
+        return None
+    # Every new account counts against its network, including one refused for its address.
+    within_network_limit = rules.ip_key is None or rules.ip_limiter.allow(rules.ip_key)
+    # Accounts opened before canonical addresses were stored match on their address, when it is already canonical.
+    existing = await User.find_one({"$or": [{"canonical_email": canonical}, {"email": canonical}]})
+    if existing is not None:
+        return ADDRESS_HAS_ACCOUNT
+    if not within_network_limit:
+        return NETWORK_LIMIT
+    return None
+
+
+async def new_account_fields(email: str, rules: SignupRules | None) -> dict[str, object]:
+    """The fields a new account for ``email`` starts with under the rules."""
+    canonical = canonical_email(email)
+    reason = await withheld_reason(canonical, rules)
+    fields: dict[str, object] = {"canonical_email": canonical}
+    if reason is not None:
+        fields.update(free_credits_withheld=reason, credits_balance=0.0)
+    return fields
+
+
+def gets_free_allocation(user: User) -> bool:
+    """False for a free-plan account opened without the free credits; a paid plan always gets its allocation."""
+    return not (user.free_credits_withheld and tiers.normalise(user.subscription_tier) == tiers.FREE)
+
+
+def notice(user: User) -> str | None:
+    """A plain explanation for an account that doesn't get the free credits, or None."""
+    if gets_free_allocation(user):
+        return None
+    return _NOTICES.get(user.free_credits_withheld or "")

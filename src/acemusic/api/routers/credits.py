@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
 from ..auth.dependencies import CurrentUser, get_current_user
-from ..services import credits as credits_service, usage as usage_service, users as user_service
+from ..services import credits as credits_service, free_credits, usage as usage_service, users as user_service
 
 router = APIRouter(prefix="/credits", tags=["credits"], dependencies=[Depends(get_current_user)])
 
@@ -25,6 +25,8 @@ class BalanceResponse(BaseModel):
     #: Where to send someone who has run out. Served rather than hardcoded in the
     #: client so the destination can move without a frontend release.
     upgrade_url: str
+    #: Why this account gets no free monthly credits, in plain words, or None (services/free_credits).
+    notice: str | None = None
 
 
 @router.get("/balance", response_model=BalanceResponse)
@@ -49,6 +51,7 @@ async def get_balance(current: CurrentUser = Depends(get_current_user)) -> Balan
         balance=credits_service.spendable(user),
         tier=user.subscription_tier,
         upgrade_url=credits_service.UPGRADE_URL,
+        notice=free_credits.notice(user),
     )
 
 
