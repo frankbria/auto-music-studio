@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from acemusic.client import AceStepClient, AceStepError
+from acemusic.engine_request import VOCAL_HINT
 
 
 def test_acestep_error_defaults_flags_false():
@@ -60,7 +61,17 @@ def _wrapped(data: dict | list) -> dict:
 
 
 class TestSubmitTask:
-    """Tests for AceStepClient.submit_task() against the real ACE-Step envelope."""
+    """Tests for AceStepClient.submit_task() against the real ACE-Step envelope.
+
+    These songs have no lyrics, so the client would first ask ACE-Step to write them
+    (TestWriteLyrics covers that); here that step is stubbed so each test sees only
+    the /release_task call.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _stub_write_lyrics(self):
+        with patch.object(AceStepClient, "_write_lyrics", return_value="[Verse]\nla"):
+            yield
 
     def test_returns_task_id_from_wrapped_response(self):
         """Unwraps data envelope and returns task_id."""
@@ -163,14 +174,14 @@ class TestSubmitTask:
         payload = mock_post.call_args.kwargs["json"]
         assert payload["audio_duration"] == 30.0
 
-    def test_omits_audio_duration_when_none(self):
-        """Omits audio_duration from the POST payload when None."""
+    def test_sends_the_default_length_when_none(self):
+        """A song with no length gets the 120 s default, so ACE-Step can't pick up to 600 s."""
         resp = _make_response(200, _wrapped({"task_id": "no-dur"}))
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
             client.submit_task("pop", audio_duration=None)
         payload = mock_post.call_args.kwargs["json"]
-        assert "audio_duration" not in payload
+        assert payload["audio_duration"] == 120.0
 
     def test_includes_inference_steps_when_provided(self):
         """Includes inference_steps in the POST payload when provided."""
@@ -190,14 +201,15 @@ class TestSubmitTask:
         payload = mock_post.call_args.kwargs["json"]
         assert "inference_steps" not in payload
 
-    def test_includes_weirdness_when_provided(self):
-        """Includes weirdness in the POST payload when provided."""
+    def test_sends_weirdness_as_lm_temperature(self):
+        """ACE-Step has no weirdness field: it goes as the LM temperature (75 -> 1.15)."""
         resp = _make_response(200, _wrapped({"task_id": "t1"}))
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
             client.submit_task("pop", weirdness=75)
         payload = mock_post.call_args.kwargs["json"]
-        assert payload["weirdness"] == 75
+        assert payload["lm_temperature"] == 1.15
+        assert "weirdness" not in payload
 
     def test_omits_weirdness_when_none(self):
         """Omits weirdness from the POST payload when None."""
@@ -208,14 +220,14 @@ class TestSubmitTask:
         payload = mock_post.call_args.kwargs["json"]
         assert "weirdness" not in payload
 
-    def test_includes_style_influence_when_provided(self):
-        """Includes style_influence in the POST payload when provided."""
+    def test_drops_style_influence(self):
+        """ACE-Step's turbo model has no equivalent of style_influence, so it isn't sent."""
         resp = _make_response(200, _wrapped({"task_id": "t1"}))
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
             client.submit_task("pop", style_influence=80)
         payload = mock_post.call_args.kwargs["json"]
-        assert payload["style_influence"] == 80
+        assert "style_influence" not in payload
 
     def test_omits_style_influence_when_none(self):
         """Omits style_influence from the POST payload when None."""
@@ -235,12 +247,21 @@ class TestSubmitTask:
         payload = mock_post.call_args.kwargs["json"]
         assert payload["thinking"] is True
 
-    def test_omits_thinking_when_false(self):
-        """Omits thinking from the POST payload when False (default)."""
+    def test_a_song_is_made_with_thinking_even_when_false_is_passed(self):
+        """Every song is made with thinking on (the owner's decision, 25 Dec)."""
         resp = _make_response(200, _wrapped({"task_id": "t1"}))
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
             client.submit_task("pop", thinking=False)
+        payload = mock_post.call_args.kwargs["json"]
+        assert payload["thinking"] is True
+
+    def test_an_edit_of_existing_audio_gets_no_thinking(self):
+        """ACE-Step skips the language model for repaint/cover, so thinking isn't sent for them."""
+        resp = _make_response(200, _wrapped({"task_id": "t1"}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
+            client.submit_task("pop", task_type="repaint", src_audio_path="/tmp/src.wav")
         payload = mock_post.call_args.kwargs["json"]
         assert "thinking" not in payload
 
@@ -411,8 +432,72 @@ class TestDownloadAudio:
 # ---------------------------------------------------------------------------
 
 
+class TestWriteLyrics:
+    """A song with vocals and no lyrics: lyrics from /v1/create_sample first, length kept."""
+
+    def test_lyrics_are_written_then_sent_with_the_songs_own_length(self):
+        sample = _make_response(200, _wrapped({"lyrics": "[Verse]\nhello", "duration": 500}))
+        release = _make_response(200, _wrapped({"task_id": "t1"}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", side_effect=[sample, release]) as mock_post:
+            assert client.submit_task("a love song", audio_duration=90, weirdness=0) == "t1"
+        sample_call, release_call = mock_post.call_args_list
+        assert sample_call.args[0].endswith("/v1/create_sample")
+        assert sample_call.kwargs["json"] == {"query": "a love song", "instrumental": False, "temperature": 0.7}
+        sent = release_call.kwargs["json"]
+        assert sent["lyrics"] == "[Verse]\nhello"
+        assert sent["audio_duration"] == 90
+        assert "write_lyrics" not in sent
+
+    def test_no_lyrics_back_raises_instead_of_an_instrumental(self):
+        sample = _make_response(200, {"data": None, "code": 500, "error": "Failed to create sample"})
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", return_value=sample) as mock_post:
+            with pytest.raises(AceStepError, match="could not write lyrics: Failed to create sample"):
+                client.submit_task("a love song")
+        assert mock_post.call_count == 2  # one retry, and no song was started
+        assert all(call.args[0].endswith("/v1/create_sample") for call in mock_post.call_args_list)
+
+    _TAGS_ONLY = "[Piano Intro]\n\n[Instrumental Section]\n\n[Outro]"
+
+    def test_tag_only_lyrics_are_asked_for_once_more_with_a_vocal_hint(self):
+        tags = _make_response(200, _wrapped({"lyrics": self._TAGS_ONLY}))
+        sung = _make_response(200, _wrapped({"lyrics": "[Verse]\nsoft light on the water"}))
+        release = _make_response(200, _wrapped({"task_id": "t1"}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", side_effect=[tags, sung, release]) as mock_post:
+            assert client.submit_task("soft piano") == "t1"
+        first, retry, release_call = mock_post.call_args_list
+        assert first.kwargs["json"]["query"] == "soft piano"
+        assert retry.kwargs["json"]["query"] == f"soft piano. {VOCAL_HINT}"
+        assert release_call.kwargs["json"]["lyrics"] == "[Verse]\nsoft light on the water"
+
+    def test_tag_only_lyrics_twice_raise_and_say_why(self):
+        tags = _make_response(200, _wrapped({"lyrics": self._TAGS_ONLY}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", return_value=tags) as mock_post:
+            with pytest.raises(AceStepError, match="only section tags"):
+                client.submit_task("soft piano")
+        assert mock_post.call_count == 2
+
+    def test_given_lyrics_or_instrumental_skip_the_step(self):
+        release = _make_response(200, _wrapped({"task_id": "t1"}))
+        client = AceStepClient("http://localhost:8001")
+        for kwargs in ({"lyrics": "la"}, {"instrumental": True}):
+            with patch("acemusic.client.httpx.post", return_value=release) as mock_post:
+                client.submit_task("x", **kwargs)
+            assert mock_post.call_count == 1
+            assert mock_post.call_args.args[0].endswith("/release_task")
+
+
 class TestSubmitTaskRepaint:
     """Tests for the repaint/continuation parameters used by extend (US-6.1)."""
+
+    @pytest.fixture(autouse=True)
+    def _stub_write_lyrics(self):
+        # The default-task tests here are lyric-less songs; see TestSubmitTask.
+        with patch.object(AceStepClient, "_write_lyrics", return_value="[Verse]\nla"):
+            yield
 
     def test_omits_task_type_when_default(self):
         """task_type is omitted from the payload when at its default value."""

@@ -18,6 +18,7 @@ from beanie import PydanticObjectId
 
 from acemusic.api.models import Clip, Job, JobStatus
 from acemusic.api.tasks.processor import JobProcessor
+from acemusic.runpod_client import RunPodError
 from acemusic.storage import LocalStorage
 from tests.users import make_user
 
@@ -109,19 +110,30 @@ class _FakeRunPodClient:
         status: str = "completed",
         error: str | None = None,
         pending_forever: bool = False,
+        status_error: Exception | None = None,
+        cancel_error: Exception | None = None,
+        submit_gate: threading.Event | None = None,
     ) -> None:
         self._audio_urls = ["http://runpod/a.wav"] if audio_urls is None else audio_urls
         self._audio = audio
         self._status = status
         self._error = error
         self._pending_forever = pending_forever
+        self._status_error = status_error
+        self._cancel_error = cancel_error
+        self._submit_gate = submit_gate
         self.submitted: list[dict] = []
+        self.cancelled: list[str] = []
 
     def submit_task(self, **kwargs) -> str:
         self.submitted.append(kwargs)
+        if self._submit_gate is not None:
+            self._submit_gate.wait(5)  # RunPod still answering the submit
         return "runpod-job-1"
 
     def query_result(self, task_id: str, timeout: float = 10.0) -> dict:
+        if self._status_error is not None:
+            raise self._status_error
         if self._pending_forever:
             time.sleep(0.01)
             return {"status": "pending", "audio_urls": [], "error": None}
@@ -131,6 +143,11 @@ class _FakeRunPodClient:
 
     def download_audio(self, url: str, timeout: float = 120.0) -> bytes:
         return self._audio
+
+    def cancel(self, task_id: str, timeout: float = 10.0) -> None:
+        self.cancelled.append(task_id)
+        if self._cancel_error is not None:
+            raise self._cancel_error
 
 
 class _ExplodingClient:
@@ -558,6 +575,73 @@ class TestRemoteRunPod:
         refreshed = await Job.get(job.id)
         assert refreshed.status == JobStatus.FAILED
         assert "timed out" in (refreshed.error_detail or "").lower()
+        # A job the API gave up on must not stay queued at RunPod, where it could start later, unwatched.
+        assert remote.cancelled == ["runpod-job-1"]
+
+    async def test_shutdown_during_the_submit_still_cancels_the_accepted_job(self, mongo_db, tmp_path) -> None:
+        gate = threading.Event()
+        remote = _FakeRunPodClient(pending_forever=True, submit_gate=gate)
+        proc = _make_processor(_ExplodingClient(), LocalStorage(root_dir=tmp_path), runpod=remote)
+        await _enqueue(compute_target="remote")
+
+        await proc.start()
+
+        async def submitting() -> bool:
+            return bool(remote.submitted)
+
+        assert await _wait_until(submitting)
+        stopping = asyncio.create_task(proc.stop())  # shutdown while RunPod is still accepting the job
+        await asyncio.sleep(0.05)
+        gate.set()  # ...and RunPod accepts it
+        await stopping
+
+        assert remote.cancelled == ["runpod-job-1"]
+
+    async def test_a_status_error_cancels_the_remote_job(self, mongo_db, tmp_path) -> None:
+        storage = LocalStorage(root_dir=tmp_path)
+        remote = _FakeRunPodClient(status_error=RunPodError("RunPod status failed: 404 not found"))
+        proc = _make_processor(_ExplodingClient(), storage, runpod=remote)
+        job = await _enqueue(compute_target="remote")
+
+        await proc.start()
+        try:
+            await _wait_until(lambda: _is_status(job.id, JobStatus.FAILED))
+        finally:
+            await proc.stop()
+
+        assert (await Job.get(job.id)).status == JobStatus.FAILED
+        assert remote.cancelled == ["runpod-job-1"]
+
+    async def test_a_failed_cancel_still_fails_the_job_with_its_own_reason(self, mongo_db, tmp_path) -> None:
+        storage = LocalStorage(root_dir=tmp_path)
+        remote = _FakeRunPodClient(pending_forever=True, cancel_error=RunPodError("RunPod cancel failed: 500"))
+        proc = _make_processor(_ExplodingClient(), storage, runpod=remote, runpod_timeout=0.05)
+        job = await _enqueue(compute_target="remote")
+
+        await proc.start()
+        try:
+            await _wait_until(lambda: _is_status(job.id, JobStatus.FAILED))
+        finally:
+            await proc.stop()
+
+        refreshed = await Job.get(job.id)
+        assert refreshed.status == JobStatus.FAILED
+        assert "timed out" in (refreshed.error_detail or "").lower()
+        assert remote.cancelled == ["runpod-job-1"]
+
+    async def test_a_finished_remote_job_is_not_cancelled(self, mongo_db, tmp_path) -> None:
+        storage = LocalStorage(root_dir=tmp_path)
+        done = _FakeRunPodClient()
+        failed = _FakeRunPodClient(status="failed", error="GPU OOM on worker")
+        for remote, status in ((done, JobStatus.COMPLETED), (failed, JobStatus.FAILED)):
+            proc = _make_processor(_ExplodingClient(), storage, runpod=remote)
+            job = await _enqueue(compute_target="remote")
+            await proc.start()
+            try:
+                assert await _wait_until(lambda: _is_status(job.id, status))
+            finally:
+                await proc.stop()
+            assert remote.cancelled == []
 
     async def test_remote_job_without_factory_fails_clearly(self, mongo_db, tmp_path) -> None:
         storage = LocalStorage(root_dir=tmp_path)

@@ -92,7 +92,18 @@ class TestSubmit:
         with patch("acemusic.runpod_client.httpx.post", return_value=resp) as mock_post:
             assert _client().submit_task(prompt="x", format="flac", model="xl-turbo") == "job-7"
         assert mock_post.call_args.kwargs["json"] == {
-            "input": {"prompt": "x", "audio_format": "flac", "batch_size": 2, "model": "acestep-v15-xl-turbo"}
+            "input": {
+                "prompt": "x",
+                "audio_format": "flac",
+                "batch_size": 2,
+                "model": "acestep-v15-xl-turbo",
+                # No lyrics and not instrumental: the worker asks ACE-Step for lyrics first, and the
+                # song gets an explicit length (engine_request.py).
+                "write_lyrics": True,
+                "audio_duration": 120.0,
+                "thinking": True,  # every song (engine_request.py)
+                "lm_temperature": 1.0,
+            }
         }
 
     def test_submit_task_defaults_to_wav_and_two_versions(self):
@@ -100,7 +111,8 @@ class TestSubmit:
         resp = _ok({"id": "job-8"})
         with patch("acemusic.runpod_client.httpx.post", return_value=resp) as mock_post:
             _client().submit_task(prompt="x")
-        assert mock_post.call_args.kwargs["json"] == {"input": {"prompt": "x", "audio_format": "wav", "batch_size": 2}}
+        sent = mock_post.call_args.kwargs["json"]["input"]
+        assert (sent["audio_format"], sent["batch_size"]) == ("wav", 2)
 
     def test_connection_timeout_raises_connection_error_with_flag(self):
         with patch("acemusic.runpod_client.httpx.post", side_effect=httpx.ReadTimeout("slow")):
@@ -202,6 +214,31 @@ class TestQueryResult:
             with pytest.raises(RunPodError) as exc:
                 _client().query_result("job-1")
         assert exc.value.is_timeout is True
+
+
+class TestCancel:
+    def test_posts_to_the_jobs_cancel_url_with_the_key(self):
+        with patch("acemusic.runpod_client.httpx.post", return_value=_ok({"status": "CANCELLED"})) as mock_post:
+            assert _client().cancel("job-9") is None
+        assert mock_post.call_args.args[0] == f"https://api.runpod.ai/v2/{ENDPOINT}/cancel/job-9"
+        assert mock_post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {API_KEY}"
+
+    def test_a_job_already_done_is_fine(self):
+        # RunPod answers a cancel for a finished job with HTTP 200.
+        resp = _ok({"message": "job is already done", "status": "FAILED"})
+        with patch("acemusic.runpod_client.httpx.post", return_value=resp):
+            _client().cancel("job-9")
+
+    def test_an_http_error_raises_runpod_error(self):
+        with patch("acemusic.runpod_client.httpx.post", return_value=_err(404, text="not found")):
+            with pytest.raises(RunPodError, match="cancel failed: 404"):
+                _client().cancel("job-9")
+
+    def test_a_connection_failure_raises_runpod_error(self):
+        with patch("acemusic.runpod_client.httpx.post", side_effect=httpx.ConnectError("down")):
+            with pytest.raises(RunPodError) as err:
+                _client().cancel("job-9")
+        assert err.value.is_connection
 
 
 class TestDownloadAudio:

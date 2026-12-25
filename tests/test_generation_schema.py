@@ -215,9 +215,9 @@ class TestEstimateHeuristic:
         req = GenerationRequest(prompt="x", duration=90.0)
         assert estimate_seconds(req) == 120
 
-    def test_song_without_duration_uses_minimum(self):
+    def test_song_without_duration_uses_the_engine_default(self):
         req = GenerationRequest(prompt="x")
-        assert estimate_seconds(req) == 60  # 30 + DURATION_MIN(30)
+        assert estimate_seconds(req) == 150  # 30 + DEFAULT_SONG_SECONDS(120): the length it is made at
 
     def test_sound_is_flat_base(self):
         req = GenerationRequest(prompt="x", mode="sound", sound_type="one-shot")
