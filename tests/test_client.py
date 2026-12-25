@@ -247,12 +247,21 @@ class TestSubmitTask:
         payload = mock_post.call_args.kwargs["json"]
         assert payload["thinking"] is True
 
-    def test_omits_thinking_when_false(self):
-        """Omits thinking from the POST payload when False (default)."""
+    def test_a_song_is_made_with_thinking_even_when_false_is_passed(self):
+        """Every song is made with thinking on (the owner's decision, 25 Dec)."""
         resp = _make_response(200, _wrapped({"task_id": "t1"}))
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
             client.submit_task("pop", thinking=False)
+        payload = mock_post.call_args.kwargs["json"]
+        assert payload["thinking"] is True
+
+    def test_an_edit_of_existing_audio_gets_no_thinking(self):
+        """ACE-Step skips the language model for repaint/cover, so thinking isn't sent for them."""
+        resp = _make_response(200, _wrapped({"task_id": "t1"}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
+            client.submit_task("pop", task_type="repaint", src_audio_path="/tmp/src.wav")
         payload = mock_post.call_args.kwargs["json"]
         assert "thinking" not in payload
 

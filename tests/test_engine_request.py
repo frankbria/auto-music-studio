@@ -118,6 +118,25 @@ class TestLength:
         assert "audio_duration" not in release_task_fields({"prompt": "x", **extra})
 
 
+class TestThinking:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"prompt": "x"},
+            {"prompt": "x", "lyrics": "la la"},
+            {"prompt": "x", "instrumental": True},
+            {"prompt": "x", "mode": "song"},
+            {"prompt": "x", "thinking": False},
+        ],
+    )
+    def test_every_song_is_made_with_thinking(self, payload):
+        assert release_task_fields(payload)["thinking"] is True
+
+    @pytest.mark.parametrize("extra", [{"mode": "sound"}, {"task_type": "repaint"}, {"task_type": "cover"}])
+    def test_sounds_and_edits_are_left_as_they_were(self, extra):
+        assert "thinking" not in release_task_fields({"prompt": "x", **extra})
+
+
 class TestSeed:
     @pytest.mark.parametrize("seed", [0, 42])
     def test_a_seed_turns_off_random_seeds(self, seed):

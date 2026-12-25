@@ -101,6 +101,7 @@ class TestSubmit:
                 # song gets an explicit length (engine_request.py).
                 "write_lyrics": True,
                 "audio_duration": 120.0,
+                "thinking": True,  # every song (engine_request.py)
                 "lm_temperature": 1.0,
             }
         }
