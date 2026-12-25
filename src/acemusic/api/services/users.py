@@ -98,11 +98,12 @@ async def _find_by_email(email: str) -> User | None:
 
     The exact (indexed) match finds every account stored in normal form. The fallback
     exists only for accounts stored with capitals before addresses were normalised: an
-    anchored, escaped, case-insensitive match, then kept only when the stored address
-    lower-cases to exactly ``email``. That last check matters because MongoDB's
-    case-insensitive matching folds some distinct Unicode letters together (long s and
-    ``s``, for instance), and an inbox proved for one address must never open another's
-    account.
+    anchored, escaped, case-insensitive match, then kept only when the stored address is
+    plain ASCII and lower-cases to exactly ``email``. That check matters because both
+    MongoDB's case-insensitive matching and Python's ``lower()`` fold some distinct
+    Unicode letters onto ASCII ones (the long s onto ``s``, the Kelvin sign onto ``k``), and
+    an inbox proved for one address must never open another's account. Addresses with
+    non-ASCII letters are matched exactly only.
 
     shortcut: the fallback can't use the email index, so a miss scans ``users``. It runs
     once per first sign-in, which is fine at today's size; a one-off migration that
@@ -112,7 +113,7 @@ async def _find_by_email(email: str) -> User | None:
     if user is not None:
         return user
     candidates = await User.find({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}).to_list()
-    return next((c for c in candidates if c.email.lower() == email), None)
+    return next((c for c in candidates if c.email.isascii() and c.email.lower() == email), None)
 
 
 async def get_or_create_email_user(email: str) -> User:

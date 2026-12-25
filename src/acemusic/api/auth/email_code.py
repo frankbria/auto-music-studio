@@ -109,8 +109,9 @@ async def address_limit(email: str, now: datetime | None = None) -> AddressLimit
     """The first per-address sending limit ``email`` has reached, or ``None`` if it may be sent a code.
 
     Counted from the code records, which live a day, so the longest window is always covered.
-    shortcut: two starts racing for one address can both pass a count; the per-IP limit and the
-    one-live-code rule keep that harmless.
+    shortcut: concurrent starts for one address can both pass these counts. The router's unique
+    (address, minute) slot stops all but one in the same UTC minute; two that straddle a minute
+    boundary can both send, so the worst case is one extra code milliseconds apart.
     """
     now = now or datetime.now(timezone.utc)
     for window, limit in ADDRESS_SEND_LIMITS:
