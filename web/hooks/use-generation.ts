@@ -12,7 +12,7 @@ const POLL_INTERVAL_MS = 2000
 // How long the page keeps watching one job, by the clock. The API is the judge of a song: it marks
 // the job failed (and refunds it) when it gives up, at most 20 minutes after submission on the
 // remote engine, which includes waiting for a GPU and a cold start. The page waits longer than
-// that, so it never quits on a song that is still being made (25 Dec: it quit after 5 minutes).
+// that, so it never quits on a song that is still being made; an earlier version quit after 5 minutes.
 export const WAIT_CAP_MS = 25 * 60 * 1000
 
 /** Shown when the page stops watching a job the API hasn't finished or failed. Never "try again":
@@ -62,7 +62,12 @@ export function useGeneration({
 }: { onComplete?: () => void } = {}): UseGeneration {
   const router = useRouter()
   const { refresh: refreshCredits } = useCredits()
-  const { track } = useGenerationJobs()
+  const { track, untrack } = useGenerationJobs()
+  // The page shows this job's result itself, so the app-wide watcher needn't announce it too.
+  const untrackRef = useRef(untrack)
+  useEffect(() => {
+    untrackRef.current = untrack
+  }, [untrack])
   // poll() is memoised and must not be re-created when the credits context
   // re-renders, so the refresher is reached through a ref.
   const refreshCreditsRef = useRef(refreshCredits)
@@ -73,14 +78,18 @@ export function useGeneration({
 
   // The active job. A ref (not state) so the poll loop reads the latest without
   // re-subscribing; cleared the moment the job is superseded or terminal.
-  const jobRef = useRef<{ id: string; token: string; deadline: number } | null>(
-    null
-  )
+  const jobRef = useRef<{
+    id: string
+    token: string
+    deadline: number
+    startedAt: number
+  } | null>(null)
   // A job the page stopped watching at the cap without a final status, so Retry can resume it.
   const stalledRef = useRef<{
     id: string
     token: string
     estimatedSeconds: number
+    startedAt: number
   } | null>(null)
   const estimateRef = useRef(0)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -120,12 +129,14 @@ export function useGeneration({
       case "completed":
         jobRef.current = null
         clearTimer()
+        untrackRef.current(job.id)
         setState({ phase: "success", clipIds: result.clipIds })
         onCompleteRef.current?.()
         return
       case "failed":
         jobRef.current = null
         clearTimer()
+        untrackRef.current(job.id)
         // The worker refunds a failed job (US-26.1), so the balance the sidebar is
         // showing is now too low. Without this the musician keeps seeing the
         // deduction for work they were not charged for, until something else
@@ -147,6 +158,7 @@ export function useGeneration({
             id: job.id,
             token: job.token,
             estimatedSeconds: estimateRef.current,
+            startedAt: job.startedAt,
           }
           setState({
             phase: "error",
@@ -182,10 +194,12 @@ export function useGeneration({
       const result = await makeRequest()
       switch (result.status) {
         case "accepted":
+          const startedAt = Date.now()
           jobRef.current = {
             id: result.jobId,
             token: accessToken,
-            deadline: Date.now() + WAIT_CAP_MS,
+            deadline: startedAt + WAIT_CAP_MS,
+            startedAt,
           }
           estimateRef.current = result.estimatedSeconds
           // Watched app-wide too, so the song appears and notifies even if this page goes away.
@@ -196,7 +210,7 @@ export function useGeneration({
           setState({
             phase: "polling",
             estimatedSeconds: result.estimatedSeconds,
-            startedAt: Date.now(),
+            startedAt,
           })
           // Poll immediately so a fast job doesn't sit idle for the first interval.
           void poll()
@@ -218,15 +232,18 @@ export function useGeneration({
     if (stalled) {
       // The job never failed: watch it again rather than paying for a second one.
       stalledRef.current = null
+      // The new deadline counts from now; the start time stays the job's own, so the page keeps
+      // saying why it is slow instead of looking freshly started.
       jobRef.current = {
         id: stalled.id,
         token: stalled.token,
         deadline: Date.now() + WAIT_CAP_MS,
+        startedAt: stalled.startedAt,
       }
       setState({
         phase: "polling",
         estimatedSeconds: stalled.estimatedSeconds,
-        startedAt: Date.now(),
+        startedAt: stalled.startedAt,
       })
       void poll()
       return

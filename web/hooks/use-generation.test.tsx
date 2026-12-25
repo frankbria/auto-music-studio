@@ -17,8 +17,9 @@ vi.mock("@/lib/job-status", () => ({
 }))
 
 const track = vi.fn()
+const untrack = vi.fn()
 vi.mock("@/contexts/generation-jobs-context", () => ({
-  useGenerationJobs: () => ({ track }),
+  useGenerationJobs: () => ({ track, untrack }),
 }))
 
 afterEach(() => {
@@ -161,9 +162,11 @@ describe("useGeneration", () => {
       )
     })
     expect(track).toHaveBeenCalledWith("j7")
+    // Shown here, so the app-wide watcher doesn't announce it a second time.
+    await waitFor(() => expect(untrack).toHaveBeenCalledWith("j7"))
   })
 
-  it("keeps waiting past five minutes while the job is alive (25 Dec)", async () => {
+  it("keeps waiting past five minutes while the job is alive", async () => {
     vi.useFakeTimers()
     fetchJobStatus.mockResolvedValue({ kind: "pending" })
     const { result } = renderHook(() => useGeneration())
@@ -188,6 +191,8 @@ describe("useGeneration", () => {
     await act(async () => {
       await result.current.submit(submitFn, "tok")
     })
+    const startedAtBefore =
+      result.current.state.phase === "polling" ? result.current.state.startedAt : -1
     await act(async () => {
       await vi.advanceTimersByTimeAsync(WAIT_CAP_MS + 5000)
     })
@@ -197,12 +202,19 @@ describe("useGeneration", () => {
       stillRunning: true,
     })
     expect(STILL_RUNNING_MESSAGE).not.toMatch(/try again/i)
+    expect(untrack).not.toHaveBeenCalled() // still running: the watcher keeps it
 
     fetchJobStatus.mockClear()
     fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["c9"] })
+    fetchJobStatus.mockResolvedValueOnce({ kind: "pending" })
     await act(async () => {
       result.current.retry()
       await vi.advanceTimersByTimeAsync(0)
+    })
+    // Resumed with the job's own start time, so the page still says why it is slow.
+    expect(result.current.state).toMatchObject({ phase: "polling", startedAt: startedAtBefore })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
     })
     expect(result.current.state).toEqual({ phase: "success", clipIds: ["c9"] })
     expect(submitFn).toHaveBeenCalledOnce() // no second job, no second credit
