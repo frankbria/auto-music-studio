@@ -16,6 +16,12 @@ export const ACCESS_COOKIE = "ams_access_token"
 /** Prefix of the backend's per-flow OAuth state cookie (`oauth_state_<flow_id>`). */
 export const OAUTH_STATE_PREFIX = "oauth_state_"
 
+/** The backend's cookie binding an emailed sign-in code to the browser that asked for it. */
+export const EMAIL_CHALLENGE_COOKIE = "email_signin_challenge"
+
+/** The provider name `/auth/providers` lists when email sign-in by code is configured. */
+export const EMAIL_PROVIDER = "email"
+
 /** sessionStorage key holding the post-login return path across the OAuth round-trip. */
 export const RETURN_TO_KEY = "ams_return_to"
 
@@ -110,6 +116,19 @@ export function parseStateSetCookies(
     if (name.startsWith(OAUTH_STATE_PREFIX) && value) out.push({ name, value })
   }
   return out
+}
+
+/** The value of the cookie `name` in a backend `Set-Cookie` header list, or null when it isn't set there. */
+export function setCookieValue(setCookies: string[], name: string): string | null {
+  for (const raw of setCookies) {
+    const pair = raw.split(";", 1)[0]
+    const eq = pair.indexOf("=")
+    if (eq === -1) continue
+    if (pair.slice(0, eq).trim() !== name) continue
+    const value = pair.slice(eq + 1).trim()
+    return value || null
+  }
+  return null
 }
 
 /** The backend refused sign-in (403) with a reason the user should read, e.g. how to contest a ban (#581). */

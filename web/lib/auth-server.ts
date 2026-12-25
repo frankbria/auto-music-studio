@@ -12,6 +12,9 @@ export const STATE_MAX_AGE = 10 * 60
 /** Matches the backend's 7-day refresh-token TTL. */
 export const REFRESH_MAX_AGE = 7 * 24 * 60 * 60
 
+/** Where the BFF keeps the email sign-in challenge cookie: only the two email routes need it. */
+export const EMAIL_CHALLENGE_PATH = "/api/auth/email"
+
 /** Standard cookie options. Path `/` so middleware can read the session cookie. */
 export function cookieOptions(maxAge: number) {
   return {
