@@ -65,6 +65,16 @@ class ApiSettings(BaseSettings):
     discord_client_secret: str | None = None
     discord_redirect_uri: str | None = None
 
+    # Email sign-in by one-time code. Hidden, and inert, until both the Resend key and the
+    # From address are set: until then /auth/email/* answer 503 without storing or sending
+    # anything, and /auth/providers does not list "email". The From address must be on the
+    # root domain (e.g. "Auto Music Studio <no-reply@automusicstudio.com>") for strict DMARC
+    # alignment; Reply-To sends any reply to a real inbox.
+    resend_api_key: str | None = None
+    resend_api_url: str = "https://api.resend.com"
+    email_from: str | None = None
+    email_reply_to: str | None = None
+
     # SoundCloud OAuth 2.1 + PKCE for distribution account-linking (US-13.2).
     # Separate from the login providers above: these link an *already
     # authenticated* user's SoundCloud account so the platform can upload tracks
@@ -461,6 +471,11 @@ class ApiSettings(BaseSettings):
                 f"mongodb_max_pool_size ({self.mongodb_max_pool_size})"
             )
         return self
+
+    @property
+    def email_signin_enabled(self) -> bool:
+        """True once email code sign-in can work: a sender key, a From address, and a secret to key the codes with."""
+        return bool(self.resend_api_key and self.email_from and self.jwt_secret_key)
 
     @property
     def trusted_proxy_set(self) -> frozenset[str]:

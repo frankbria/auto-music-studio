@@ -22,6 +22,7 @@ from .queue import PlaybackQueue, RepeatMode
 from .refresh_token import RefreshToken
 from .release import Release, ReleaseStatus
 from .screening import ScreeningRulesDocument
+from .signin_code import SigninCode
 from .soundcloud_connection import SoundCloudConnection
 from .soundcloud_unshare import SoundCloudUnshare
 from .user import OAuthIdentity, User
@@ -54,6 +55,7 @@ ALL_MODELS = [
     ClipAppeal,
     ClipEngagement,
     FeatureFlagSetting,
+    SigninCode,
 ]
 
 __all__ = [
@@ -94,5 +96,6 @@ __all__ = [
     "RepeatMode",
     "Video",
     "ScreeningRulesDocument",
+    "SigninCode",
     "ALL_MODELS",
 ]
