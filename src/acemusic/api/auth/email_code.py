@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from ..models import SigninCode
+from ..services import users as user_service
 from ..settings import ApiSettings
 
 logger = logging.getLogger(__name__)
@@ -67,13 +68,13 @@ class AddressLimit:
 
 
 def normalize_email(email: str) -> str:
-    """The form addresses are stored and matched in: trimmed and lower-cased.
+    """The form addresses are stored and matched in: trimmed and lower-cased (one rule, in the user service).
 
     Lower-casing the local part is technically lossy, but every mainstream provider
     treats it case-insensitively, and two accounts that differ only in case would be a
     worse problem than the vanishingly rare mailbox that doesn't.
     """
-    return email.strip().lower()
+    return user_service.normalize_email(email)
 
 
 def generate_code() -> str:

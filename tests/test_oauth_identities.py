@@ -164,6 +164,32 @@ class TestEmailAccounts:
         assert by_discord.id == first.id
         assert await User.find_all().count() == 1
 
+    async def test_provider_addresses_are_stored_in_lower_case(self) -> None:
+        user = await _login("Upper.Case@Example.COM", "google", "g-upper-1")
+
+        assert user.email == "upper.case@example.com"
+
+    async def test_an_account_stored_with_capitals_is_still_found(self) -> None:
+        legacy = User(email="Legacy@Example.com", name="Old")
+        await legacy.insert()
+
+        by_code = await user_service.get_or_create_email_user("legacy@example.com")
+        by_google = await _login("LEGACY@example.com", "google", "g-legacy-1")
+
+        assert by_code.id == legacy.id
+        assert by_google.id == legacy.id
+        assert await User.find_all().count() == 1
+
+    async def test_unicode_case_folding_never_matches_another_address(self) -> None:
+        # MongoDB's case-insensitive match treats the long s (U+017F) as "s".
+        other = User(email="\u017fam@example.com", name="Someone else")
+        await other.insert()
+
+        mine = await user_service.get_or_create_email_user("sam@example.com")
+
+        assert mine.id != other.id
+        assert mine.email == "sam@example.com"
+
     async def test_the_address_is_matched_whole_not_as_a_pattern(self) -> None:
         await _login("a.b@example.com", "google", "g-dot-1")
 

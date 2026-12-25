@@ -84,18 +84,35 @@ async def _find_by_identity(provider: str, oauth_id: str) -> User | None:
     )
 
 
-async def _find_by_email(email: str) -> User | None:
-    """The account whose address is ``email``, compared without regard to case.
+def normalize_email(email: str) -> str:
+    """The form every new address is stored and matched in: trimmed and lower-cased.
 
-    The exact (indexed) match comes first, since providers and email sign-in both send
-    lower case. Only on a miss does it fall back to an anchored, escaped, case-insensitive
-    match, so an address stored with capitals still resolves to its one account rather
-    than a second one being opened beside it.
+    Storing one form is what lets the case-sensitive unique index on ``email`` stop two
+    sign-ins racing to open accounts that differ only in case.
+    """
+    return email.strip().lower()
+
+
+async def _find_by_email(email: str) -> User | None:
+    """The account whose address is ``email`` (already normalised), compared without regard to case.
+
+    The exact (indexed) match finds every account stored in normal form. The fallback
+    exists only for accounts stored with capitals before addresses were normalised: an
+    anchored, escaped, case-insensitive match, then kept only when the stored address
+    lower-cases to exactly ``email``. That last check matters because MongoDB's
+    case-insensitive matching folds some distinct Unicode letters together (long s and
+    ``s``, for instance), and an inbox proved for one address must never open another's
+    account.
+
+    shortcut: the fallback can't use the email index, so a miss scans ``users``. It runs
+    once per first sign-in, which is fine at today's size; a one-off migration that
+    lower-cases stored addresses would let it go.
     """
     user = await User.find_one(User.email == email)
     if user is not None:
         return user
-    return await User.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
+    candidates = await User.find({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}).to_list()
+    return next((c for c in candidates if c.email.lower() == email), None)
 
 
 async def get_or_create_email_user(email: str) -> User:
@@ -108,6 +125,7 @@ async def get_or_create_email_user(email: str) -> User:
 
     Only call this after the code check: it trusts that ``email`` is verified.
     """
+    email = normalize_email(email)
     user = await _find_by_email(email)
     if user is not None:
         return user
@@ -200,7 +218,10 @@ async def get_or_create_user(
 
     Raises :class:`EmailAlreadyRegisteredError` when the email belongs to a different
     identity and the caller cannot vouch for it.
+
+    The address is normalised (lower case) before it is matched or stored.
     """
+    email = normalize_email(email)
     user = await _find_by_identity(provider, oauth_id)
     if user is not None:
         await _persist_identities(user)
