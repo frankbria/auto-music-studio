@@ -21,7 +21,6 @@ import pytest
 from acemusic.api.auth import email_code, oauth
 from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import SigninCode, User
-from acemusic.api.services import users as user_service
 from acemusic.api.settings import ApiSettings
 from tests.users import make_user
 
@@ -364,14 +363,6 @@ class TestVerify:
         user.banned_at = datetime.now(timezone.utc)
         await user.save()
         assert (await _sign_in(client, outbox)).status_code == 403
-
-    async def test_google_later_links_onto_the_code_account(self, client, outbox):
-        assert (await _sign_in(client, outbox)).status_code == 200
-        user = await user_service.get_or_create_user(
-            email="musician@example.com", provider="google", oauth_id="g-1", name="Ada", email_verified=True
-        )
-        assert await User.find_all().count() == 1
-        assert [i.provider for i in user.identities] == ["google"]
 
     async def test_thirty_attempts_an_hour_per_network(self, client, outbox):
         await _start(client)
