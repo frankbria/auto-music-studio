@@ -23,4 +23,22 @@ describe("GenerationError", () => {
     await user.click(screen.getByRole("button", { name: /dismiss/i }))
     expect(onDismiss).toHaveBeenCalledOnce()
   })
+
+  it("a song still running offers Check again, never Retry, and isn't shown as an error", async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    render(
+      <GenerationError
+        message="Still going."
+        onRetry={onRetry}
+        onDismiss={vi.fn()}
+        stillRunning
+      />
+    )
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent("Still going.")
+    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull()
+    await user.click(screen.getByRole("button", { name: /check again/i }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
 })
