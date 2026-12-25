@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth-server"
 import {
   bodyTooLarge,
+  clientIpHeaders,
   parseJsonObject,
   readBodyCapped,
 } from "@/lib/proxy-fetch"
@@ -44,6 +45,8 @@ export async function POST(
     headers: {
       "content-type": "application/json",
       ...(cookieHeader ? { cookie: cookieHeader } : {}),
+      // The backend counts new accounts per visitor IP (free-credit rules).
+      ...clientIpHeaders(request),
     },
     body: JSON.stringify({ code, state }),
   })

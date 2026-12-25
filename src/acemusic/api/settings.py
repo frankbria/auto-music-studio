@@ -74,6 +74,11 @@ class ApiSettings(BaseSettings):
     resend_api_url: str = "https://api.resend.com"
     email_from: str | None = None
     email_reply_to: str | None = None
+    # Free-credit rules, off until the owner turns them on. When on: email sign-in refuses
+    # throwaway domains, and a new account starts without the free monthly credits (and
+    # doesn't get them monthly) when its address, read canonically, already has an account,
+    # or when its network has already opened 3 new accounts that day. See services/free_credits.py.
+    free_credit_rules_enabled: bool = False
 
     # SoundCloud OAuth 2.1 + PKCE for distribution account-linking (US-13.2).
     # Separate from the login providers above: these link an *already

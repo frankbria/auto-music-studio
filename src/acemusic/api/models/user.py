@@ -39,6 +39,12 @@ class User(Document):
 
     email: EmailStr
     name: str
+    #: The address the account was opened with, in the form addresses reaching the same inbox share
+    #: (``services/free_credits.canonical_email``). Not updated when ``email`` changes; None on older accounts.
+    canonical_email: str | None = None
+    #: Why this account was opened without the free monthly credits (``services/free_credits``), or None.
+    #: While set, a free-plan account isn't topped up each month; a paid plan still gets its allocation.
+    free_credits_withheld: str | None = None
     #: Every OAuth identity that signs into this account (#111). Someone with the same
     #: address on Google and Discord used to be able to use only whichever they signed up
     #: with; a second provider reporting a verified, already-registered email now links
@@ -197,4 +203,8 @@ class User(Document):
             ),
             # Only banned users, so the public discovery filter (#651) reads them without a users scan.
             IndexModel([("banned_at", ASCENDING)], partialFilterExpression={"banned_at": {"$type": "date"}}),
+            # The free-credit rules look up whether a canonical address already has an account.
+            IndexModel(
+                [("canonical_email", ASCENDING)], partialFilterExpression={"canonical_email": {"$type": "string"}}
+            ),
         ]
