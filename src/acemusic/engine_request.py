@@ -33,6 +33,10 @@ DEFAULT_SONG_SECONDS = 120.0
 # ACE-Step's own sample mode would also pick the length itself, unbounded by ours.
 WRITE_LYRICS = "write_lyrics"
 
+# Added to the description for the one retry when written lyrics have no words to sing.
+# docker/handler.py keeps its own copy: the worker image does not ship acemusic.
+VOCAL_HINT = "A song with sung vocals and full lyrics: verses and a chorus."
+
 # Fields ACE-Step has no use for once they are translated.
 _DROPPED = ("style", "instrumental", "weirdness", "style_influence")
 
@@ -45,6 +49,30 @@ def lm_temperature(weirdness: Any) -> float:
         return DEFAULT_LM_TEMPERATURE
     value = min(100.0, max(0.0, value))
     return round(_TEMPERATURE_LOW + (_TEMPERATURE_HIGH - _TEMPERATURE_LOW) * value / 100.0, 2)
+
+
+def has_sung_words(lyrics: Any) -> bool:
+    """True when ``lyrics`` holds a line to sing, not only ``[section]`` or ``(direction)`` lines.
+
+    For a piano or ambient description the language model can answer with section tags
+    alone ("[Piano Intro]", "[Instrumental Section]"), which makes an instrumental song.
+    """
+    if not isinstance(lyrics, str):
+        return False
+    for line in lyrics.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if (text.startswith("[") and text.endswith("]")) or (text.startswith("(") and text.endswith(")")):
+            continue
+        return True
+    return False
+
+
+def vocal_hint_query(prompt: str) -> str:
+    """The description for the lyrics retry: the prompt with :data:`VOCAL_HINT` added."""
+    prompt = (prompt or "").strip()
+    return f"{prompt.rstrip('.')}. {VOCAL_HINT}" if prompt else VOCAL_HINT
 
 
 def _fold_style(prompt: str, style: str) -> str:
@@ -69,6 +97,10 @@ def release_task_fields(payload: dict[str, Any]) -> dict[str, Any]:
       ACE-Step for lyrics from the prompt before making the song.
     - A song with real lyrics turns on ``use_format``, which polishes caption and lyrics.
     - A song always carries a length: the user's, else :data:`DEFAULT_SONG_SECONDS`.
+    - Every song is made with ``thinking`` on: the language model plans the music before
+      the music model renders it. The owner chose this on 25 Dec after a side-by-side
+      listen; it costs about 5 s more per song on a warm worker. ACE-Step skips the
+      language model for edits of existing audio anyway, so only songs get it.
     - A seed of 0 or more sends ``use_random_seed: false``; ACE-Step ignores a seed otherwise.
     - ``weirdness`` becomes ``lm_temperature`` (default 1.0). ``style_influence`` has no
       equivalent for the turbo model (its guidance setting is non-turbo only) and is dropped.
@@ -89,6 +121,8 @@ def release_task_fields(payload: dict[str, Any]) -> dict[str, Any]:
             out[WRITE_LYRICS] = True
     if _is_song(out) and not out.get("audio_duration"):
         out["audio_duration"] = DEFAULT_SONG_SECONDS
+    if _is_song(out):
+        out["thinking"] = True
 
     seed = out.get("seed")
     if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:

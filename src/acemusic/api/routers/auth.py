@@ -5,6 +5,8 @@ Endpoints (mounted under ``/api/v1/auth``):
 * ``GET /providers``            → the sign-in providers this deployment has configured (#803)
 * ``POST /login/{provider}``    → ``{"authorization_url": ...}`` (302-style redirect URL)
 * ``POST /callback/{provider}`` → exchange code, upsert the user, mint tokens
+* ``POST /email/start``         → send a one-time sign-in code (503 until email sign-in is configured)
+* ``POST /email/verify``        → check the code in the browser that asked, upsert the user, mint tokens
 * ``POST /refresh``             → rotate the refresh token, mint a new access token
 * ``POST /logout``              → revoke a refresh token (idempotent, 204)
 * ``POST /plugin-token``        → mint a separate token pair for the VST3 plugin (#445); 409 at the cap (#526)
@@ -51,14 +53,16 @@ HTTP status choices (documented for callers):
   credentials, and must not become a way to probe for or sign out anything else)
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from beanie import PydanticObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field
+from pymongo.errors import DuplicateKeyError
 
-from ..auth import oauth, services
+from ..auth import email_code, oauth, services
 from ..auth.dependencies import CurrentUser, get_current_user
 from ..auth.oauth import (
     STATE_EXPIRE_MINUTES,
@@ -68,9 +72,12 @@ from ..auth.oauth import (
 )
 from ..auth.tokens import create_access_token, create_refresh_token
 from ..exceptions import EmailAlreadyRegisteredError
-from ..models import User
+from ..models import SigninCode, User
 from ..services import users as user_service, workspaces as workspace_service
 from ..settings import ApiSettings
+from ..utils.rate_limit import client_key
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -90,6 +97,20 @@ class CallbackRequest(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str
+
+
+class EmailStartRequest(BaseModel):
+    email: EmailStr
+
+
+class EmailStartResponse(BaseModel):
+    #: Seconds the code stays valid. The same answer whether or not the address has an account.
+    expires_in: int
+
+
+class EmailVerifyRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=1, max_length=20)
 
 
 class LogoutRequest(BaseModel):
@@ -127,7 +148,7 @@ def _state_cookie_path(request: Request) -> str:
     set at login is sent to (and can be cleared by) the callback.
     """
     path = request.url.path
-    for marker in ("/login/", "/callback/"):
+    for marker in ("/login/", "/callback/", "/email/"):
         if marker in path:
             return path.rsplit(marker, 1)[0] or "/"
     return "/"
@@ -172,7 +193,11 @@ def _unverified_email_detail(info: oauth.OAuthUserInfo, settings: ApiSettings) -
         reason = f"Your {name} account's email isn't verified. Verify it in {name}"
     else:
         reason = f"Your {name} account has no email address. Add and verify one in {name}"
-    others = [p.capitalize() for p in oauth.configured_providers(settings) if p != info.provider]
+    others = [
+        "your email address" if p == "email" else p.capitalize()
+        for p in oauth.configured_providers(settings)
+        if p != info.provider
+    ]
     return f"{reason}, or continue with {others[0]}." if others else f"{reason}, then try again."
 
 
@@ -275,6 +300,11 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
             detail="This email is already registered with a different sign-in provider.",
         ) from exc
 
+    return await _complete_sign_in(user, settings)
+
+
+async def _complete_sign_in(user: User, settings: ApiSettings) -> TokenResponse:
+    """What every sign-in method ends with once it knows the user: ban check, workspace, a web token pair."""
     user_service.reject_banned(user)
 
     # Every account gets a default workspace at registration (US-9.4). The call
@@ -291,6 +321,167 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
         refresh_token=refresh,
         expires_in=settings.access_token_expire_minutes * 60,
     )
+
+
+def _require_email_signin(settings: ApiSettings) -> None:
+    """503 until email sign-in is configured, before anything is stored or sent."""
+    if not settings.email_signin_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email sign-in is not available.",
+        )
+
+
+#: One message for every way a code can fail to sign in, so the answer says nothing about which.
+_BAD_CODE = "That code is wrong or has expired. Check it, or ask for a new one."
+
+
+@router.post("/email/start", response_model=EmailStartResponse)
+async def email_start(body: EmailStartRequest, request: Request, response: Response) -> EmailStartResponse:
+    """Send a one-time sign-in code to an address.
+
+    The answer is the same whether or not the address has an account. Limits: per client IP
+    (in memory) and per address (from the code records). The browser that asked gets an
+    HttpOnly cookie the code is bound to; asking again in that browser retires its earlier code.
+    """
+    settings = _settings(request)
+    _require_email_signin(settings)
+
+    ip = client_key(request, settings.trusted_proxy_set)
+    request.app.state.email_start_hour_limiter.check(ip)
+    request.app.state.email_start_day_limiter.check(ip)
+
+    email = email_code.normalize_email(body.email)
+    now = datetime.now(timezone.utc)
+    limited = await email_code.address_limit(email, now)
+    if limited is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="A code was sent to this address recently. Please wait before asking for another.",
+            headers={"Retry-After": str(limited.retry_after)},
+        )
+
+    code = email_code.generate_code()
+    nonce, challenge_hash = email_code.new_challenge()
+    record = SigninCode(
+        email=email,
+        code_hmac=email_code.code_hmac(email, code, settings),
+        challenge_hash=challenge_hash,
+        expires_at=now + email_code.CODE_TTL,
+        delete_at=now + email_code.RECORD_TTL,
+        created_at=now,
+        send_slot=int(now.timestamp()) // 60,
+    )
+    try:
+        await record.insert()
+    except DuplicateKeyError:
+        # A concurrent request for this address took this minute's slot: the same limit as above.
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="A code was sent to this address recently. Please wait before asking for another.",
+            headers={"Retry-After": "60"},
+        ) from None
+
+    try:
+        await email_code.send_code_email(email, code, str(record.id), settings)
+    except email_code.EmailSendError as exc:
+        # Not kept or counted: it was never sent. Earlier codes stay usable. No address or code is logged.
+        await record.delete()
+        logger.error("Sign-in code email failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="We couldn't send a code just now. Please try again later, or use another sign-in option.",
+        ) from None
+
+    # Asking again in this browser retires the code it asked for before (its cookie is about to be replaced).
+    # Codes other browsers asked for are left alone, so a request from elsewhere can't cancel the one being typed.
+    previous = request.cookies.get(email_code.CHALLENGE_COOKIE)
+    if previous:
+        await SigninCode.get_pymongo_collection().update_many(
+            {
+                "email": email,
+                "challenge_hash": email_code.hash_challenge(previous),
+                "_id": {"$ne": record.id},
+                "used_at": None,
+            },
+            {"$set": {"superseded": True}},
+        )
+
+    sent = await email_code.sent_today(now)
+    if sent >= email_code.DAILY_VOLUME_WARNING:
+        logger.warning("Sign-in codes sent today: %d (the free email plan stops sending at 100 a day)", sent)
+
+    response.set_cookie(
+        key=email_code.CHALLENGE_COOKIE,
+        value=nonce,
+        max_age=int(email_code.CODE_TTL.total_seconds()),
+        httponly=True,
+        secure=settings.oauth_cookie_secure,
+        samesite=settings.oauth_cookie_samesite,
+        path=_state_cookie_path(request),
+    )
+    return EmailStartResponse(expires_in=int(email_code.CODE_TTL.total_seconds()))
+
+
+@router.post("/email/verify", response_model=TokenResponse)
+async def email_verify(body: EmailVerifyRequest, request: Request, response: Response) -> TokenResponse:
+    """Sign in with a code from :func:`email_start`, in the browser that asked for it.
+
+    Each wrong guess is counted on the code record; the code is retired after
+    :data:`email_code.MAX_ATTEMPTS`. A right code is spent atomically, so it signs in once.
+    """
+    settings = _settings(request)
+    _require_email_signin(settings)
+    request.app.state.email_verify_limiter.check(client_key(request, settings.trusted_proxy_set))
+
+    nonce = request.cookies.get(email_code.CHALLENGE_COOKIE)
+    if not nonce:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ask for a code in this browser first, then enter it here.",
+        )
+
+    email = email_code.normalize_email(body.email)
+    code = "".join(body.code.split())  # forgive spaces a mail app or a paste put in
+    now = datetime.now(timezone.utc)
+
+    # Count the guess before checking it, atomically, so parallel guesses can't share one count.
+    record = await SigninCode.get_pymongo_collection().find_one_and_update(
+        {
+            "email": email,
+            "challenge_hash": email_code.hash_challenge(nonce),
+            "used_at": None,
+            "superseded": False,
+            "expires_at": {"$gt": now},
+            "attempts": {"$lt": email_code.MAX_ATTEMPTS},
+        },
+        {"$inc": {"attempts": 1}},
+        return_document=True,
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_BAD_CODE)
+
+    valid = (
+        len(code) == email_code.CODE_DIGITS
+        and code.isascii()
+        and code.isdigit()
+        and email_code.hmac_matches(record["code_hmac"], email_code.code_hmac(email, code, settings))
+    )
+    if not valid:
+        if record["attempts"] >= email_code.MAX_ATTEMPTS:
+            await SigninCode.get_pymongo_collection().update_one({"_id": record["_id"]}, {"$set": {"superseded": True}})
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_BAD_CODE)
+
+    spent = await SigninCode.get_pymongo_collection().update_one(
+        {"_id": record["_id"], "used_at": None, "superseded": False}, {"$set": {"used_at": now}}
+    )
+    if spent.modified_count != 1:
+        # Another request spent (or retired) it between the check and here.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_BAD_CODE)
+
+    response.delete_cookie(email_code.CHALLENGE_COOKIE, path=_state_cookie_path(request))
+    user = await user_service.get_or_create_email_user(email)
+    return await _complete_sign_in(user, settings)
 
 
 @router.post("/refresh", response_model=TokenResponse)

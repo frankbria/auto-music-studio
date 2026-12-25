@@ -8,9 +8,41 @@ from acemusic.engine_request import (
     DEFAULT_LM_TEMPERATURE,
     DEFAULT_SONG_SECONDS,
     INSTRUMENTAL_LYRICS,
+    VOCAL_HINT,
+    has_sung_words,
     lm_temperature,
     release_task_fields,
+    vocal_hint_query,
 )
+
+
+class TestSungWords:
+    @pytest.mark.parametrize(
+        ("lyrics", "expected"),
+        [
+            ("[Verse]\nhello", True),
+            ("just one line", True),
+            ("[Intro]\n(humming)\n[Outro]", False),
+            (INSTRUMENTAL_LYRICS, False),
+            ("  \n ", False),
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_has_sung_words(self, lyrics, expected):
+        assert has_sung_words(lyrics) is expected
+
+    @pytest.mark.parametrize(
+        ("prompt", "expected"),
+        [
+            ("soft piano", f"soft piano. {VOCAL_HINT}"),
+            ("soft piano.", f"soft piano. {VOCAL_HINT}"),
+            ("  ", VOCAL_HINT),
+            ("", VOCAL_HINT),
+        ],
+    )
+    def test_vocal_hint_query(self, prompt, expected):
+        assert vocal_hint_query(prompt) == expected
 
 
 class TestStyle:
@@ -84,6 +116,25 @@ class TestLength:
     @pytest.mark.parametrize("extra", [{"mode": "sound"}, {"task_type": "repaint"}])
     def test_sounds_and_edits_get_no_default_length(self, extra):
         assert "audio_duration" not in release_task_fields({"prompt": "x", **extra})
+
+
+class TestThinking:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"prompt": "x"},
+            {"prompt": "x", "lyrics": "la la"},
+            {"prompt": "x", "instrumental": True},
+            {"prompt": "x", "mode": "song"},
+            {"prompt": "x", "thinking": False},
+        ],
+    )
+    def test_every_song_is_made_with_thinking(self, payload):
+        assert release_task_fields(payload)["thinking"] is True
+
+    @pytest.mark.parametrize("extra", [{"mode": "sound"}, {"task_type": "repaint"}, {"task_type": "cover"}])
+    def test_sounds_and_edits_are_left_as_they_were(self, extra):
+        assert "thinking" not in release_task_fields({"prompt": "x", **extra})
 
 
 class TestSeed:

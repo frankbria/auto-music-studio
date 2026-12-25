@@ -156,6 +156,9 @@ def configured_providers(settings: ApiSettings) -> list[str]:
         except OAuthError:
             continue
         configured.append(provider)
+    if settings.email_signin_enabled:
+        # Not an OAuth provider, but the same question for the login page: can it start here?
+        configured.append("email")
     return configured
 
 
