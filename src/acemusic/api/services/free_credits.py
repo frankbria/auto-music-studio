@@ -130,9 +130,11 @@ async def new_account_fields(email: str, rules: SignupRules | None) -> dict[str,
     """The fields a new account for ``email`` starts with under the rules."""
     canonical = canonical_email(email)
     reason = await withheld_reason(canonical, rules)
-    fields: dict[str, object] = {"canonical_email": canonical}
+    from . import credits  # the balance is written only in credits.py
+
+    fields: dict[str, object] = {"canonical_email": canonical, **credits.new_account_balance(reason)}
     if reason is not None:
-        fields.update(free_credits_withheld=reason, credits_balance=0.0)
+        fields["free_credits_withheld"] = reason
     return fields
 
 

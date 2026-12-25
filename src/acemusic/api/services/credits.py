@@ -146,6 +146,14 @@ _MONTHLY = {"$ifNull": ["$credits_balance", DEFAULT_CREDITS_BALANCE]}
 _PURCHASED = {"$ifNull": ["$purchased_credits", 0.0]}
 
 
+def new_account_balance(free_credits_withheld: str | None) -> dict[str, float]:
+    """The monthly bucket a new account starts with: empty when it was opened without the free credits.
+
+    Kept here, with every other write of the bucket; services/free_credits decides whether it is withheld.
+    """
+    return {"credits_balance": 0.0} if free_credits_withheld else {}
+
+
 def spendable(user: User) -> float:
     """What this musician can actually spend — both buckets (US-26.4).
 
