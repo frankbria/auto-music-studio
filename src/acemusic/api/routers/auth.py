@@ -395,6 +395,13 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
 
     try:
         account_today = await email_code.send_code_email(email, code, str(record.id), settings)
+    except email_code.EmailAddressRejected as exc:
+        # The service refused this recipient: the person can fix it. Not kept or counted, as below.
+        await record.delete()
+        logger.warning("Sign-in code email refused for its recipient: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Check the email address and try again."
+        ) from None
     except email_code.EmailSendError as exc:
         # Not kept or counted: it was never sent. Earlier codes stay usable. No address or code is logged.
         await record.delete()

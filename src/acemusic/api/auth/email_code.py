@@ -61,6 +61,13 @@ class EmailSendError(Exception):
     """The email service did not accept the message. The message names no address, code or key."""
 
 
+class EmailAddressRejected(EmailSendError):
+    """The email service refused the recipient (Resend's 422 ``validation_error``, e.g. a blocked test domain).
+
+    The person can fix this by checking the address; any other refusal is ours or the service's.
+    """
+
+
 @dataclass(frozen=True)
 class AddressLimit:
     """An address has had too many codes; ``retry_after`` is in whole seconds."""
@@ -149,6 +156,17 @@ def _email_text(code: str) -> str:
     )
 
 
+def _error_name(response: httpx.Response) -> str | None:
+    """Resend's error ``name`` (a fixed identifier like ``validation_error``), or None. Its ``message`` is not read: it
+    can quote the address."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    name = body.get("name") if isinstance(body, dict) else None
+    return name if isinstance(name, str) and name.replace("_", "").isalnum() and len(name) <= 64 else None
+
+
 async def send_code_email(
     to: str,
     code: str,
@@ -187,6 +205,12 @@ async def send_code_email(
     except httpx.HTTPError as exc:
         raise EmailSendError(f"email service unreachable ({type(exc).__name__})") from None
     if not response.is_success:
-        raise EmailSendError(f"email service answered HTTP {response.status_code}")
+        name = _error_name(response)
+        message = f"email service answered HTTP {response.status_code}" + (f" ({name})" if name else "")
+        # Resend's 422 validation_error is its refusal of the recipient (it blocks test domains such as example.com);
+        # every field but the address comes from our settings. Other names (missing_required_field...) are ours.
+        if response.status_code == 422 and name == "validation_error":
+            raise EmailAddressRejected(message)
+        raise EmailSendError(message)
     used = response.headers.get("x-resend-daily-quota", "").strip()
     return int(used) if used.isdigit() else None
