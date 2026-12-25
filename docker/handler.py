@@ -256,15 +256,42 @@ def require_model_volume(env) -> None:
         )
 
 
+_FALSE_WORDS = {"0", "false", "no", "n", "off"}
+
+
+def _model_name(env, key: str) -> str:
+    """A model setting as the folder name ACE-Step loads: blank is none, and a path is reduced to its last folder.
+
+    ``acestep-5Hz-lm-1.7B/`` and ``/x/acestep-5Hz-lm-1.7B`` both name ``acestep-5Hz-lm-1.7B``.
+    """
+    return os.path.basename((env.get(key) or "").strip().rstrip("/"))
+
+
+def _expected_lm(env) -> str:
+    """The language model the server should load, or ``""`` when none is expected.
+
+    One is expected when ``ACESTEP_LM_MODEL_PATH`` names it, unless ``ACESTEP_INIT_LLM`` turns the language model off
+    (ACE-Step's own switch, ``acestep/api/startup_llm_init.py``; an endpoint may set it false on a small GPU).
+    """
+    if (env.get("ACESTEP_INIT_LLM") or "").strip().lower() in _FALSE_WORDS:
+        return ""
+    return _model_name(env, "ACESTEP_LM_MODEL_PATH")
+
+
 def required_weight_files(env) -> list[str]:
     """The weight files the server will load, relative to the checkpoints folder.
 
-    The shared files, the DiT named by ``ACESTEP_CONFIG_PATH`` (ACE-Step's default is the turbo model) and the
-    language model named by ``ACESTEP_LM_MODEL_PATH`` when one is set.
+    The shared files, every DiT slot it is started with (``ACESTEP_CONFIG_PATH``, ACE-Step's default being the turbo
+    model, then ``ACESTEP_CONFIG_PATH2`` and ``_PATH3`` when set) and the language model when one is expected. ACE-Step
+    downloads any of these that is missing at start-up, so each one must be here.
     """
     files = list(_SHARED_WEIGHTS)
-    files.append(f"{env.get('ACESTEP_CONFIG_PATH') or 'acestep-v15-turbo'}/model.safetensors")
-    lm = env.get("ACESTEP_LM_MODEL_PATH")
+    files.append(f"{_model_name(env, 'ACESTEP_CONFIG_PATH') or 'acestep-v15-turbo'}/model.safetensors")
+    for key in ("ACESTEP_CONFIG_PATH2", "ACESTEP_CONFIG_PATH3"):
+        extra = _model_name(env, key)
+        if extra:
+            files.append(f"{extra}/model.safetensors")
+    lm = _expected_lm(env)
     if lm:
         files.append(f"{lm}/model.safetensors")
     return files
@@ -300,10 +327,10 @@ def _check_models_loaded(env) -> None:
     health = response.json().get("data") or {}
     if not health.get("models_initialized"):
         raise HandlerError("ACE-Step API server failed to start: it answered, but reports its model is not loaded")
-    lm = env.get("ACESTEP_LM_MODEL_PATH")
+    lm = _expected_lm(env)
     if lm:
         loaded_lm = str(health.get("loaded_lm_model") or "")
-        if not health.get("llm_initialized") or os.path.basename(loaded_lm.rstrip("/")) != lm:
+        if not health.get("llm_initialized") or os.path.basename(loaded_lm.strip().rstrip("/")) != lm:
             raise HandlerError(
                 f"ACE-Step API server failed to start: the language model {lm} is not loaded"
                 f" (it reports {loaded_lm or 'none'})"

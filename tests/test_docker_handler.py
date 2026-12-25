@@ -726,6 +726,29 @@ class TestFirstSongOnAFreshWorker:
         ):
             assert handler_mod.start_api_server() is True
 
+    @pytest.mark.parametrize("setting", ["acestep-5Hz-lm-1.7B/", " acestep-5Hz-lm-1.7B ", "/x/acestep-5Hz-lm-1.7B"])
+    def test_a_language_model_setting_with_a_slash_or_a_path_still_matches(
+        self, handler_mod, monkeypatch, popen, setting
+    ):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", setting)
+        health = _health(llm=True, lm_path="/app/ACE-Step-1.5/checkpoints/acestep-5Hz-lm-1.7B/")
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(health)),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            assert handler_mod.start_api_server() is True
+
+    def test_a_language_model_turned_off_is_not_required(self, handler_mod, monkeypatch, popen):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
+        monkeypatch.setenv("ACESTEP_INIT_LLM", "false")
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(_health(llm=False))),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            assert handler_mod.start_api_server() is True
+
 
 class TestModelWeights:
     """The worker never lets ACE-Step download a model onto the shared volume at start-up."""
@@ -748,6 +771,25 @@ class TestModelWeights:
             "acestep-5Hz-lm-1.7B/model.safetensors",
         ]
         assert real.required_weight_files({})[-1] == "acestep-v15-turbo/model.safetensors"
+
+    def test_every_model_slot_is_required(self, real):
+        env = {"ACESTEP_CONFIG_PATH2": "acestep-v15-base", "ACESTEP_CONFIG_PATH3": " acestep-v15-sft/ "}
+        files = real.required_weight_files(env)
+        assert "acestep-v15-turbo/model.safetensors" in files
+        assert "acestep-v15-base/model.safetensors" in files
+        assert "acestep-v15-sft/model.safetensors" in files
+
+    def test_names_are_cleaned_like_the_server_reads_them(self, real):
+        env = {"ACESTEP_CONFIG_PATH": "acestep-v15-turbo/", "ACESTEP_LM_MODEL_PATH": "/x/acestep-5Hz-lm-1.7B/"}
+        assert real.required_weight_files(env)[-2:] == [
+            "acestep-v15-turbo/model.safetensors",
+            "acestep-5Hz-lm-1.7B/model.safetensors",
+        ]
+
+    @pytest.mark.parametrize("off", ["false", "0", "off", "No"])
+    def test_a_language_model_turned_off_needs_no_weights(self, real, off):
+        env = {"ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-1.7B", "ACESTEP_INIT_LLM": off}
+        assert not any("lm" in f for f in real.required_weight_files(env))
 
     def test_all_present_passes(self, real, tmp_path):
         env = {"ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-1.7B"}
