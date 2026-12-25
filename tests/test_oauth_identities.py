@@ -142,6 +142,64 @@ class TestLinking:
 
 
 @pytest.mark.integration
+class TestEmailAccounts:
+    """Accounts opened by email code have no provider identity; a verified provider links onto them."""
+
+    async def test_a_provider_later_links_onto_an_email_account(self) -> None:
+        email_user = await user_service.get_or_create_email_user("coded@example.com")
+
+        linked = await _login("coded@example.com", "google", "g-email-1")
+
+        assert linked.id == email_user.id
+        assert [(i.provider, i.oauth_id) for i in linked.identities] == [("google", "g-email-1")]
+        assert len(await User.find(User.email == "coded@example.com").to_list()) == 1
+
+    async def test_an_address_matches_whatever_its_case(self) -> None:
+        first = await _login("Mixed.Case@Example.com", "google", "g-case-1")
+
+        by_code = await user_service.get_or_create_email_user("mixed.case@example.com")
+        by_discord = await _login("mixed.case@example.com", "discord", "d-case-1")
+
+        assert by_code.id == first.id
+        assert by_discord.id == first.id
+        assert await User.find_all().count() == 1
+
+    async def test_provider_addresses_are_stored_in_lower_case(self) -> None:
+        user = await _login("Upper.Case@Example.COM", "google", "g-upper-1")
+
+        assert user.email == "upper.case@example.com"
+
+    async def test_an_account_stored_with_capitals_is_still_found(self) -> None:
+        legacy = User(email="Legacy@Example.com", name="Old")
+        await legacy.insert()
+
+        by_code = await user_service.get_or_create_email_user("legacy@example.com")
+        by_google = await _login("LEGACY@example.com", "google", "g-legacy-1")
+
+        assert by_code.id == legacy.id
+        assert by_google.id == legacy.id
+        assert await User.find_all().count() == 1
+
+    async def test_unicode_case_folding_never_matches_another_address(self) -> None:
+        # MongoDB's case-insensitive match treats the long s (U+017F) as "s".
+        other = User(email="\u017fam@example.com", name="Someone else")
+        await other.insert()
+
+        mine = await user_service.get_or_create_email_user("sam@example.com")
+
+        assert mine.id != other.id
+        assert mine.email == "sam@example.com"
+
+    async def test_the_address_is_matched_whole_not_as_a_pattern(self) -> None:
+        await _login("a.b@example.com", "google", "g-dot-1")
+
+        other = await user_service.get_or_create_email_user("axb@example.com")
+
+        assert other.email == "axb@example.com"
+        assert await User.find_all().count() == 2
+
+
+@pytest.mark.integration
 class TestLegacyAccounts:
     async def test_an_account_written_before_identities_existed_still_signs_in(self) -> None:
         # Exactly the on-disk shape of a pre-#111 document: no `identities` key at all.

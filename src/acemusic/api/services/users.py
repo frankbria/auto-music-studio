@@ -84,6 +84,65 @@ async def _find_by_identity(provider: str, oauth_id: str) -> User | None:
     )
 
 
+def normalize_email(email: str) -> str:
+    """The form every new address is stored and matched in: trimmed and lower-cased.
+
+    Storing one form is what lets the case-sensitive unique index on ``email`` stop two
+    sign-ins racing to open accounts that differ only in case.
+    """
+    return email.strip().lower()
+
+
+async def _find_by_email(email: str) -> User | None:
+    """The account whose address is ``email`` (already normalised), compared without regard to case.
+
+    The exact (indexed) match finds every account stored in normal form. The fallback
+    exists only for accounts stored with capitals before addresses were normalised: an
+    anchored, escaped, case-insensitive match, then kept only when the stored address is
+    plain ASCII and lower-cases to exactly ``email``. That check matters because both
+    MongoDB's case-insensitive matching and Python's ``lower()`` fold some distinct
+    Unicode letters onto ASCII ones (the long s onto ``s``, the Kelvin sign onto ``k``), and
+    an inbox proved for one address must never open another's account. Addresses with
+    non-ASCII letters are matched exactly only.
+
+    shortcut: the fallback can't use the email index, so a miss scans ``users``. It runs
+    once per first sign-in, which is fine at today's size; a one-off migration that
+    lower-cases stored addresses would let it go.
+    """
+    user = await User.find_one(User.email == email)
+    if user is not None:
+        return user
+    candidates = await User.find({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}}).to_list()
+    return next((c for c in candidates if c.email.isascii() and c.email.lower() == email), None)
+
+
+async def get_or_create_email_user(email: str) -> User:
+    """The account for an address whose inbox the caller has just proved control of.
+
+    Matches the account's *current* address (case-insensitively), whichever way it was
+    opened, so a Google user who signs in by code lands in their own account. A new
+    account gets no provider identity and a blank name: the profile name stays empty
+    until the user sets one, so the address never becomes a public name.
+
+    Only call this after the code check: it trusts that ``email`` is verified.
+    """
+    email = normalize_email(email)
+    user = await _find_by_email(email)
+    if user is not None:
+        return user
+
+    user = User(email=email, name="")
+    try:
+        await user.insert()
+    except DuplicateKeyError:
+        # A concurrent first sign-in for the same address won the insert: use its account.
+        existing = await _find_by_email(email)
+        if existing is None:
+            raise
+        return existing
+    return user
+
+
 async def _persist_identities(user: User) -> None:
     """Write a materialised ``identities`` list back for a pre-#111 document.
 
@@ -160,7 +219,10 @@ async def get_or_create_user(
 
     Raises :class:`EmailAlreadyRegisteredError` when the email belongs to a different
     identity and the caller cannot vouch for it.
+
+    The address is normalised (lower case) before it is matched or stored.
     """
+    email = normalize_email(email)
     user = await _find_by_identity(provider, oauth_id)
     if user is not None:
         await _persist_identities(user)
@@ -168,12 +230,12 @@ async def get_or_create_user(
         # when the address is free (or already ours), otherwise keep our current
         # email so the user still logs into their own account without violating
         # the unique index.
-        email_owner = await User.find_one(User.email == email)
+        email_owner = await _find_by_email(email)
         if email_owner is None or email_owner.id == user.id:
             await _refresh_profile(user, email=email, name=name)
         return user
 
-    email_owner = await User.find_one(User.email == email)
+    email_owner = await _find_by_email(email)
     if email_owner is not None:
         # A concurrent first-login for the *same* identity may have inserted
         # this row between the identity lookup above and here — that's the
@@ -211,7 +273,7 @@ async def get_or_create_user(
 
         # A different identity claimed the email first. Same fork as above: link when the
         # provider vouched for the address, refuse when it did not.
-        loser_to = await User.find_one(User.email == email)
+        loser_to = await _find_by_email(email)
         if loser_to is not None and email_verified:
             await _persist_identities(loser_to)
             return await _link_identity(loser_to, provider, oauth_id)

@@ -20,7 +20,7 @@ from acemusic import __version__
 from acemusic.runpod_client import RunPodClient
 
 from . import database, errors, observability
-from .auth import oauth
+from .auth import email_code, oauth
 from .errors import error_response
 from .exceptions import AccountSuspendedError, DuplicateIdentifierError, HandleConflictError
 from .routers import (
@@ -196,6 +196,14 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     )
     app.state.report_limiter = RateLimiter(
         settings.report_rate_limit_per_hour, 3600, detail="You have sent too many reports. Please try again later."
+    )
+    # Email code sign-in, per client IP. In memory on purpose: IPs are never written to disk. The per-address
+    # limits, and the wrong-guess count on each code, live in the database instead (auth/email_code.py).
+    _code_wait = "Too many sign-in codes from this network. Please wait and try again."
+    app.state.email_start_hour_limiter = RateLimiter(email_code.IP_SENDS_PER_HOUR, 3600, detail=_code_wait)
+    app.state.email_start_day_limiter = RateLimiter(email_code.IP_SENDS_PER_DAY, 86400, detail=_code_wait)
+    app.state.email_verify_limiter = RateLimiter(
+        email_code.IP_VERIFIES_PER_HOUR, 3600, detail="Too many sign-in attempts. Please wait and try again."
     )
 
     # #342: JSON logs, error tracking, and a request id outermost, so every response (a 429 or a CORS reply too)
