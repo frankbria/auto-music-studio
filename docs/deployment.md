@@ -192,8 +192,11 @@ API_IMAGE=ghcr.io/<owner>/<repo>-api WEB_IMAGE=ghcr.io/<owner>/<repo>-web IMAGE_
 
 A song on RunPod passes three limits, and each must be longer than the one before it:
 
-1. The worker waits up to `ACESTEP_STARTUP_TIMEOUT` (endpoint env, default 300 s) for ACE-Step to load the model on a
-   cold start.
+1. The worker waits up to `ACESTEP_STARTUP_TIMEOUT` (endpoint env, default 480 s) for ACE-Step to load its models on
+   a cold start. The worker starts ACE-Step with `ACESTEP_NO_INIT=false`, so every model loads before the server
+   answers, and the worker then checks `/health` that the model and the configured language model are loaded. Loading
+   the image onto the machine (3-5 minutes on a machine that hasn't run it recently) happens before the container
+   starts, so no limit here covers it.
 2. The endpoint's own execution timeout (600 s in the setup checklist) stops a job that runs on, and RunPod reports it
    as timed out.
 3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 900 s) before failing the job itself.
@@ -211,9 +214,23 @@ GPU time is billed anyway.
 - **The endpoint needs its network volume.** A serverless worker with nothing mounted at `/runpod-volume` (and no
   `HF_HOME` of its own) fails every job with "no network volume is mounted". Otherwise it would download the models to
   container disk on every cold start, billed each time.
-- **Max workers must stay at 1.** On a cold start the worker links ACE-Step's checkpoints folder onto the volume and
-  moves any files the image shipped there. That move isn't safe with two workers starting at once on the same volume.
-  Raise the limit only once that's handled.
+- **Several workers can share the volume, except on the first start after an image change.**
+  - The worker links ACE-Step's checkpoints folder to the volume. The image ships no checkpoints folder (the fork has
+    none), so there is nothing to move: the link is made inside the container.
+  - Before ACE-Step starts, the worker checks that every weight file it loads is on the volume (`required_weight_files`
+    in `docker/handler.py`): every model slot, and the language model when `ACESTEP_LM_MODEL_PATH` names one. If one is
+    missing or empty, the job fails and names it. ACE-Step would otherwise download it onto the shared volume, possibly
+    from two workers at once.
+  - Always set `ACESTEP_LM_MODEL_PATH` (or `ACESTEP_INIT_LLM=false`). Left unset, ACE-Step picks a language model for
+    the GPU itself, which the check can't know, and downloads it if it isn't there.
+  - ACE-Step does write one thing at start-up: when the image's model code differs from the copy beside the weights,
+    it copies its code files over that copy (`_sync_model_code_if_needed` in the fork's
+    `acestep/core/generation/handler/init_service_downloads.py`). The copy is not atomic. So **after every image
+    change, keep max workers at 1, run one song, and only then raise it.** Later starts find the code the same and
+    write nothing.
+  - Run `scripts/runpod-setup.py` again after changing the model or the language model.
+  - If a future image ships files in `checkpoints/`, `link_checkpoints` moves them onto the volume on first start, which
+    the same one-worker first song covers.
 
 ### Sign-in providers (#803, #813)
 
