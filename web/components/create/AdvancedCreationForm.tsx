@@ -381,6 +381,7 @@ export function AdvancedCreationForm({
           estimatedSeconds={generation.state.estimatedSeconds}
           modelName={modelName}
           progress={generation.state.progress}
+          startedAt={generation.state.startedAt}
         />
       )}
       {generation.state.phase === "success" && (
@@ -391,6 +392,7 @@ export function AdvancedCreationForm({
           message={generation.state.message}
           onRetry={generation.retry}
           onDismiss={generation.reset}
+          stillRunning={generation.state.stillRunning}
         />
       )}
 

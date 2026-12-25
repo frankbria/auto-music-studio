@@ -1,7 +1,11 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { useGeneration } from "@/hooks/use-generation"
+import {
+  STILL_RUNNING_MESSAGE,
+  WAIT_CAP_MS,
+  useGeneration,
+} from "@/hooks/use-generation"
 import type { SubmitResult } from "@/lib/generate"
 
 const push = vi.fn()
@@ -12,7 +16,15 @@ vi.mock("@/lib/job-status", () => ({
   fetchJobStatus: (...args: unknown[]) => fetchJobStatus(...args),
 }))
 
-afterEach(() => vi.clearAllMocks())
+const track = vi.fn()
+vi.mock("@/contexts/generation-jobs-context", () => ({
+  useGenerationJobs: () => ({ track }),
+}))
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
 
 const make = (result: SubmitResult) => vi.fn().mockResolvedValue(result)
 
@@ -137,5 +149,82 @@ describe("useGeneration", () => {
     expect(result.current.state.phase).toBe("error")
     act(() => result.current.reset())
     expect(result.current.state).toEqual({ phase: "idle" })
+  })
+
+  it("registers each accepted song with the app-wide watcher", async () => {
+    fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["c1"] })
+    const { result } = renderHook(() => useGeneration())
+    await act(async () => {
+      await result.current.submit(
+        make({ status: "accepted", jobId: "j7", estimatedSeconds: 60 }),
+        "tok"
+      )
+    })
+    expect(track).toHaveBeenCalledWith("j7")
+  })
+
+  it("keeps waiting past five minutes while the job is alive (25 Dec)", async () => {
+    vi.useFakeTimers()
+    fetchJobStatus.mockResolvedValue({ kind: "pending" })
+    const { result } = renderHook(() => useGeneration())
+    await act(async () => {
+      await result.current.submit(
+        make({ status: "accepted", jobId: "j1", estimatedSeconds: 60 }),
+        "tok"
+      )
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+    })
+    expect(result.current.state.phase).toBe("polling")
+    act(() => result.current.reset())
+  })
+
+  it("at the cap says the song may still finish, and Check again watches the same job", async () => {
+    vi.useFakeTimers()
+    fetchJobStatus.mockResolvedValue({ kind: "pending" })
+    const submitFn = make({ status: "accepted", jobId: "j1", estimatedSeconds: 60 })
+    const { result } = renderHook(() => useGeneration())
+    await act(async () => {
+      await result.current.submit(submitFn, "tok")
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WAIT_CAP_MS + 5000)
+    })
+    expect(result.current.state).toEqual({
+      phase: "error",
+      message: STILL_RUNNING_MESSAGE,
+      stillRunning: true,
+    })
+    expect(STILL_RUNNING_MESSAGE).not.toMatch(/try again/i)
+
+    fetchJobStatus.mockClear()
+    fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["c9"] })
+    await act(async () => {
+      result.current.retry()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.state).toEqual({ phase: "success", clipIds: ["c9"] })
+    expect(submitFn).toHaveBeenCalledOnce() // no second job, no second credit
+    expect(fetchJobStatus).toHaveBeenCalledWith("j1", "tok")
+  })
+
+  it("a network blip doesn't end the wait", async () => {
+    vi.useFakeTimers()
+    fetchJobStatus
+      .mockResolvedValueOnce({ kind: "transient" })
+      .mockResolvedValueOnce({ kind: "transient" })
+      .mockResolvedValue({ kind: "completed", clipIds: ["c1"] })
+    const { result } = renderHook(() => useGeneration())
+    await act(async () => {
+      await result.current.submit(
+        make({ status: "accepted", jobId: "j1", estimatedSeconds: 60 }),
+        "tok"
+      )
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+    expect(result.current.state).toEqual({ phase: "success", clipIds: ["c1"] })
   })
 })
