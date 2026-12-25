@@ -720,3 +720,149 @@ class TestWaitForDownload:
         respx.get(f"{PODS_URL}/pod-1").mock(return_value=httpx.Response(200, json={"status": "EXITED"}))
 
         assert self._wait() == ("ended", "EXITED")
+
+
+CATALOG_GPUS_URL = f"{REST_BASE}/catalog/gpus"
+CATALOG_CPUS_URL = f"{REST_BASE}/catalog/cpus"
+OUT_OF_STOCK = {
+    "title": "Bad Request",
+    "status": 400,
+    "detail": "There are no longer any instances available with the requested specifications.",
+}
+
+
+def _gpu(gpu_id, price, stock="HIGH", center="EU-RO-1"):
+    return {
+        "id": gpu_id,
+        "price": {"secure": price, "community": price},
+        "dataCenters": [{"id": center, "availability": stock}],
+    }
+
+
+def _cpu(cpu_id, per_vcpu, stock="HIGH", center="EU-RO-1", vcpu=(2, 32), disk_per_vcpu=10):
+    return {
+        "id": cpu_id,
+        "vcpu": {"min": vcpu[0], "max": vcpu[1]},
+        "maxContainerDiskGbPerVcpu": disk_per_vcpu,
+        "price": {"securePerVcpu": per_vcpu},
+        "dataCenters": [{"id": center, "availability": stock}],
+    }
+
+
+class TestDownloadPodOptions:
+    def test_cheapest_first_across_cpu_and_gpu_types(self):
+        options = rp.download_pod_options(
+            [_gpu("NVIDIA GeForce RTX 4090", 0.69), _gpu("NVIDIA RTX A4000", 0.25)],
+            [_cpu("cpu3c", 0.04)],
+            "EU-RO-1",
+            50,
+        )
+        # The CPU flavor needs 8 vCPUs for 50 GB of disk at 10 GB each (a power of two): 0.32/hour.
+        assert [(o["label"], round(o["usd_per_hour"], 2)) for o in options] == [
+            ("GPU NVIDIA RTX A4000", 0.25),
+            ("CPU cpu3c x8", 0.32),
+            ("GPU NVIDIA GeForce RTX 4090", 0.69),
+        ]
+        assert options[1]["compute"] == {"cpu": {"id": "cpu3c", "vcpuCount": 8}}
+        assert options[0]["compute"] == {"gpu": {"id": "NVIDIA RTX A4000", "count": 1}}
+
+    @pytest.mark.parametrize("stock", ["NONE", "none", "", None])
+    def test_a_type_with_no_stock_there_is_left_out(self, stock):
+        assert (
+            rp.download_pod_options([_gpu("g", 0.2, stock=stock)], [_cpu("c", 0.04, stock=stock)], "EU-RO-1", 50) == []
+        )
+
+    def test_a_type_free_only_in_another_data_center_is_left_out(self):
+        options = rp.download_pod_options([_gpu("g", 0.2, center="US-KS-2")], [], "EU-RO-1", 50)
+        assert options == []
+
+    def test_a_cpu_flavor_that_cannot_hold_the_disk_is_left_out(self):
+        assert rp.download_pod_options([], [_cpu("c", 0.04, vcpu=(2, 4))], "EU-RO-1", 50) == []
+
+    def test_the_cpu_body_has_no_gpu(self):
+        payload = rp.build_download_pod_payload(
+            volume_id="v",
+            image="img",
+            gpu_type="ignored",
+            download_cmd=["bash"],
+            name="n",
+            data_center_id="CA-MTL-1",
+            compute={"cpu": {"id": "cpu3c", "vcpuCount": 8}},
+        )
+        assert payload["cpu"] == {"id": "cpu3c", "vcpuCount": 8}
+        assert "gpu" not in payload
+
+
+class TestAnyPod:
+    def _catalog(self, gpus, cpus):
+        respx.get(CATALOG_GPUS_URL).mock(return_value=httpx.Response(200, json={"gpus": gpus}))
+        respx.get(CATALOG_CPUS_URL).mock(return_value=httpx.Response(200, json={"cpus": cpus}))
+
+    def _ready_pod(self, pod_id="pod-1"):
+        respx.get(f"{PODS_URL}/{pod_id}/logs").mock(return_value=_log_response("ACE_STEP_WEIGHTS_READY"))
+        respx.get(f"{PODS_URL}/{pod_id}").mock(
+            return_value=httpx.Response(200, json={"id": pod_id, "status": "RUNNING"})
+        )
+        return respx.delete(f"{PODS_URL}/{pod_id}").mock(return_value=httpx.Response(204))
+
+    @respx.mock
+    def test_moves_to_the_next_cheapest_type_when_one_has_just_gone(self, capsys):
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
+        self._catalog([_gpu("NVIDIA RTX A4000", 0.25)], [_cpu("cpu3c", 0.04)])
+        create = respx.post(PODS_URL).mock(
+            side_effect=[httpx.Response(400, json=OUT_OF_STOCK), httpx.Response(201, json={"id": "pod-1"})]
+        )
+        terminate = self._ready_pod()
+
+        rc = _run(_client(), any_pod=True, max_cost_usd=0.10, timeout=900.0)
+
+        assert rc == 0
+        bodies = [json.loads(c.request.content) for c in create.calls]
+        assert bodies[0]["gpu"] == {"id": "NVIDIA RTX A4000", "count": 1}
+        assert bodies[1]["cpu"] == {"id": "cpu3c", "vcpuCount": 8} and "gpu" not in bodies[1]
+        assert terminate.called
+        assert "Download pod type: CPU cpu3c x8" in capsys.readouterr().out
+
+    @respx.mock
+    def test_never_tries_a_type_whose_price_for_the_timeout_passes_the_cap(self, capsys):
+        # 0.10 USD over 900 s allows 0.40/hour: the 4090 at 0.69 is never tried, so nothing is created.
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
+        self._catalog([_gpu("NVIDIA GeForce RTX 4090", 0.69)], [])
+        create = respx.post(PODS_URL).mock(return_value=httpx.Response(201, json={"id": "pod-1"}))
+
+        rc = _run(_client(), any_pod=True, max_cost_usd=0.10, timeout=900.0)
+
+        assert rc == 1
+        assert not create.called
+        assert "no pod type is free" in capsys.readouterr().err
+
+    @respx.mock
+    def test_another_refusal_stops_instead_of_trying_more_types(self):
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
+        self._catalog([_gpu("a", 0.2), _gpu("b", 0.3)], [])
+        create = respx.post(PODS_URL).mock(
+            return_value=httpx.Response(422, json={"title": "Unprocessable Entity", "status": 422, "detail": "bad"})
+        )
+
+        with pytest.raises(rp.RunPodRestError, match="422"):
+            _run(_client(), any_pod=True, max_cost_usd=0.10, timeout=900.0)
+        assert create.call_count == 1
+
+    @respx.mock
+    def test_out_of_stock_on_the_last_type_fails(self):
+        respx.get(VOLUMES_URL).mock(return_value=httpx.Response(200, json=_page([EXISTING_VOLUME])))
+        self._catalog([_gpu("a", 0.2)], [])
+        respx.post(PODS_URL).mock(return_value=httpx.Response(400, json=OUT_OF_STOCK))
+
+        with pytest.raises(rp.RunPodRestError, match="instances available"):
+            _run(_client(), any_pod=True, max_cost_usd=0.10, timeout=900.0)
+
+    def test_needs_a_cost_cap(self, capsys):
+        # Refused before any call: there is no mock, so a call would fail the test.
+        assert _run(_client(), any_pod=True, max_cost_usd=None) == 2
+        assert "--max-cost-usd" in capsys.readouterr().err
+
+    def test_the_cli_flags(self):
+        args = rp.parse_args(["--any-pod", "--max-cost-usd", "0.10"])
+        assert args.any_pod is True and args.max_cost_usd == 0.10
+        assert rp.parse_args([]).any_pod is False

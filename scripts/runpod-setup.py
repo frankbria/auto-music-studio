@@ -315,6 +315,12 @@ class RunPodRestClient:
         result = self._request("POST", "/network-volumes", json_body=body)
         return result if isinstance(result, dict) else {}
 
+    def list_pod_catalog(self, kind: str) -> list[dict]:
+        """``GET /catalog/gpus`` or ``/catalog/cpus`` with each type's stock per data center, for pods."""
+        payload = self._request("GET", f"/catalog/{kind}", params={"include": "AVAILABILITY", "product": "POD"})
+        items = payload.get(kind) if isinstance(payload, dict) else None
+        return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
     def create_pod(self, payload: dict) -> dict:
         result = self._request("POST", "/pods", json_body=payload)
         return result if isinstance(result, dict) else {}
@@ -409,11 +415,12 @@ def ensure_volume(
 def build_download_pod_payload(
     volume_id: str,
     image: str,
-    gpu_type: str,
+    gpu_type: str | None,
     download_cmd: list[str],
     name: str,
     data_center_id: str,
     container_disk_gb: int = CONTAINER_DISK_GB,
+    compute: dict | None = None,
 ) -> dict:
     """Build the v2 ``POST /pods`` body for the temporary weight-download pod.
 
@@ -421,17 +428,82 @@ def build_download_pod_payload(
     data center, and a pod can only attach a volume in the same one, so placing the
     pod elsewhere would fail to mount it. v2 requires an explicit mount ``path``
     (no default). ``cmd`` is the exec-form container CMD (v1 ``dockerStartCmd``);
-    v2 rejects unknown fields with 422, so only documented fields are sent.
+    v2 rejects unknown fields with 422, so only documented fields are sent. ``compute`` (from
+    :func:`download_pod_options`) replaces ``gpu_type``: ``{"gpu": {...}}`` or ``{"cpu": {...}}``.
     """
     return {
         "name": name,
         "image": image,
-        "gpu": {"id": gpu_type, "count": 1},
+        **(compute or {"gpu": {"id": gpu_type, "count": 1}}),
         "dataCenterIds": [data_center_id],
         "disk": container_disk_gb,
         "mounts": {"network": [{"volumeId": volume_id, "path": VOLUME_MOUNT_PATH}]},
         "cmd": download_cmd,
     }
+
+
+#: Catalog stock levels that mean a type can be had in a data center now.
+_IN_STOCK = {"LOW", "MEDIUM", "HIGH"}
+
+
+def _in_stock_at(item: dict, data_center_id: str) -> bool:
+    centers = item.get("dataCenters")
+    return isinstance(centers, list) and any(
+        isinstance(c, dict) and c.get("id") == data_center_id and str(c.get("availability", "")).upper() in _IN_STOCK
+        for c in centers
+    )
+
+
+def _cpu_count_for(item: dict, container_disk_gb: int) -> int | None:
+    """The fewest vCPUs (a power of two, as v2 requires) that this flavor allows with ``container_disk_gb`` of disk."""
+    vcpu = item.get("vcpu") if isinstance(item.get("vcpu"), dict) else {}
+    low, high = int(vcpu.get("min") or 2), int(vcpu.get("max") or 0)
+    disk_per_vcpu = float(item.get("maxContainerDiskGbPerVcpu") or 0)
+    count = 2
+    while count <= high:
+        if count >= low and count * disk_per_vcpu >= container_disk_gb:
+            return count
+        count *= 2
+    return None
+
+
+def download_pod_options(gpus: list[dict], cpus: list[dict], data_center_id: str, container_disk_gb: int) -> list[dict]:
+    """Every pod type in stock at ``data_center_id``, CPU or GPU, cheapest first (secure-cloud list price).
+
+    Each option is ``{"label", "compute", "usd_per_hour"}``; ``compute`` goes into the pod body. Downloading the
+    weights needs no GPU, so a CPU pod serves when one is cheaper or the only kind free.
+    """
+    options = []
+    for gpu in gpus:
+        price = (gpu.get("price") or {}).get("secure") if isinstance(gpu.get("price"), dict) else None
+        if gpu.get("id") and isinstance(price, (int, float)) and price > 0 and _in_stock_at(gpu, data_center_id):
+            options.append(
+                {"label": f"GPU {gpu['id']}", "compute": {"gpu": {"id": gpu["id"], "count": 1}}, "usd_per_hour": price}
+            )
+    for cpu in cpus:
+        per_vcpu = (cpu.get("price") or {}).get("securePerVcpu") if isinstance(cpu.get("price"), dict) else None
+        count = _cpu_count_for(cpu, container_disk_gb)
+        if (
+            cpu.get("id")
+            and isinstance(per_vcpu, (int, float))
+            and per_vcpu > 0
+            and count
+            and _in_stock_at(cpu, data_center_id)
+        ):
+            options.append(
+                {
+                    "label": f"CPU {cpu['id']} x{count}",
+                    "compute": {"cpu": {"id": cpu["id"], "vcpuCount": count}},
+                    "usd_per_hour": per_vcpu * count,
+                }
+            )
+    return sorted(options, key=lambda o: o["usd_per_hour"])
+
+
+def _out_of_stock(exc: RunPodRestError) -> bool:
+    """Whether RunPod refused a pod only because that type had just gone (its HTTP 400 for no free instances)."""
+    text = str(exc).lower()
+    return "http 400" in text and "instances available" in text
 
 
 def pod_status(pod: dict) -> str:
@@ -546,8 +618,17 @@ def run_setup(
     assume_yes: bool,
     container_disk_gb: int = CONTAINER_DISK_GB,
     volume_type: str | None = None,
+    any_pod: bool = False,
+    max_cost_usd: float | None = None,
 ) -> int:
-    """Orchestrate the one-time setup. Returns a process exit code (0 = success)."""
+    """Orchestrate the one-time setup. Returns a process exit code (0 = success).
+
+    With ``any_pod``, the download pod is the cheapest CPU or GPU type in stock in ``region`` whose price for the
+    whole ``timeout`` stays within ``max_cost_usd``; when RunPod has just run out of one, the next is tried.
+    """
+    if any_pod and not (max_cost_usd and max_cost_usd > 0):
+        print("ERROR: --any-pod needs --max-cost-usd, so the pod's price is capped.", file=sys.stderr)
+        return 2
     monthly = estimate_storage_cost_usd_per_month(size_gb, volume_type)
     rate = monthly / size_gb if size_gb else 0.0
     print("RunPod Network Volume setup (ACE-Step-1.5 weights)")
@@ -556,17 +637,31 @@ def run_setup(
     print(f"  Volume type : {volume_type or 'the data center default'}")
     print(f"  Region      : {region}")
     print(f"  Worker image: {image}")
-    print(f"  Download GPU: {gpu_type} (temporary pod, billed only while downloading)")
+    if any_pod:
+        print(
+            f"  Download pod: the cheapest CPU or GPU type free in {region}, at most "
+            f"${max_cost_usd * 3600 / timeout:.2f}/hour so {timeout:.0f}s costs at most ${max_cost_usd:.2f} "
+            "(temporary pod, billed only while downloading)"
+        )
+    else:
+        print(f"  Download GPU: {gpu_type} (temporary pod, billed only while downloading)")
     print(
         f"  Estimated cost: ~${monthly:.2f}/month storage "
         f"(~${rate:.2f}/GB/mo{'' if volume_type else ', if the default tier is high-performance'}) "
-        "+ temporary GPU pod time during download."
+        "+ temporary pod time during download."
     )
 
     if dry_run:
         print("\n[dry-run] No resources created. Planned actions:")
         print(f"  1. Find-or-create volume {volume_name!r} ({size_gb} GB) in {region}.")
-        print(f"  2. Launch temporary {gpu_type} pod from {image} with the volume mounted at {VOLUME_MOUNT_PATH}.")
+        if any_pod:
+            what = (
+                f"a temporary pod of the cheapest type free in {region} (read from RunPod's catalog at run time), "
+                f"within ${max_cost_usd * 3600 / timeout:.2f}/hour,"
+            )
+        else:
+            what = f"a temporary {gpu_type} pod"
+        print(f"  2. Launch {what} from {image} with the volume mounted at {VOLUME_MOUNT_PATH}.")
         print(f"  3. Run download command: {download_cmd}")
         print(
             f"  4. Read the pod log for {READY_MARKER} or {FAILED_MARKER} (at most {timeout:.0f}s), "
@@ -587,18 +682,43 @@ def run_setup(
         return 1
     print(f"{'Created' if created else 'Reusing existing'} volume: {volume_id}")
 
+    if any_pod:
+        ceiling = max_cost_usd * 3600 / timeout
+        options = download_pod_options(
+            client.list_pod_catalog("gpus"), client.list_pod_catalog("cpus"), region, container_disk_gb
+        )
+        affordable = [o for o in options if o["usd_per_hour"] <= ceiling]
+        print(f"Pod types free in {region}: {len(options)}; within ${ceiling:.2f}/hour: {len(affordable)}.")
+        if not affordable:
+            print(f"ERROR: no pod type is free in {region} within ${ceiling:.2f}/hour.", file=sys.stderr)
+            return 1
+        computes = [(o["label"], o["compute"]) for o in affordable]
+    else:
+        computes = [(f"GPU {gpu_type}", None)]
+
     pod_id = None
     try:
-        payload = build_download_pod_payload(
-            volume_id=volume_id,
-            image=image,
-            gpu_type=gpu_type,
-            download_cmd=download_cmd,
-            name=f"{volume_name}-weights-download",
-            data_center_id=region,
-            container_disk_gb=container_disk_gb,
-        )
-        pod = client.create_pod(payload)
+        pod = {}
+        for index, (label, compute) in enumerate(computes):
+            payload = build_download_pod_payload(
+                volume_id=volume_id,
+                image=image,
+                gpu_type=gpu_type,
+                download_cmd=download_cmd,
+                name=f"{volume_name}-weights-download",
+                data_center_id=region,
+                container_disk_gb=container_disk_gb,
+                compute=compute,
+            )
+            try:
+                pod = client.create_pod(payload)
+            except RunPodRestError as exc:
+                if any_pod and _out_of_stock(exc) and index + 1 < len(computes):
+                    print(f"  {label}: none free now; trying the next type.")
+                    continue
+                raise
+            print(f"  Download pod type: {label}")
+            break
         pod_id = pod.get("id")
         if not pod_id:
             print("ERROR: RunPod did not return a pod id.", file=sys.stderr)
@@ -665,6 +785,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Worker image to run in the temporary pod. Pin to a digest/tag (not ':latest') for reproducible runs.",
     )
     parser.add_argument("--gpu-type", default=DEFAULT_GPU_TYPE, help="GPU type id for the temporary download pod.")
+    parser.add_argument(
+        "--any-pod",
+        action="store_true",
+        help="Use the cheapest CPU or GPU pod type free in --region instead of --gpu-type (needs --max-cost-usd).",
+    )
+    parser.add_argument(
+        "--max-cost-usd",
+        type=float,
+        default=None,
+        help="With --any-pod: only pod types whose price for the whole --timeout is at most this many USD.",
+    )
     parser.add_argument(
         "--container-disk",
         type=int,
@@ -747,6 +878,8 @@ def _run_setup_from_args(client: RunPodRestClient, args: argparse.Namespace, dow
         assume_yes=args.yes,
         container_disk_gb=args.container_disk,
         volume_type=args.volume_type,
+        any_pod=args.any_pod,
+        max_cost_usd=args.max_cost_usd,
     )
 
 
