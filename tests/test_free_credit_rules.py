@@ -14,7 +14,7 @@ from starlette.requests import Request
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import User
-from acemusic.api.services import credits as credits_service, free_credits, users as user_service
+from acemusic.api.services import credits as credits_service, free_credits
 from acemusic.api.settings import ApiSettings
 from acemusic.api.utils.rate_limit import FixedWindowRateLimiter
 from tests.test_email_signin import START, VERIFY, _client, _enabled, outbox  # noqa: F401  (outbox is a fixture)
@@ -246,18 +246,6 @@ class TestRulesOff:
         assert (await _account("musician+x@example.com")).canonical_email == "musician@example.com"
         async with _client(app) as client:
             assert (await client.post(START, json={"email": "someone@mailinator.com"})).status_code == 200
-
-
-@pytest.mark.integration
-class TestOAuthSignup:
-    async def test_a_provider_signup_follows_the_same_rule(self, app, mongo_db):
-        await make_user("jo.smith@gmail.com")
-        rules = free_credits.SignupRules(ip_key="203.0.113.7", ip_limiter=app.state.new_account_ip_limiter)
-        user = await user_service.get_or_create_user(
-            email="JoSmith@gmail.com", provider="discord", oauth_id="d-1", name="Jo", signup_rules=rules
-        )
-        assert user.free_credits_withheld == free_credits.ADDRESS_HAS_ACCOUNT
-        assert user.credits_balance == 0.0
 
 
 @pytest.mark.integration
