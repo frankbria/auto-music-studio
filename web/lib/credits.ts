@@ -10,6 +10,8 @@ export type CreditBalance = {
   balance: number
   tier: string
   upgrade_url: string
+  /** Why this account gets no free monthly credits, in plain words (free-credit rules), or absent. */
+  notice?: string | null
 }
 
 /** Credits one song or sound costs: SONG_COST and SOUND_COST in src/acemusic/api/services/credits.py, which bills it. */
