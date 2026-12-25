@@ -144,6 +144,38 @@ class TestResendClient:
         for secret in ("re_test_key_not_real", "a@example.com", "123456"):
             assert secret not in message
 
+    async def test_a_refused_recipient_is_its_own_error_naming_no_address(self):
+        # Resend blocks test domains such as example.com with a 422 validation_error; its message quotes the address.
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                422, json={"statusCode": 422, "name": "validation_error", "message": "Invalid `to`: a@example.com"}
+            )
+
+        with pytest.raises(email_code.EmailAddressRejected) as info:
+            await self._send(handler)
+        assert "422" in str(info.value) and "validation_error" in str(info.value)
+        assert "a@example.com" not in str(info.value)
+
+    @pytest.mark.parametrize(
+        "status,body",
+        [
+            (422, {"name": "missing_required_field", "message": "x"}),  # our request, not the address
+            (422, {"message": "no name"}),
+            (422, "not json"),
+            (500, {"name": "validation_error"}),
+            (429, {"name": "daily_quota_exceeded"}),
+        ],
+    )
+    async def test_other_refusals_are_not_blamed_on_the_address(self, status, body):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if isinstance(body, str):
+                return httpx.Response(status, text=body)
+            return httpx.Response(status, json=body)
+
+        with pytest.raises(email_code.EmailSendError) as info:
+            await self._send(handler)
+        assert not isinstance(info.value, email_code.EmailAddressRejected)
+
     async def test_an_unreachable_service_is_an_error_too(self):
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("refused", request=request)
@@ -354,6 +386,17 @@ class TestStart:
         monkeypatch.setattr(email_code, "send_code_email", failing_send)
         response = await _start(client)
         assert response.status_code == 503
+        assert await SigninCode.find_all().count() == 0
+        assert "set-cookie" not in response.headers
+
+    async def test_a_refused_address_asks_the_person_to_check_it(self, client, monkeypatch):
+        async def refusing_send(to, code, idempotency_key, settings, client=None):
+            raise email_code.EmailAddressRejected("email service answered HTTP 422 (validation_error)")
+
+        monkeypatch.setattr(email_code, "send_code_email", refusing_send)
+        response = await _start(client)
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Check the email address and try again."
         assert await SigninCode.find_all().count() == 0
         assert "set-cookie" not in response.headers
 
