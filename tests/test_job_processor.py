@@ -112,6 +112,7 @@ class _FakeRunPodClient:
         pending_forever: bool = False,
         status_error: Exception | None = None,
         cancel_error: Exception | None = None,
+        submit_gate: threading.Event | None = None,
     ) -> None:
         self._audio_urls = ["http://runpod/a.wav"] if audio_urls is None else audio_urls
         self._audio = audio
@@ -120,11 +121,14 @@ class _FakeRunPodClient:
         self._pending_forever = pending_forever
         self._status_error = status_error
         self._cancel_error = cancel_error
+        self._submit_gate = submit_gate
         self.submitted: list[dict] = []
         self.cancelled: list[str] = []
 
     def submit_task(self, **kwargs) -> str:
         self.submitted.append(kwargs)
+        if self._submit_gate is not None:
+            self._submit_gate.wait(5)  # RunPod still answering the submit
         return "runpod-job-1"
 
     def query_result(self, task_id: str, timeout: float = 10.0) -> dict:
@@ -571,7 +575,26 @@ class TestRemoteRunPod:
         refreshed = await Job.get(job.id)
         assert refreshed.status == JobStatus.FAILED
         assert "timed out" in (refreshed.error_detail or "").lower()
-        # 25 Dec: a job the API gave up on stayed queued at RunPod and could have started later, unwatched.
+        # A job the API gave up on must not stay queued at RunPod, where it could start later, unwatched.
+        assert remote.cancelled == ["runpod-job-1"]
+
+    async def test_shutdown_during_the_submit_still_cancels_the_accepted_job(self, mongo_db, tmp_path) -> None:
+        gate = threading.Event()
+        remote = _FakeRunPodClient(pending_forever=True, submit_gate=gate)
+        proc = _make_processor(_ExplodingClient(), LocalStorage(root_dir=tmp_path), runpod=remote)
+        await _enqueue(compute_target="remote")
+
+        await proc.start()
+
+        async def submitting() -> bool:
+            return bool(remote.submitted)
+
+        assert await _wait_until(submitting)
+        stopping = asyncio.create_task(proc.stop())  # shutdown while RunPod is still accepting the job
+        await asyncio.sleep(0.05)
+        gate.set()  # ...and RunPod accepts it
+        await stopping
+
         assert remote.cancelled == ["runpod-job-1"]
 
     async def test_a_status_error_cancels_the_remote_job(self, mongo_db, tmp_path) -> None:
