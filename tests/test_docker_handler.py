@@ -16,6 +16,7 @@ The handler must speak the *real* ACE-Step API contract (mirroring
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -43,6 +44,7 @@ def handler_mod():
 def _volume_mounted(handler_mod, monkeypatch):
     """Most tests are about requests, not mounts: treat the volume as present. TestModelVolume loads its own module."""
     monkeypatch.setattr(handler_mod, "require_model_volume", lambda env: None)
+    monkeypatch.setattr(handler_mod, "require_model_weights", lambda checkpoints, env: None)
 
 
 class TestModelVolume:
@@ -91,6 +93,32 @@ def _release(task_id: str = "task-1") -> MagicMock:
 def _query(status: int, *, result: str = "[]", error=None) -> MagicMock:
     """A /query_result response: data is a list of items with integer status."""
     return _resp({"data": [{"status": status, "result": result, "error": error}], "code": 200})
+
+
+def _health(models: bool = True, llm: bool = False, lm_path: str = "") -> MagicMock:
+    """A GET /health response as ACE-Step's ``model_service_routes.py`` writes it."""
+    return _resp(
+        {
+            "data": {
+                "status": "ok",
+                "models_initialized": models,
+                "llm_initialized": llm,
+                "loaded_model": "acestep-v15-turbo" if models else None,
+                "loaded_lm_model": lm_path or None,
+            },
+            "code": 200,
+        }
+    )
+
+
+def _ready_server(health: MagicMock | None = None):
+    """A fake ``httpx.get`` for a server that has loaded its models: /v1/stats answers, /health says loaded."""
+    health = health or _health()
+
+    def get(url, headers=None, timeout=None):
+        return health if url.endswith("/health") else _resp({"data": {}})
+
+    return get
 
 
 _RESULT_TWO_CLIPS = '[{"file": "/v1/audio?path=a.wav"}, {"file": "/v1/audio?path=b.wav"}]'
@@ -209,16 +237,16 @@ class TestStartupBudget:
     @pytest.mark.parametrize(
         ("raw", "attempts"),
         [
-            (None, 300),
-            ("", 300),
+            (None, 480),
+            ("", 480),
             ("600", 600),
             ("90.5", 90),
-            ("5m", 300),
+            ("5m", 480),
             ("0", 1),
             ("-3", 1),
-            ("NaN", 300),
-            ("inf", 300),
-            ("-inf", 300),
+            ("NaN", 480),
+            ("inf", 480),
+            ("-inf", 480),
         ],
     )
     def test_reads_seconds_and_falls_back_on_nonsense(self, handler_mod, raw, attempts):
@@ -245,7 +273,7 @@ class TestStartApiServer:
         popen.return_value.poll.return_value = None
         with (
             patch.object(handler_mod.subprocess, "Popen", popen),
-            patch.object(handler_mod.httpx, "get", return_value=_resp({"data": {}})),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server()),
             patch.object(handler_mod.time, "sleep"),
         ):
             assert handler_mod.start_api_server() is True
@@ -263,7 +291,7 @@ class TestStartApiServer:
         popen.return_value.poll.return_value = None
         with (
             patch.object(handler_mod.subprocess, "Popen", popen),
-            patch.object(handler_mod.httpx, "get", return_value=_resp({"data": {}})),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server()),
             patch.object(handler_mod.time, "sleep"),
         ):
             handler_mod.start_api_server()
@@ -274,7 +302,7 @@ class TestStartApiServer:
         popen.return_value.poll.return_value = None
         with (
             patch.object(handler_mod.subprocess, "Popen", popen),
-            patch.object(handler_mod.httpx, "get", return_value=_resp({"data": {}})),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server()),
             patch.object(handler_mod.time, "sleep"),
         ):
             handler_mod.start_api_server()
@@ -338,7 +366,7 @@ class TestStartApiServer:
         popen = MagicMock()
         with (
             patch.object(handler_mod.subprocess, "Popen", popen),
-            patch.object(handler_mod.httpx, "get", return_value=_resp({"data": {}})),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server()),
             patch.object(handler_mod.time, "sleep"),
         ):
             assert handler_mod.start_api_server() is True
@@ -354,6 +382,8 @@ def _acestep_auth_server(popen: MagicMock):
     """
 
     def get(url, headers=None, timeout=None):
+        if url.endswith("/health"):  # ACE-Step's /health needs no key
+            return _health()
         server_key = popen.call_args.kwargs["env"].get("ACESTEP_API_KEY")
         if server_key is None:
             return _resp({"data": {}})
@@ -402,7 +432,7 @@ class TestApiKeyContract:
             monkeypatch.delenv("ACESTEP_API_KEY", raising=False)
         else:
             monkeypatch.setenv("ACESTEP_API_KEY", key)
-        get = MagicMock(return_value=_resp({"data": {}}))
+        get = MagicMock(side_effect=_ready_server())
         with (
             patch.object(handler_mod.subprocess, "Popen", popen),
             patch.object(handler_mod.httpx, "get", get),
@@ -414,7 +444,7 @@ class TestApiKeyContract:
 
     def test_a_key_is_sent_on_every_local_request(self, handler_mod, monkeypatch, popen):
         monkeypatch.setenv("ACESTEP_API_KEY", "k1")
-        get = MagicMock(return_value=_resp({"data": {}}))
+        get = MagicMock(side_effect=_ready_server())
         post = MagicMock(side_effect=[_release("t"), _query(0), _query(1, result="[]")])
         with (
             patch.object(handler_mod.subprocess, "Popen", popen),
@@ -583,6 +613,251 @@ class TestHandlerFailurePaths:
             out = handler_mod.handler({"input": {}})
         assert out["status"] == "failed"
         assert "timed out" in out["error"].lower()
+
+
+class TestFirstSongOnAFreshWorker:
+    """25 Dec: a first song failed after 33 s. ACE-Step loaded its models on the first request, inside its
+    event loop, so it stopped answering, and the handler's 10 s status poll timed out and failed the job."""
+
+    @pytest.fixture(autouse=True)
+    def _no_real_checkpoint_link(self, handler_mod, monkeypatch):
+        monkeypatch.setattr(handler_mod, "link_checkpoints", lambda cache: f"{cache}/../checkpoints")
+
+    @pytest.fixture
+    def popen(self):
+        popen = MagicMock()
+        popen.return_value.poll.return_value = None
+        return popen
+
+    def test_the_server_loads_its_models_before_it_listens(self, handler_mod, monkeypatch, popen):
+        monkeypatch.setenv("ACESTEP_NO_INIT", "true")  # even an endpoint setting can't bring the lazy load back
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server()),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            assert handler_mod.start_api_server() is True
+        assert popen.call_args.kwargs["env"]["ACESTEP_NO_INIT"] == "false"
+
+    def test_a_slow_answer_while_polling_is_waited_out(self, handler_mod):
+        post = MagicMock(
+            side_effect=[
+                _release("t"),
+                httpx.ReadTimeout("busy"),
+                httpx.ReadTimeout("busy"),
+                _query(0),
+                _query(1, result=_RESULT_ONE_CLIP),
+            ]
+        )
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out == {"status": "completed", "audio_urls": ["http://localhost:8001/v1/audio?path=a.wav"]}
+
+    def test_slow_answers_still_end_at_the_deadline(self, handler_mod):
+        post = MagicMock(side_effect=[_release("t")] + [httpx.ReadTimeout("busy")] * 5)
+        clock = iter([0.0, 1.0, handler_mod._POLL_TIMEOUT + 1])
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+            patch.object(handler_mod.time, "monotonic", lambda: next(clock)),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out == {"status": "failed", "error": "ACE-Step generation timed out", "audio_urls": []}
+
+    def test_a_refused_connection_while_polling_still_fails_at_once(self, handler_mod):
+        post = MagicMock(side_effect=[_release("t"), httpx.ConnectError("refused")])
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert post.call_count == 2
+
+    def test_ready_means_the_model_is_loaded_not_just_answering(self, handler_mod, popen):
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(_health(models=False))),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out == {
+            "status": "failed",
+            "error": "ACE-Step API server failed to start: it answered, but reports its model is not loaded",
+            "audio_urls": [],
+        }
+        # Not left running for the next job to reuse and fail on: the next job starts a fresh server.
+        popen.return_value.terminate.assert_called_once()
+        assert handler_mod.api_process is None
+
+    @pytest.mark.parametrize("body", [b"", b"not json", b"[1, 2]", b'{"data": "ok"}'])
+    def test_an_unreadable_health_answer_fails_the_job_cleanly(self, handler_mod, popen, body):
+        bad = MagicMock(status_code=200, content=body)
+        bad.json.side_effect = lambda: json.loads(body)
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(bad)),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert out["error"].startswith("ACE-Step API server failed to start: unreadable /health answer")
+        assert handler_mod.api_process is None
+
+    def test_a_configured_language_model_must_be_loaded(self, handler_mod, monkeypatch, popen):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(_health(llm=False))),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert out["error"] == (
+            "ACE-Step API server failed to start: the language model acestep-5Hz-lm-1.7B is not loaded (it reports none)"
+        )
+
+    def test_a_different_language_model_loaded_also_fails(self, handler_mod, monkeypatch, popen):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
+        health = _health(llm=True, lm_path="/app/ACE-Step-1.5/checkpoints/acestep-5Hz-lm-0.6B")
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(health)),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert "acestep-5Hz-lm-0.6B" in out["error"]
+
+    def test_the_configured_language_model_loaded_passes(self, handler_mod, monkeypatch, popen):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
+        health = _health(llm=True, lm_path="/app/ACE-Step-1.5/checkpoints/acestep-5Hz-lm-1.7B")
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(health)),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            assert handler_mod.start_api_server() is True
+
+    @pytest.mark.parametrize("setting", ["acestep-5Hz-lm-1.7B/", " acestep-5Hz-lm-1.7B ", "/x/acestep-5Hz-lm-1.7B"])
+    def test_a_language_model_setting_with_a_slash_or_a_path_still_matches(
+        self, handler_mod, monkeypatch, popen, setting
+    ):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", setting)
+        health = _health(llm=True, lm_path="/app/ACE-Step-1.5/checkpoints/acestep-5Hz-lm-1.7B/")
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(health)),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            assert handler_mod.start_api_server() is True
+
+    def test_a_language_model_turned_off_is_not_required(self, handler_mod, monkeypatch, popen):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
+        monkeypatch.setenv("ACESTEP_INIT_LLM", "false")
+        with (
+            patch.object(handler_mod.subprocess, "Popen", popen),
+            patch.object(handler_mod.httpx, "get", side_effect=_ready_server(_health(llm=False))),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            assert handler_mod.start_api_server() is True
+
+
+class TestModelWeights:
+    """The worker never lets ACE-Step download a model onto the shared volume at start-up."""
+
+    @pytest.fixture
+    def real(self):
+        return _load_handler()  # its own module: the autouse fixture stubs the check on handler_mod
+
+    def _write(self, root, name, size=8):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+
+    def test_lists_the_files_the_server_loads(self, real):
+        env = {"ACESTEP_CONFIG_PATH": "acestep-v15-turbo", "ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-1.7B"}
+        assert real.required_weight_files(env) == [
+            "vae/diffusion_pytorch_model.safetensors",
+            "Qwen3-Embedding-0.6B/model.safetensors",
+            "acestep-v15-turbo/model.safetensors",
+            "acestep-5Hz-lm-1.7B/model.safetensors",
+        ]
+        assert real.required_weight_files({})[-1] == "acestep-v15-turbo/model.safetensors"
+
+    def test_a_language_model_left_unset_is_refused(self, real, tmp_path):
+        with pytest.raises(real.HandlerError, match="ACESTEP_LM_MODEL_PATH is not set"):
+            real.require_model_weights(str(tmp_path), {})
+        env = {"ACESTEP_INIT_LLM": "false"}
+        for name in real.required_weight_files(env):
+            self._write(tmp_path, name)
+        real.require_model_weights(str(tmp_path), env)  # turned off: no language model needed
+
+    def test_a_sharded_model_counts_when_every_shard_is_there(self, real, tmp_path):
+        env = {"ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-4B"}
+        for name in real.required_weight_files(env)[:-1]:
+            self._write(tmp_path, name)
+        index = {"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}
+        self._write(tmp_path, "acestep-5Hz-lm-4B/model-00001-of-00002.safetensors")
+        (tmp_path / "acestep-5Hz-lm-4B/model.safetensors.index.json").write_text(json.dumps(index))
+        with pytest.raises(real.HandlerError, match="acestep-5Hz-lm-4B/model.safetensors"):
+            real.require_model_weights(str(tmp_path), env)  # second shard missing
+        self._write(tmp_path, "acestep-5Hz-lm-4B/model-00002-of-00002.safetensors")
+        real.require_model_weights(str(tmp_path), env)
+
+    def test_every_model_slot_is_required(self, real):
+        env = {"ACESTEP_CONFIG_PATH2": "acestep-v15-base", "ACESTEP_CONFIG_PATH3": " acestep-v15-sft/ "}
+        files = real.required_weight_files(env)
+        assert "acestep-v15-turbo/model.safetensors" in files
+        assert "acestep-v15-base/model.safetensors" in files
+        assert "acestep-v15-sft/model.safetensors" in files
+
+    def test_names_are_cleaned_like_the_server_reads_them(self, real):
+        env = {"ACESTEP_CONFIG_PATH": "acestep-v15-turbo/", "ACESTEP_LM_MODEL_PATH": "/x/acestep-5Hz-lm-1.7B/"}
+        assert real.required_weight_files(env)[-2:] == [
+            "acestep-v15-turbo/model.safetensors",
+            "acestep-5Hz-lm-1.7B/model.safetensors",
+        ]
+
+    @pytest.mark.parametrize("off", ["false", "0", "off", "No"])
+    def test_a_language_model_turned_off_needs_no_weights(self, real, off):
+        env = {"ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-1.7B", "ACESTEP_INIT_LLM": off}
+        assert not any("lm" in f for f in real.required_weight_files(env))
+
+    def test_all_present_passes(self, real, tmp_path):
+        env = {"ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-1.7B"}
+        for name in real.required_weight_files(env):
+            self._write(tmp_path, name)
+        real.require_model_weights(str(tmp_path), env)
+
+    def test_missing_or_empty_files_are_named_and_nothing_starts(self, real, tmp_path, monkeypatch):
+        env = {"ACESTEP_LM_MODEL_PATH": "acestep-5Hz-lm-1.7B"}
+        self._write(tmp_path, "vae/diffusion_pytorch_model.safetensors")
+        self._write(tmp_path, "acestep-v15-turbo/model.safetensors", size=0)
+        with pytest.raises(real.HandlerError) as err:
+            real.require_model_weights(str(tmp_path), env)
+        message = str(err.value)
+        assert "Qwen3-Embedding-0.6B/model.safetensors" in message
+        assert "acestep-v15-turbo/model.safetensors" in message
+        assert "acestep-5Hz-lm-1.7B/model.safetensors" in message
+        assert "vae/" not in message
+        assert "scripts/runpod-setup.py" in message
+
+    def test_a_worker_without_its_weights_fails_the_job_before_spawning(self, real, tmp_path, monkeypatch):
+        monkeypatch.setenv("ACESTEP_LM_MODEL_PATH", "acestep-5Hz-lm-1.7B")
+        monkeypatch.setattr(real, "require_model_volume", lambda env: None)
+        monkeypatch.setattr(real, "link_checkpoints", lambda cache: str(tmp_path))
+        popen = MagicMock()
+        with patch.object(real.subprocess, "Popen", popen):
+            out = real.handler({"input": {}})
+        assert out["status"] == "failed"
+        assert out["error"].startswith("model weights missing on the volume:")
+        popen.assert_not_called()
 
 
 class TestAudioUrlExtraction:
