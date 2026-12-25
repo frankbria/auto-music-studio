@@ -268,8 +268,9 @@ refuses a remote request for another model before charging. XL models can't be s
 ACE-Step's download map (`MODEL_REPO_MAPPING`) has no XL entries, so they need a mapping change or a
 custom download first. ACE-Step keeps model files in its `checkpoints` folder rather than
 `HF_HOME`, so both the setup pod and the worker (`docker/handler.py`) link that folder to
-`models/checkpoints` on the volume. The worker waits up to `ACESTEP_STARTUP_TIMEOUT` seconds (default
-300) for the server to load them on a cold start.
+`models/checkpoints` on the volume. The worker starts the server with `ACESTEP_NO_INIT=false`, checks
+that the weight files are on the volume first, and waits up to `ACESTEP_STARTUP_TIMEOUT` seconds
+(default 480) for the server to load them on a cold start, then checks `/health` that they loaded.
 
 | Method & path | Purpose |
 | --- | --- |

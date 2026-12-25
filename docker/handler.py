@@ -97,10 +97,21 @@ MODEL_CACHE = POD_MODEL_CACHE
 CHECKPOINTS_DIR = f"{APP_DIR}/checkpoints"
 
 # Health-check tuning: poll GET /v1/stats once a second while the server loads its models on a cold
-# start. Loading even the turbo model from the volume can take well over the old 30 seconds; the budget
-# is ACESTEP_STARTUP_TIMEOUT seconds (default 300).
+# start. The server is started with ACESTEP_NO_INIT=false, so it loads every model before it listens
+# at all, and the budget has to cover that load from the volume; it is ACESTEP_STARTUP_TIMEOUT seconds
+# (default 480). The image is loaded before the container starts, outside this budget.
 _HEALTH_INTERVAL = 1.0
-_DEFAULT_STARTUP_TIMEOUT = 300
+_DEFAULT_STARTUP_TIMEOUT = 480
+
+# The weight files the server loads, relative to the checkpoints folder, checked before it starts. ACE-Step
+# downloads any model whose folder is missing or empty (``acestep/api/model_download.py``), which on a
+# serverless worker would mean several GB written to the shared volume, possibly by two workers at once.
+# ``scripts/runpod-setup.py`` puts these on the volume and checks their sizes; the worker refuses to start
+# without them instead.
+_SHARED_WEIGHTS = (
+    "vae/diffusion_pytorch_model.safetensors",
+    "Qwen3-Embedding-0.6B/model.safetensors",
+)
 
 
 def _startup_attempts(raw: str | None) -> int:
@@ -125,6 +136,9 @@ _HEALTH_ATTEMPTS = _startup_attempts(os.getenv("ACESTEP_STARTUP_TIMEOUT"))
 # Result-poll tuning: generation can take minutes on larger models / cold caches.
 _POLL_INTERVAL = 1.0
 _POLL_TIMEOUT = 600.0
+# Each /query_result request may take this long. The server can be slow to answer while it works (a busy
+# event loop), so a request that times out counts as "still working" and is retried until _POLL_TIMEOUT.
+_POLL_REQUEST_TIMEOUT = 10.0
 
 # ACE-Step integer status → platform status vocabulary.
 _STATUS_MAP = {0: "pending", 1: "completed", 2: "failed"}
@@ -242,6 +256,60 @@ def require_model_volume(env) -> None:
         )
 
 
+def required_weight_files(env) -> list[str]:
+    """The weight files the server will load, relative to the checkpoints folder.
+
+    The shared files, the DiT named by ``ACESTEP_CONFIG_PATH`` (ACE-Step's default is the turbo model) and the
+    language model named by ``ACESTEP_LM_MODEL_PATH`` when one is set.
+    """
+    files = list(_SHARED_WEIGHTS)
+    files.append(f"{env.get('ACESTEP_CONFIG_PATH') or 'acestep-v15-turbo'}/model.safetensors")
+    lm = env.get("ACESTEP_LM_MODEL_PATH")
+    if lm:
+        files.append(f"{lm}/model.safetensors")
+    return files
+
+
+def require_model_weights(checkpoints: str, env) -> None:
+    """Refuse to start the server unless every weight file it loads is already in ``checkpoints``.
+
+    A missing or empty file would make ACE-Step download it onto the shared volume at start-up. Raises
+    :class:`HandlerError` naming each one, so the job fails with the fix instead of a long, billed download.
+    """
+    missing = [
+        name
+        for name in required_weight_files(env)
+        if not os.path.isfile(os.path.join(checkpoints, name)) or os.path.getsize(os.path.join(checkpoints, name)) == 0
+    ]
+    if missing:
+        raise HandlerError(
+            f"model weights missing on the volume: {', '.join(missing)}; run scripts/runpod-setup.py to download them"
+        )
+
+
+def _check_models_loaded(env) -> None:
+    """Confirm, from the server's ``GET /health``, that the models it was started with are loaded.
+
+    With ``ACESTEP_NO_INIT=false`` the server loads everything before it answers, so its first answer is final.
+    The main model failing stops the server outright, but a language model that fails to load is only a warning in
+    ACE-Step (``acestep/api/startup_llm_init.py``), and songs would then quietly come out without it. Raises
+    :class:`HandlerError` when either is not loaded.
+    """
+    response = httpx.get(f"{API_BASE_URL}/health", headers=_local_headers(), timeout=5.0)
+    response.raise_for_status()
+    health = response.json().get("data") or {}
+    if not health.get("models_initialized"):
+        raise HandlerError("ACE-Step API server failed to start: it answered, but reports its model is not loaded")
+    lm = env.get("ACESTEP_LM_MODEL_PATH")
+    if lm:
+        loaded_lm = str(health.get("loaded_lm_model") or "")
+        if not health.get("llm_initialized") or os.path.basename(loaded_lm.rstrip("/")) != lm:
+            raise HandlerError(
+                f"ACE-Step API server failed to start: the language model {lm} is not loaded"
+                f" (it reports {loaded_lm or 'none'})"
+            )
+
+
 class HandlerError(Exception):
     """Raised when the handler cannot fulfil a request (mapped to a failed output)."""
 
@@ -286,6 +354,10 @@ def _server_env() -> dict[str, str]:
     # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
     # weights come from the mount, not the image; an explicit override still wins.
     env["HF_HOME"] = resolve_model_cache(env)
+    # Load every model before the server listens. ACE-Step's default loads them on the first request instead,
+    # inside its event loop, so the server stops answering for the whole load and the handler's polls time out
+    # (25 Dec: a first song failed after 33 s). Loading first also makes the health check below mean "ready".
+    env["ACESTEP_NO_INIT"] = "false"
     return env
 
 
@@ -304,9 +376,10 @@ def start_api_server() -> bool:
     better by waiting.
     """
     global api_process
+    env = _server_env()
     if api_process is None or api_process.poll() is not None:
-        env = _server_env()
         checkpoints = link_checkpoints(env["HF_HOME"])
+        require_model_weights(checkpoints, env)
         logger.info(
             "Starting ACE-Step API server with HF_HOME=%s, checkpoints at %s, API key %s",
             env["HF_HOME"],
@@ -325,6 +398,7 @@ def start_api_server() -> bool:
         try:
             response = httpx.get(f"{API_BASE_URL}/v1/stats", headers=_local_headers(), timeout=2.0)
             if response.status_code == 200:
+                _check_models_loaded(env)
                 return True
             if response.status_code in (401, 403):
                 raise HandlerError(
@@ -388,12 +462,19 @@ def _poll_until_complete(task_id: str) -> dict:
     """Poll POST /query_result until the task reaches a terminal state or times out."""
     deadline = time.monotonic() + _POLL_TIMEOUT
     while True:
-        response = httpx.post(
-            f"{API_BASE_URL}/query_result",
-            json={"task_id_list": [task_id]},
-            headers=_local_headers(),
-            timeout=10.0,
-        )
+        try:
+            response = httpx.post(
+                f"{API_BASE_URL}/query_result",
+                json={"task_id_list": [task_id]},
+                headers=_local_headers(),
+                timeout=_POLL_REQUEST_TIMEOUT,
+            )
+        except httpx.ReadTimeout:
+            # The server took the request but is too busy to answer yet: still working, not failed.
+            if time.monotonic() >= deadline:
+                return _failure("ACE-Step generation timed out")
+            logger.info("ACE-Step slow to answer /query_result; still waiting for task %s", task_id)
+            continue
         response.raise_for_status()
         items = response.json().get("data", [])
         item = items[0] if isinstance(items, list) and items else {}
