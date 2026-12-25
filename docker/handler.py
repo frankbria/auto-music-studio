@@ -561,7 +561,16 @@ def _poll_until_complete(task_id: str) -> dict:
         status = _STATUS_MAP.get(raw_status, "pending") if isinstance(raw_status, int) else raw_status
 
         if status == "completed":
-            urls = _deliver_audio(_extract_audio_urls(item), task_id)
+            clip_urls = _extract_audio_urls(item)
+            if not clip_urls:
+                # ACE-Step marks a task succeeded even when it couldn't write the audio
+                # file (it logs "Failed to save audio file" and reports an empty path),
+                # so a finished task with no file is a failed song, not a finished one.
+                return _failure(
+                    "ACE-Step finished without an audio file: saving the audio failed "
+                    "(see 'Failed to save audio file' in the worker log)"
+                )
+            urls = _deliver_audio(clip_urls, task_id)
             return {"status": "completed", "audio_urls": urls}
         if status == "failed":
             return _failure(item.get("error") or "ACE-Step generation failed")
