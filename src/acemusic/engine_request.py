@@ -97,6 +97,10 @@ def release_task_fields(payload: dict[str, Any]) -> dict[str, Any]:
       ACE-Step for lyrics from the prompt before making the song.
     - A song with real lyrics turns on ``use_format``, which polishes caption and lyrics.
     - A song always carries a length: the user's, else :data:`DEFAULT_SONG_SECONDS`.
+    - Every song is made with ``thinking`` on: the language model plans the music before
+      the music model renders it. The owner chose this on 25 Dec after a side-by-side
+      listen; it costs about 5 s more per song on a warm worker. ACE-Step skips the
+      language model for edits of existing audio anyway, so only songs get it.
     - A seed of 0 or more sends ``use_random_seed: false``; ACE-Step ignores a seed otherwise.
     - ``weirdness`` becomes ``lm_temperature`` (default 1.0). ``style_influence`` has no
       equivalent for the turbo model (its guidance setting is non-turbo only) and is dropped.
@@ -117,6 +121,8 @@ def release_task_fields(payload: dict[str, Any]) -> dict[str, Any]:
             out[WRITE_LYRICS] = True
     if _is_song(out) and not out.get("audio_duration"):
         out["audio_duration"] = DEFAULT_SONG_SECONDS
+    if _is_song(out):
+        out["thinking"] = True
 
     seed = out.get("seed")
     if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:
