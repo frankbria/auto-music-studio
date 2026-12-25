@@ -383,7 +383,7 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
         ) from None
 
     try:
-        await email_code.send_code_email(email, code, str(record.id), settings)
+        account_today = await email_code.send_code_email(email, code, str(record.id), settings)
     except email_code.EmailSendError as exc:
         # Not kept or counted: it was never sent. Earlier codes stay usable. No address or code is logged.
         await record.delete()
@@ -407,9 +407,17 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
             {"$set": {"superseded": True}},
         )
 
-    sent = await email_code.sent_today(now)
-    if sent >= email_code.DAILY_VOLUME_WARNING:
-        logger.warning("Sign-in codes sent today: %d (the free email plan stops sending at 100 a day)", sent)
+    if account_today is not None:
+        if account_today >= email_code.DAILY_VOLUME_WARNING:
+            logger.warning(
+                "Emails sent today from the shared Resend account: %d (the free plan stops sending at 100 a day)",
+                account_today,
+            )
+    else:
+        # Resend gave no daily figure: count this app's own codes instead.
+        sent = await email_code.sent_today(now)
+        if sent >= email_code.DAILY_VOLUME_WARNING:
+            logger.warning("Sign-in codes sent today: %d (the free email plan stops sending at 100 a day)", sent)
 
     response.set_cookie(
         key=email_code.CHALLENGE_COOKIE,

@@ -99,7 +99,20 @@ class TestResendClient:
     async def _send(self, handler, **settings_update):
         settings = _enabled(ApiSettings(_env_file=None)).model_copy(update=settings_update)
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            await email_code.send_code_email("a@example.com", "123456", "rec-1", settings, client=client)
+            return await email_code.send_code_email("a@example.com", "123456", "rec-1", settings, client=client)
+
+    async def test_returns_the_whole_accounts_emails_today_when_resend_reports_them(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"id": "email-id"}, headers={"x-resend-daily-quota": "83"})
+
+        assert await self._send(handler) == 83
+
+    @pytest.mark.parametrize("headers", [{}, {"x-resend-daily-quota": "not-a-number"}])
+    async def test_returns_none_when_resend_reports_no_daily_figure(self, headers):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"id": "email-id"}, headers=headers)
+
+        assert await self._send(handler) is None
 
     async def test_sends_one_idempotent_message_from_the_configured_sender(self):
         seen: list[httpx.Request] = []
@@ -316,6 +329,23 @@ class TestStart:
         assert (await _start(client)).status_code == 503
         response = await client.post(VERIFY, json={"email": "musician@example.com", "code": first})
         assert response.status_code == 200
+
+    async def test_warns_on_the_shared_accounts_total_not_just_this_apps(self, client, monkeypatch, caplog):
+        # Auto Author sends from the same Resend account: its emails count towards the free plan's 100 a day.
+        async def send_reporting(to, code, idempotency_key, settings, client=None):
+            return email_code.DAILY_VOLUME_WARNING
+
+        monkeypatch.setattr(email_code, "send_code_email", send_reporting)
+        assert (await _start(client)).status_code == 200
+        assert f"shared Resend account: {email_code.DAILY_VOLUME_WARNING}" in caplog.text
+
+    async def test_no_warning_below_the_line(self, client, monkeypatch, caplog):
+        async def send_reporting(to, code, idempotency_key, settings, client=None):
+            return email_code.DAILY_VOLUME_WARNING - 1
+
+        monkeypatch.setattr(email_code, "send_code_email", send_reporting)
+        assert (await _start(client)).status_code == 200
+        assert "sent today" not in caplog.text
 
     async def test_a_failed_send_is_not_kept_or_counted(self, client, monkeypatch):
         async def failing_send(to, code, idempotency_key, settings, client=None):
