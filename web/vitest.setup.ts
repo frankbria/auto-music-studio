@@ -40,6 +40,21 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 }
 
+// jsdom lacks IntersectionObserver too. Tests that drive it stub their own (FeedView); this default is what
+// vi.unstubAllGlobals() restores, so a component still mounted after a test's own afterEach (it runs before the
+// cleanup below) re-renders against a no-op observer instead of failing with "IntersectionObserver is not defined".
+globalThis.IntersectionObserver ??= class {
+  readonly root = null
+  readonly rootMargin = "0px"
+  readonly thresholds: ReadonlyArray<number> = []
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords(): IntersectionObserverEntry[] {
+    return []
+  }
+} as unknown as typeof IntersectionObserver
+
 afterEach(() => {
   cleanup()
   routerMock.pathname = "/"

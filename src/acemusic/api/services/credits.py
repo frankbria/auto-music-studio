@@ -146,6 +146,14 @@ _MONTHLY = {"$ifNull": ["$credits_balance", DEFAULT_CREDITS_BALANCE]}
 _PURCHASED = {"$ifNull": ["$purchased_credits", 0.0]}
 
 
+def new_account_balance(free_credits_withheld: str | None) -> dict[str, float]:
+    """The monthly bucket a new account starts with: empty when it was opened without the free credits.
+
+    Kept here, with every other write of the bucket; services/free_credits decides whether it is withheld.
+    """
+    return {"credits_balance": 0.0} if free_credits_withheld else {}
+
+
 def spendable(user: User) -> float:
     """What this musician can actually spend — both buckets (US-26.4).
 
@@ -684,7 +692,10 @@ async def apply_monthly_reset(user: User) -> User:
     if now < next_reset_due(last, anniversary_day=created.day):
         return user
 
-    allocation = tiers.monthly_allocation(user.subscription_tier)
+    from . import free_credits
+
+    # An account opened without the free credits (services/free_credits) isn't topped up to them either.
+    allocation = tiers.monthly_allocation(user.subscription_tier) if free_credits.gets_free_allocation(user) else 0.0
     # Stamp the period we are *entering*, not `now`: a reset read a week late still
     # anchors to the anniversary rather than drifting the schedule forward each month.
     entering = _period_start(created, now)

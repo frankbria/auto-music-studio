@@ -53,7 +53,7 @@ from .routers import (
     voice_models,
     workspaces,
 )
-from .services import moderation as moderation_service
+from .services import free_credits, moderation as moderation_service
 from .services.credits import UPGRADE_URL, InsufficientCreditsError
 from .services.screening import ContentBlockedError
 from .settings import ApiSettings
@@ -205,6 +205,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     app.state.email_verify_limiter = RateLimiter(
         email_code.IP_VERIFIES_PER_HOUR, 3600, detail="Too many sign-in attempts. Please wait and try again."
     )
+    # Free-credit rules: new accounts per client IP a day (services/free_credits). In memory, like the above.
+    app.state.new_account_ip_limiter = RateLimiter(free_credits.NEW_ACCOUNTS_PER_IP_PER_DAY, 86400)
 
     # #342: JSON logs, error tracking, and a request id outermost, so every response (a 429 or a CORS reply too)
     # carries one and every log line of the request can be found by it.

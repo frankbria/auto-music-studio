@@ -16,6 +16,7 @@ from pymongo.errors import DuplicateKeyError
 from ..exceptions import AccountSuspendedError, EmailAlreadyRegisteredError, HandleConflictError
 from ..models import OAuthIdentity, User
 from ..models.common import utcnow
+from . import free_credits
 
 HANDLE_MIN_LENGTH = 3
 HANDLE_MAX_LENGTH = 30
@@ -116,7 +117,12 @@ async def _find_by_email(email: str) -> User | None:
     return next((c for c in candidates if c.email.isascii() and c.email.lower() == email), None)
 
 
-async def get_or_create_email_user(email: str) -> User:
+async def has_account(email: str) -> bool:
+    """Whether ``email`` already belongs to an account, matched the way sign-in matches it."""
+    return await _find_by_email(normalize_email(email)) is not None
+
+
+async def get_or_create_email_user(email: str, *, signup_rules: free_credits.SignupRules | None = None) -> User:
     """The account for an address whose inbox the caller has just proved control of.
 
     Matches the account's *current* address (case-insensitively), whichever way it was
@@ -124,14 +130,15 @@ async def get_or_create_email_user(email: str) -> User:
     account gets no provider identity and a blank name: the profile name stays empty
     until the user sets one, so the address never becomes a public name.
 
-    Only call this after the code check: it trusts that ``email`` is verified.
+    Only call this after the code check: it trusts that ``email`` is verified. ``signup_rules``
+    (``free_credits.rules_for``) decide whether a new account starts with the free credits.
     """
     email = normalize_email(email)
     user = await _find_by_email(email)
     if user is not None:
         return user
 
-    user = User(email=email, name="")
+    user = User(email=email, name="", **await free_credits.new_account_fields(email, signup_rules))
     try:
         await user.insert()
     except DuplicateKeyError:
@@ -204,7 +211,13 @@ async def _link_identity(user: User, provider: str, oauth_id: str) -> User:
 
 
 async def get_or_create_user(
-    *, email: str, provider: str, oauth_id: str, name: str, email_verified: bool = False
+    *,
+    email: str,
+    provider: str,
+    oauth_id: str,
+    name: str,
+    email_verified: bool = False,
+    signup_rules: free_credits.SignupRules | None = None,
 ) -> User:
     """Find the user for an OAuth identity, creating or linking one as needed.
 
@@ -220,7 +233,8 @@ async def get_or_create_user(
     Raises :class:`EmailAlreadyRegisteredError` when the email belongs to a different
     identity and the caller cannot vouch for it.
 
-    The address is normalised (lower case) before it is matched or stored.
+    The address is normalised (lower case) before it is matched or stored. ``signup_rules``
+    (``free_credits.rules_for``) decide whether a new account starts with the free credits.
     """
     email = normalize_email(email)
     user = await _find_by_identity(provider, oauth_id)
@@ -257,6 +271,7 @@ async def get_or_create_user(
         name=name,
         display_name=name,
         identities=[OAuthIdentity(provider=provider, oauth_id=oauth_id)],
+        **await free_credits.new_account_fields(email, signup_rules),
     )
     try:
         await user.insert()
