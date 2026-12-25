@@ -60,6 +60,7 @@ from beanie import PydanticObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
+from pymongo.errors import DuplicateKeyError
 
 from ..auth import email_code, oauth, services
 from ..auth.dependencies import CurrentUser, get_current_user
@@ -340,8 +341,8 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
     """Send a one-time sign-in code to an address.
 
     The answer is the same whether or not the address has an account. Limits: per client IP
-    (in memory) and per address (from the code records). A new code retires any earlier one
-    for the address, and the browser that asked gets an HttpOnly cookie the code is bound to.
+    (in memory) and per address (from the code records). The browser that asked gets an
+    HttpOnly cookie the code is bound to; asking again in that browser retires its earlier code.
     """
     settings = _settings(request)
     _require_email_signin(settings)
@@ -360,13 +361,6 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
             headers={"Retry-After": str(limited.retry_after)},
         )
 
-    # One live code per address: asking again retires the earlier one.
-    await SigninCode.find(
-        SigninCode.email == email,
-        SigninCode.used_at == None,  # noqa: E711 - a MongoDB null match, not a Python comparison
-        SigninCode.superseded == False,  # noqa: E712
-    ).update_many({"$set": {"superseded": True}})
-
     code = email_code.generate_code()
     nonce, challenge_hash = email_code.new_challenge()
     record = SigninCode(
@@ -376,19 +370,42 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
         expires_at=now + email_code.CODE_TTL,
         delete_at=now + email_code.RECORD_TTL,
         created_at=now,
+        send_slot=int(now.timestamp()) // 60,
     )
-    await record.insert()
+    try:
+        await record.insert()
+    except DuplicateKeyError:
+        # A concurrent request for this address took this minute's slot: the same limit as above.
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="A code was sent to this address recently. Please wait before asking for another.",
+            headers={"Retry-After": "60"},
+        ) from None
 
     try:
         await email_code.send_code_email(email, code, str(record.id), settings)
     except email_code.EmailSendError as exc:
-        # Not counted against the address: it was never sent. Neither the address nor the code is logged.
+        # Not kept or counted: it was never sent. Earlier codes stay usable. No address or code is logged.
         await record.delete()
         logger.error("Sign-in code email failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="We couldn't send a code just now. Please try again later, or use another sign-in option.",
         ) from None
+
+    # Asking again in this browser retires the code it asked for before (its cookie is about to be replaced).
+    # Codes other browsers asked for are left alone, so a request from elsewhere can't cancel the one being typed.
+    previous = request.cookies.get(email_code.CHALLENGE_COOKIE)
+    if previous:
+        await SigninCode.get_pymongo_collection().update_many(
+            {
+                "email": email,
+                "challenge_hash": email_code.hash_challenge(previous),
+                "_id": {"$ne": record.id},
+                "used_at": None,
+            },
+            {"$set": {"superseded": True}},
+        )
 
     sent = await email_code.sent_today(now)
     if sent >= email_code.DAILY_VOLUME_WARNING:

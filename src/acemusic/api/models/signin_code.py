@@ -35,10 +35,14 @@ class SigninCode(Document):
     #: A newer code for the same address, or too many wrong guesses, retired this one.
     superseded: bool = False
     created_at: datetime = Field(default_factory=utcnow)
+    #: The UTC minute the code was created in (seconds since the epoch // 60). Unique per
+    #: address, so concurrent requests can't each slip a code past the one-a-minute limit.
+    send_slot: int = 0
 
     class Settings:
         name = "signin_codes"
         indexes = [
+            IndexModel([("email", ASCENDING), ("send_slot", ASCENDING)], unique=True, name="email_send_slot_unique"),
             # The live-code lookup and the per-address sending limits both start here.
             IndexModel([("email", ASCENDING), ("created_at", ASCENDING)]),
             # The daily volume count reads codes by creation time alone.

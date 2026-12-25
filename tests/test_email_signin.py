@@ -12,6 +12,7 @@ the same way ``test_auth_routes`` stands in for the OAuth providers. The stand-i
 each code "sent", which is how a test reads the code it then enters.
 """
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -176,6 +177,17 @@ async def client(app):
         yield ac
 
 
+async def _age_codes(minutes: int) -> None:
+    """Move every code back in time, past the per-minute limits, instead of sleeping."""
+    await SigninCode.get_pymongo_collection().update_many(
+        {},
+        {
+            "$set": {"created_at": datetime.now(timezone.utc) - timedelta(minutes=minutes)},
+            "$inc": {"send_slot": -minutes},
+        },
+    )
+
+
 async def _start(client, email="Musician@Example.com"):
     return await client.post(START, json={"email": email})
 
@@ -236,9 +248,7 @@ class TestStart:
         await _start(client)
         first = outbox[-1]["code"]
         # Age the first code past the 60-second limit rather than sleeping.
-        await SigninCode.get_pymongo_collection().update_many(
-            {}, {"$set": {"created_at": datetime.now(timezone.utc) - timedelta(minutes=2)}}
-        )
+        await _age_codes(minutes=2)
         await _start(client)
         second = outbox[-1]["code"]
         if first != second:
@@ -255,7 +265,7 @@ class TestStart:
 
     async def test_ten_codes_a_day_per_address(self, client, outbox):
         old = datetime.now(timezone.utc) - timedelta(hours=2)
-        for _ in range(10):
+        for i in range(10):
             await SigninCode(
                 email="musician@example.com",
                 code_hmac="x",
@@ -263,6 +273,7 @@ class TestStart:
                 expires_at=old,
                 delete_at=old + timedelta(days=1),
                 created_at=old,
+                send_slot=i,
             ).insert()
         assert (await _start(client)).status_code == 429
         assert outbox == []
@@ -273,6 +284,38 @@ class TestStart:
         blocked = await _start(client, "user10@example.com")
         assert blocked.status_code == 429
         assert len(outbox) == 10
+
+    async def test_concurrent_requests_send_one_code(self, app, outbox):
+        clients = [_client(app, ip=f"198.51.100.{i}") for i in range(5)]
+        try:
+            responses = await asyncio.gather(*(_start(c) for c in clients))
+        finally:
+            await asyncio.gather(*(c.aclose() for c in clients))
+        assert sorted(r.status_code for r in responses) == [200, 429, 429, 429, 429]
+        assert len(outbox) == 1
+        assert await SigninCode.find_all().count() == 1
+
+    async def test_another_browser_asking_leaves_this_code_usable(self, app, client, outbox):
+        await _start(client)
+        mine = outbox[-1]["code"]
+        await _age_codes(minutes=2)
+        async with _client(app, ip="198.51.100.9") as other:
+            assert (await _start(other)).status_code == 200
+        response = await client.post(VERIFY, json={"email": "musician@example.com", "code": mine})
+        assert response.status_code == 200
+
+    async def test_a_failed_resend_keeps_the_earlier_code(self, client, outbox, monkeypatch):
+        await _start(client)
+        first = outbox[-1]["code"]
+        await _age_codes(minutes=2)
+
+        async def failing_send(to, code, idempotency_key, settings, client=None):
+            raise email_code.EmailSendError("email service answered HTTP 429")
+
+        monkeypatch.setattr(email_code, "send_code_email", failing_send)
+        assert (await _start(client)).status_code == 503
+        response = await client.post(VERIFY, json={"email": "musician@example.com", "code": first})
+        assert response.status_code == 200
 
     async def test_a_failed_send_is_not_kept_or_counted(self, client, monkeypatch):
         async def failing_send(to, code, idempotency_key, settings, client=None):
@@ -301,6 +344,14 @@ class TestVerify:
         assert (await _sign_in(client, outbox)).status_code == 200
         again = await client.post(VERIFY, json={"email": "musician@example.com", "code": outbox[-1]["code"]})
         assert again.status_code == 400
+
+    async def test_concurrent_right_answers_sign_in_once(self, client, outbox):
+        await _start(client)
+        code = outbox[-1]["code"]
+        responses = await asyncio.gather(
+            *(client.post(VERIFY, json={"email": "musician@example.com", "code": code}) for _ in range(4))
+        )
+        assert sorted(r.status_code for r in responses) == [200, 400, 400, 400]
 
     async def test_spaces_in_the_code_are_forgiven(self, client, outbox):
         await _start(client)
