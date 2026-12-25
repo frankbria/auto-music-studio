@@ -42,6 +42,20 @@ class FixedWindowRateLimiter:
 
     def check(self, key: str, weight: int = 1) -> None:
         """Record ``weight`` hits for ``key``; raise 429, recording none of them, if that would exceed the limit."""
+        retry_after = self._take(key, weight)
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=self._detail,
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    def allow(self, key: str) -> bool:
+        """Record one hit for ``key`` and say whether it was within the limit (a hit over it is not recorded)."""
+        return self._take(key, 1) is None
+
+    def _take(self, key: str, weight: int) -> int | None:
+        """Record ``weight`` hits unless that would exceed the limit; then return the seconds until the window resets."""
         now = time.monotonic()
         with self._lock:
             # A public endpoint sees many one-off IPs; without pruning, _hits
@@ -54,13 +68,9 @@ class FixedWindowRateLimiter:
             if now - window_start >= self._window:  # window elapsed — reset
                 window_start, count = now, 0
             if count + weight > self._limit:
-                retry_after = max(1, int(self._window - (now - window_start)))
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=self._detail,
-                    headers={"Retry-After": str(retry_after)},
-                )
+                return max(1, int(self._window - (now - window_start)))
             self._hits[key] = (window_start, count + weight)
+            return None
 
 
 def _trusted_network(entry: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:

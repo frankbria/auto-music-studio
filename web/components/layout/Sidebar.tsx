@@ -208,9 +208,11 @@ function CreditBalanceItem({ expanded }: { expanded: boolean }) {
 
   if (state.phase !== "ready") return null
 
-  const { balance, upgrade_url: upgradeUrl } = state.balance
+  const { balance, upgrade_url: upgradeUrl, notice } = state.balance
   const formatted = formatCredits(balance)
-  const label = `${formatted} credits remaining`
+  const label = notice
+    ? `${formatted} credits remaining. ${notice}`
+    : `${formatted} credits remaining`
 
   return (
     <Link
