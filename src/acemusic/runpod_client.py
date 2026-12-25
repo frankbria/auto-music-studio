@@ -28,6 +28,7 @@ import httpx
 
 from acemusic import _http
 from acemusic.constants import ace_step_model_name
+from acemusic.engine_request import release_task_fields
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,27 @@ class RunPodClient:
         audio_urls = _extract_audio_urls(data.get("output")) if status == "completed" else []
         return {"status": status, "audio_urls": audio_urls, "error": error}
 
+    def cancel(self, job_id: str, timeout: float = 10.0) -> None:
+        """Cancel a job via POST ``/cancel/{job_id}``, so a queued job never starts later with nobody waiting.
+
+        RunPod answers 200 for a job that already finished too ("job is already done"), so cancelling
+        a job in any state is safe.
+
+        Raises:
+            RunPodError: on an HTTP error, connection failure or timeout.
+        """
+        try:
+            response = _http.request(
+                httpx.post, f"{self.base_url}/cancel/{job_id}", headers=self._headers, timeout=timeout
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise RunPodError(f"RunPod cancel failed: {exc.response.status_code} {exc.response.text}") from exc
+        except httpx.RequestError as exc:
+            raise RunPodError(
+                f"RunPod cancel failed: {exc}", is_timeout=isinstance(exc, httpx.ReadTimeout), is_connection=True
+            ) from exc
+
     def download_audio(self, url: str, timeout: float = 120.0) -> bytes:
         """Download raw audio bytes from a URL.
 
@@ -220,7 +242,7 @@ def _release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
     params["batch_size"] = params.pop("num_clips", None) or params.get("batch_size") or 2
     if params.get("model"):
         params["model"] = ace_step_model_name(params["model"])
-    return params
+    return release_task_fields(params)
 
 
 def _extract_audio_urls(output: Any) -> list[str]:

@@ -253,8 +253,8 @@ class TestRunPodSettings:
         settings = ApiSettings(_env_file=None)
         assert settings.runpod_api_key is None
         assert settings.runpod_endpoint_id is None
-        # Above the endpoint's 600 s execution limit, so a cold start's model load plus the song fits (#851).
-        assert settings.runpod_timeout == 900.0
+        # Above the endpoint's 900 s execution limit plus time in RunPod's queue: counted from submission (#851).
+        assert settings.runpod_timeout == 1200.0
         assert settings.runpod_poll_interval == 5.0
         assert settings.runpod_enabled is False
 

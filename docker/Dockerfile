@@ -17,9 +17,11 @@ FROM pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
 
 WORKDIR /app
 
-# System dependencies: git to clone the model repo at build time.
+# System dependencies: git to clone the model repo at build time; ffmpeg because
+# ACE-Step writes mp3 (and opus/aac) by running the ffmpeg program, and without it
+# those saves fail.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
+    && apt-get install -y --no-install-recommends git ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # uv drives ACE-Step's Python environment (matches local deployment in §2.3). It's copied

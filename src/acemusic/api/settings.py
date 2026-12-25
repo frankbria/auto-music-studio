@@ -146,13 +146,15 @@ class ApiSettings(BaseSettings):
     # 503s) rather than crashing. ``runpod_timeout`` caps how long a remote job may run
     # before it is failed; ``runpod_poll_interval`` is the gap between status polls,
     # defaulted high to tolerate serverless cold starts without hammering the API.
-    # ``runpod_timeout`` must outlast the worker: up to 300 s loading the model on a cold start
-    # (``ACESTEP_STARTUP_TIMEOUT``) plus the song, within the endpoint's own execution limit (600 s in
-    # the setup checklist). Above that limit, RunPod times the job out first and the API reports why.
+    # ``runpod_timeout`` counts from submission, so it covers RunPod's queue (waiting for a free GPU)
+    # and loading the image onto the machine (3-5 minutes cold), then the worker's own limits: up to
+    # 480 s loading the models (``ACESTEP_STARTUP_TIMEOUT``) plus the song, within the endpoint's
+    # execution limit (900 s). When it runs out, the processor cancels the RunPod job, so a job still
+    # queued there never starts later for a job already failed and refunded.
     runpod_api_key: str | None = None
     runpod_endpoint_id: str | None = None
     runpod_base_url: str = "https://api.runpod.ai/v2"
-    runpod_timeout: float = Field(default=900.0, gt=0)
+    runpod_timeout: float = Field(default=1200.0, gt=0)
     runpod_poll_interval: float = Field(default=5.0, gt=0)
     #: The models the RunPod endpoint has loaded, comma-separated app names (``turbo,xl-turbo``): its
     #: ACESTEP_CONFIG_PATH, ACESTEP_CONFIG_PATH2 and ACESTEP_CONFIG_PATH3, at most three. ACE-Step quietly runs its

@@ -18,8 +18,6 @@ import {
   DURATION_MIN,
   DURATION_PRESETS,
   KEY_OPTIONS,
-  STYLE_INFLUENCE_MAX,
-  STYLE_INFLUENCE_MIN,
   VALID_TIME_SIGNATURES,
   WEIRDNESS_MAX,
   WEIRDNESS_MIN,
@@ -187,19 +185,8 @@ export function MoreOptionsSection({
           />
         </Field>
 
-        <Field label={`Style influence: ${value.styleInfluence}`}>
-          <input
-            type="range"
-            min={STYLE_INFLUENCE_MIN}
-            max={STYLE_INFLUENCE_MAX}
-            aria-label={`Style influence: ${value.styleInfluence}`}
-            value={value.styleInfluence}
-            onChange={(e) =>
-              onChange({ styleInfluence: Number(e.target.value) })
-            }
-            className="w-full"
-          />
-        </Field>
+        {/* No style-influence slider: the song engine's turbo model has no matching
+            setting (its guidance control is non-turbo only), so it would do nothing. */}
 
         <Field label="Key" htmlFor={id("key")}>
           <select

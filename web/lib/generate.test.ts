@@ -117,7 +117,7 @@ describe("buildAdvancedPayload", () => {
     ).toBe(120)
   })
 
-  it("includes key, time_signature, duration, vocal_language, weirdness, style_influence and numeric seed", () => {
+  it("includes key, time_signature, duration, vocal_language, weirdness and numeric seed, and no style_influence", () => {
     const payload = buildAdvancedPayload(
       advancedData({
         styles: "orchestral",
@@ -137,9 +137,9 @@ describe("buildAdvancedPayload", () => {
       time_signature: "3/4",
       duration: 90,
       weirdness: 70,
-      style_influence: 30,
       seed: 42,
     })
+    expect(payload).not.toHaveProperty("style_influence")
   })
 
   it("caps the lyrics-derived prompt at the backend's prompt limit", () => {
