@@ -353,7 +353,12 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
     request.app.state.email_start_day_limiter.check(ip)
 
     email = email_code.normalize_email(body.email)
-    if settings.free_credit_rules_enabled and free_credits.is_throwaway(email):
+    # Only a new account is refused: an existing one on that domain, which may have no other way in, still gets its code.
+    if (
+        settings.free_credit_rules_enabled
+        and free_credits.is_throwaway(email)
+        and not await user_service.has_account(email)
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Please use a permanent email address: we don't send sign-in codes to temporary ones.",

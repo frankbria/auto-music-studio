@@ -218,6 +218,13 @@ class TestEmailSignup:
         assert "permanent email address" in resp.json()["detail"]
         assert outbox == []
 
+    async def test_an_existing_account_on_a_throwaway_domain_still_gets_its_code(self, app, outbox):  # noqa: F811
+        # Opened while the rules were off, it may have no other way in.
+        await make_user("Someone@Mailinator.com")
+        resp = await _sign_in(app, outbox, "someone@mailinator.com")
+        assert resp.status_code == 200
+        assert [m["to"] for m in outbox] == ["someone@mailinator.com"]
+
     async def test_the_balance_explains_missing_credits(self, app, outbox, settings):  # noqa: F811
         await _sign_in(app, outbox, "musician@example.com")
         await _sign_in(app, outbox, "musician+x@example.com")

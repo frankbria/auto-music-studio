@@ -117,6 +117,11 @@ async def _find_by_email(email: str) -> User | None:
     return next((c for c in candidates if c.email.isascii() and c.email.lower() == email), None)
 
 
+async def has_account(email: str) -> bool:
+    """Whether ``email`` already belongs to an account, matched the way sign-in matches it."""
+    return await _find_by_email(normalize_email(email)) is not None
+
+
 async def get_or_create_email_user(email: str, *, signup_rules: free_credits.SignupRules | None = None) -> User:
     """The account for an address whose inbox the caller has just proved control of.
 
