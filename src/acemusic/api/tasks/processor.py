@@ -492,17 +492,19 @@ class JobProcessor:
         # whole run — a job sharing the host must not inherit another job's voice.
         # RunPod has no LoRA endpoints, hence no base_url to set one on.
         async with active_voice(None if remote else client.base_url, await resolve_weights(job)):
-            submit = asyncio.ensure_future(
-                asyncio.to_thread(partial(client.submit_task, **self._build_submit_kwargs(params)))
-            )
-            try:
+            submit_call = partial(client.submit_task, **self._build_submit_kwargs(params))
+            if remote:
                 # Shielded: a shutdown during the submit can't stop the request already in flight, so it is let
-                # finish, and a job RunPod accepted is cancelled rather than left running unwatched.
-                task_id = await asyncio.shield(submit)
-            except asyncio.CancelledError:
-                if remote:
+                # finish, and a job RunPod accepted is cancelled rather than left running unwatched. A local
+                # submit is not shielded: one that hasn't started yet is dropped with the job, as before.
+                submit = asyncio.ensure_future(asyncio.to_thread(submit_call))
+                try:
+                    task_id = await asyncio.shield(submit)
+                except asyncio.CancelledError:
                     await self._cancel_submitted(client, submit)
-                raise
+                    raise
+            else:
+                task_id = await asyncio.to_thread(submit_call)
             try:
                 result = await self._poll_until_complete(client, task_id, poll_interval=poll_interval, timeout=timeout)
             except BaseException:
@@ -538,8 +540,9 @@ class JobProcessor:
         """Cancel a RunPod job the API has stopped waiting for. A failed cancel is logged loudly, never raised:
         the job's own failure is what the caller reports.
 
-        On shutdown this holds ``stop()`` up for at most the cancel request's own timeout (10 s), on purpose: an
-        uncancelled job would spend GPU time on a song that has already been failed and refunded."""
+        On shutdown this holds ``stop()`` up on purpose, for at most the cancel request's own timeout (10 s), plus up
+        to ``_SUBMIT_GRACE_SECONDS`` when the shutdown came mid-submit: an uncancelled job would spend GPU time on a
+        song that has already been failed and refunded."""
         try:
             await asyncio.to_thread(client.cancel, task_id)
             logger.info("Cancelled RunPod job %s after the API stopped waiting for it", task_id)

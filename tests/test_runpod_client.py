@@ -212,7 +212,7 @@ class TestCancel:
         assert mock_post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {API_KEY}"
 
     def test_a_job_already_done_is_fine(self):
-        # RunPod's real answer for a finished job (25 Dec): HTTP 200.
+        # RunPod answers a cancel for a finished job with HTTP 200.
         resp = _ok({"message": "job is already done", "status": "FAILED"})
         with patch("acemusic.runpod_client.httpx.post", return_value=resp):
             _client().cancel("job-9")
