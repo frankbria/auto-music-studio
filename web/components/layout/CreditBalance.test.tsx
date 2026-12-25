@@ -63,6 +63,28 @@ describe("Sidebar credit balance (US-26.1)", () => {
     expect(screen.getByTestId("credit-balance")).toHaveTextContent("0")
   })
 
+  it("says why an account has no free credits, when the backend says so", () => {
+    creditsState.current = {
+      phase: "ready",
+      balance: {
+        balance: 0,
+        tier: "free",
+        upgrade_url: "/settings/billing",
+        notice: "Free credits go to one account per email address.",
+      },
+    }
+    render(<Sidebar />)
+
+    const item = screen.getByTestId("credit-balance")
+    expect(item).toHaveAttribute(
+      "title",
+      "0 credits remaining. Free credits go to one account per email address."
+    )
+    expect(item).toHaveAccessibleName(
+      "0 credits remaining. Free credits go to one account per email address."
+    )
+  })
+
   it("names the figure for screen readers", () => {
     creditsState.current = ready(7)
     render(<Sidebar />)

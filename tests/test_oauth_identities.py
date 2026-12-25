@@ -20,7 +20,8 @@ from pymongo.errors import DuplicateKeyError
 
 from acemusic.api.exceptions import EmailAlreadyRegisteredError
 from acemusic.api.models import User
-from acemusic.api.services import users as user_service
+from acemusic.api.services import free_credits, users as user_service
+from acemusic.api.utils.rate_limit import FixedWindowRateLimiter
 
 
 @pytest.fixture(autouse=True)
@@ -252,3 +253,17 @@ class TestIdentityUniqueness:
         with pytest.raises((DuplicateKeyError, EmailAlreadyRegisteredError)):
             other = User(email="thief@example.com", name="T", oauth_provider="google", oauth_id="g-unique")
             await other.insert()
+
+
+@pytest.mark.integration
+class TestFreeCreditRules:
+    """A provider sign-up follows the free-credit rules too (the email flows are in test_free_credit_rules)."""
+
+    async def test_another_form_of_an_address_with_an_account_gets_no_free_credits(self) -> None:
+        await user_service.get_or_create_user(email="jo.smith@gmail.com", provider="google", oauth_id="g-jo", name="Jo")
+        rules = free_credits.SignupRules(ip_key="203.0.113.7", ip_limiter=FixedWindowRateLimiter(3, 86400))
+        user = await user_service.get_or_create_user(
+            email="JoSmith@gmail.com", provider="discord", oauth_id="d-jo", name="Jo", signup_rules=rules
+        )
+        assert user.free_credits_withheld == free_credits.ADDRESS_HAS_ACCOUNT
+        assert user.credits_balance == 0.0

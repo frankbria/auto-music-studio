@@ -5,7 +5,7 @@ _Last updated: {{EFFECTIVE_DATE}}_
 This Privacy Policy explains how {{OPERATOR_LEGAL_NAME}} ("we", "us") collects, uses and shares information when you use Auto Music Studio (the "Service"). Questions: {{CONTACT_EMAIL}}.
 
 ## 1. What we collect
-**From your sign-in provider (Google or Discord):** your name, email address, profile picture and the provider's account ID. We never see your password.
+**When you sign in:** if you use Google or Discord, we receive your name, email address, profile picture and the provider's account ID from them. If you sign in with your email address, we email you a one-time code; we keep only a scrambled copy of it and delete it within 24 hours. We never see or store a password.
 
 **What you give us:** your profile (display name, handle, bio), prompts, lyrics, uploaded audio and images, voice recordings used to train a voice model, playlists, comments, settings, and messages you send to support.
 
@@ -20,7 +20,7 @@ This Privacy Policy explains how {{OPERATOR_LEGAL_NAME}} ("we", "us") collects, 
 ## 2. How we use it
 - to provide the Service: sign you in, generate and store your content, play and share it, and publish it where you ask;
 - to run billing, credits and plan features;
-- to keep the Service safe: prevent abuse and fraud, enforce rate limits, moderate content and handle appeals;
+- to keep the Service safe: prevent abuse and fraud (including limiting free credits to one account per person), enforce rate limits, moderate content and handle appeals;
 - to fix bugs and improve the Service, including understanding which features are used;
 - to send service emails (sign-up, job finished, billing, policy changes). Any marketing email will let you unsubscribe.
 - to meet legal obligations.
@@ -33,7 +33,7 @@ We share information only as needed with service providers that work for us unde
 - Stripe (payments and tax);
 - cloud computing and storage providers that run our servers and AI models;
 - AI and audio processing providers used for features you choose, such as mastering, cover art and video generation;
-- error monitoring (Sentry) and our email delivery provider;
+- error monitoring (Sentry) and our email delivery provider (Resend), which sends sign-in codes and other service emails and keeps a record of each email for 30 days;
 - SoundCloud and other platforms, when you ask us to publish there.
 We also share information when the law requires it, to protect rights and safety, or as part of a merger or sale of the business. Content you make public can be seen by anyone.
 
