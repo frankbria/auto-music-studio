@@ -19,6 +19,7 @@ import httpx
 
 from acemusic import _http
 from acemusic.constants import ace_step_model_name
+from acemusic.engine_request import release_task_fields
 
 TaskType = Literal["text2music", "cover", "repaint", "extract", "lego", "complete", "mashup"]
 
@@ -192,6 +193,7 @@ class AceStepClient:
             payload["repainting_start"] = repainting_start
         if repainting_end is not None:
             payload["repainting_end"] = repainting_end
+        payload = release_task_fields(payload)
         try:
             response = _http.request(
                 httpx.post,

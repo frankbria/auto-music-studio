@@ -190,14 +190,15 @@ class TestSubmitTask:
         payload = mock_post.call_args.kwargs["json"]
         assert "inference_steps" not in payload
 
-    def test_includes_weirdness_when_provided(self):
-        """Includes weirdness in the POST payload when provided."""
+    def test_sends_weirdness_as_lm_temperature(self):
+        """ACE-Step has no weirdness field: it goes as the LM temperature (75 -> 1.15)."""
         resp = _make_response(200, _wrapped({"task_id": "t1"}))
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
             client.submit_task("pop", weirdness=75)
         payload = mock_post.call_args.kwargs["json"]
-        assert payload["weirdness"] == 75
+        assert payload["lm_temperature"] == 1.15
+        assert "weirdness" not in payload
 
     def test_omits_weirdness_when_none(self):
         """Omits weirdness from the POST payload when None."""
@@ -208,14 +209,14 @@ class TestSubmitTask:
         payload = mock_post.call_args.kwargs["json"]
         assert "weirdness" not in payload
 
-    def test_includes_style_influence_when_provided(self):
-        """Includes style_influence in the POST payload when provided."""
+    def test_drops_style_influence(self):
+        """ACE-Step's turbo model has no equivalent of style_influence, so it isn't sent."""
         resp = _make_response(200, _wrapped({"task_id": "t1"}))
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=resp) as mock_post:
             client.submit_task("pop", style_influence=80)
         payload = mock_post.call_args.kwargs["json"]
-        assert payload["style_influence"] == 80
+        assert "style_influence" not in payload
 
     def test_omits_style_influence_when_none(self):
         """Omits style_influence from the POST payload when None."""

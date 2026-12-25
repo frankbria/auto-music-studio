@@ -136,7 +136,6 @@ export function buildAdvancedPayload(
     prompt: (style || lyrics).slice(0, PROMPT_MAX_LENGTH),
     instrumental: data.instrumental,
     weirdness: data.weirdness,
-    style_influence: data.styleInfluence,
   }
   addWords(payload, style, lyrics, data)
   addMusic(payload, data)
