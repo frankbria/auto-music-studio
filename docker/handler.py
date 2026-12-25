@@ -529,20 +529,32 @@ def handler(event: dict) -> dict:
 # lyrics are written: give it far longer than a status poll.
 _CREATE_SAMPLE_TIMEOUT = 300.0
 
+# Added to the description for the one retry when the first lyrics have no words to sing.
+# Kept in step with acemusic.engine_request.VOCAL_HINT (this image does not ship acemusic).
+_VOCAL_HINT = "A song with sung vocals and full lyrics: verses and a chorus."
 
-def _write_lyrics_if_asked(input_data: dict) -> dict:
-    """Write lyrics first when the platform asks (``write_lyrics``), keeping the song's length.
 
-    The platform (acemusic.engine_request) sets ``write_lyrics`` for a song with vocals and
-    no lyrics. ACE-Step's own sample mode would also choose the song's length (up to 600 s),
-    so the lyrics come from ``/v1/create_sample`` and the song is then made with the length
-    the platform sent. A failure here fails the job: a song asked to have vocals must not
-    quietly come out instrumental.
+def _has_sung_words(lyrics: object) -> bool:
+    """True when ``lyrics`` holds a line to sing, not only ``[section]`` or ``(direction)`` lines.
+
+    For a piano or ambient description the language model can answer with section tags
+    alone ("[Piano Intro]", "[Instrumental Section]"), which makes an instrumental song.
     """
-    if not input_data.get("write_lyrics"):
-        return input_data
-    task_input = {key: value for key, value in input_data.items() if key != "write_lyrics"}
-    body = {"query": task_input.get("prompt", ""), "instrumental": False}
+    if not isinstance(lyrics, str):
+        return False
+    for line in lyrics.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if (text.startswith("[") and text.endswith("]")) or (text.startswith("(") and text.endswith(")")):
+            continue
+        return True
+    return False
+
+
+def _create_sample_lyrics(query: str, task_input: dict) -> tuple[object, object]:
+    """Ask ``/v1/create_sample`` for lyrics; return (lyrics, error) as the answer gives them."""
+    body = {"query": query, "instrumental": False}
     for field, sample_field in (("vocal_language", "vocal_language"), ("lm_temperature", "temperature")):
         if task_input.get(field) is not None:
             body[sample_field] = task_input[field]
@@ -555,10 +567,36 @@ def _write_lyrics_if_asked(input_data: dict) -> dict:
     except ValueError as exc:
         raise HandlerError("ACE-Step could not write lyrics: unreadable create_sample answer") from exc
     data = outer.get("data") if isinstance(outer, dict) else None
-    lyrics = (data or {}).get("lyrics") if isinstance(data, dict) else None
-    if not isinstance(lyrics, str) or not lyrics.strip():
-        error = outer.get("error") if isinstance(outer, dict) else None
-        raise HandlerError(f"ACE-Step could not write lyrics: {error or 'no lyrics returned'}")
+    lyrics = data.get("lyrics") if isinstance(data, dict) else None
+    error = outer.get("error") if isinstance(outer, dict) else None
+    return lyrics, error
+
+
+def _write_lyrics_if_asked(input_data: dict) -> dict:
+    """Write lyrics first when the platform asks (``write_lyrics``), keeping the song's length.
+
+    The platform (acemusic.engine_request) sets ``write_lyrics`` for a song with vocals and
+    no lyrics. ACE-Step's own sample mode would also choose the song's length (up to 600 s),
+    so the lyrics come from ``/v1/create_sample`` and the song is then made with the length
+    the platform sent. Lyrics with no words to sing are asked for once more with a vocal
+    hint; if they still have none, the job fails: a song asked to have vocals must not
+    quietly come out instrumental (a failed job is refunded).
+    """
+    if not input_data.get("write_lyrics"):
+        return input_data
+    task_input = {key: value for key, value in input_data.items() if key != "write_lyrics"}
+    prompt = str(task_input.get("prompt") or "").strip()
+    lyrics, error = _create_sample_lyrics(prompt, task_input)
+    if not _has_sung_words(lyrics):
+        logger.warning("create_sample wrote no words to sing; asking once more with a vocal hint")
+        hinted = f"{prompt.rstrip('.')}. {_VOCAL_HINT}" if prompt else _VOCAL_HINT
+        lyrics, error = _create_sample_lyrics(hinted, task_input)
+    if not _has_sung_words(lyrics):
+        if isinstance(lyrics, str) and lyrics.strip():
+            reason = "it wrote only section tags, no words to sing"
+        else:
+            reason = error or "no lyrics returned"
+        raise HandlerError(f"ACE-Step could not write lyrics: {reason}")
     task_input["lyrics"] = lyrics
     return task_input
 

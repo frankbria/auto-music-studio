@@ -602,10 +602,57 @@ class TestWriteLyrics:
         ],
     )
     def test_no_lyrics_fails_the_job_instead_of_an_instrumental(self, handler_mod, answer):
-        out, post = self._run(handler_mod, [_resp(answer)], {"prompt": "x", "write_lyrics": True})
+        out, post = self._run(handler_mod, [_resp(answer), _resp(answer)], {"prompt": "x", "write_lyrics": True})
         assert out["status"] == "failed"
         assert "could not write lyrics" in out["error"]
-        assert post.call_count == 1  # no song was started
+        assert post.call_count == 2  # one retry, and no song was started
+        assert all(call.args[0].endswith("/v1/create_sample") for call in post.call_args_list)
+
+    _TAGS_ONLY = "[Piano Intro - Gentle arpeggios]\n\n[Instrumental Section]\n\n[Outro - Music fades out]"
+
+    def test_tag_only_lyrics_are_asked_for_once_more_with_a_vocal_hint(self, handler_mod):
+        tags = _resp({"data": {"lyrics": self._TAGS_ONLY}, "code": 200, "error": None})
+        sung = _resp({"data": {"lyrics": "[Verse]\nsoft light on the water"}, "code": 200, "error": None})
+        out, post = self._run(
+            handler_mod,
+            [tags, sung, _release("t"), _query(1, result=_RESULT_TWO_CLIPS)],
+            {"prompt": "warm acoustic pop, soft piano.", "write_lyrics": True, "audio_duration": 30},
+        )
+        assert out["status"] == "completed"
+        first, retry, release_call, _ = post.call_args_list
+        assert first.kwargs["json"]["query"] == "warm acoustic pop, soft piano."
+        assert retry.kwargs["json"]["query"] == f"warm acoustic pop, soft piano. {handler_mod._VOCAL_HINT}"
+        assert retry.kwargs["json"]["instrumental"] is False
+        assert release_call.kwargs["json"]["lyrics"] == "[Verse]\nsoft light on the water"
+
+    def test_tag_only_lyrics_twice_fail_the_job_and_say_why(self, handler_mod):
+        tags = {"data": {"lyrics": self._TAGS_ONLY}, "code": 200, "error": None}
+        out, post = self._run(handler_mod, [_resp(tags), _resp(tags)], {"prompt": "", "write_lyrics": True})
+        assert out["status"] == "failed"
+        assert "only section tags" in out["error"]
+        assert post.call_count == 2
+        assert post.call_args_list[1].kwargs["json"]["query"] == handler_mod._VOCAL_HINT
+
+    @pytest.mark.parametrize(
+        ("lyrics", "expected"),
+        [
+            ("[Verse]\nhello", True),
+            ("just one line", True),
+            ("[Intro]\n(humming)\n[Outro]", False),
+            ("[Instrumental]", False),
+            ("  \n ", False),
+            ("", False),
+            (None, False),
+            (42, False),
+        ],
+    )
+    def test_has_sung_words(self, handler_mod, lyrics, expected):
+        assert handler_mod._has_sung_words(lyrics) is expected
+
+    def test_vocal_hint_matches_the_platform_copy(self, handler_mod):
+        from acemusic.engine_request import VOCAL_HINT
+
+        assert handler_mod._VOCAL_HINT == VOCAL_HINT
 
     def test_an_http_error_from_create_sample_fails_the_job(self, handler_mod):
         out, _ = self._run(handler_mod, [_resp({}, status_code=503)], {"prompt": "x", "write_lyrics": True})

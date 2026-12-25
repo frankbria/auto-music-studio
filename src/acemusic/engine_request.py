@@ -33,6 +33,10 @@ DEFAULT_SONG_SECONDS = 120.0
 # ACE-Step's own sample mode would also pick the length itself, unbounded by ours.
 WRITE_LYRICS = "write_lyrics"
 
+# Added to the description for the one retry when written lyrics have no words to sing.
+# docker/handler.py keeps its own copy: the worker image does not ship acemusic.
+VOCAL_HINT = "A song with sung vocals and full lyrics: verses and a chorus."
+
 # Fields ACE-Step has no use for once they are translated.
 _DROPPED = ("style", "instrumental", "weirdness", "style_influence")
 
@@ -45,6 +49,30 @@ def lm_temperature(weirdness: Any) -> float:
         return DEFAULT_LM_TEMPERATURE
     value = min(100.0, max(0.0, value))
     return round(_TEMPERATURE_LOW + (_TEMPERATURE_HIGH - _TEMPERATURE_LOW) * value / 100.0, 2)
+
+
+def has_sung_words(lyrics: Any) -> bool:
+    """True when ``lyrics`` holds a line to sing, not only ``[section]`` or ``(direction)`` lines.
+
+    For a piano or ambient description the language model can answer with section tags
+    alone ("[Piano Intro]", "[Instrumental Section]"), which makes an instrumental song.
+    """
+    if not isinstance(lyrics, str):
+        return False
+    for line in lyrics.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if (text.startswith("[") and text.endswith("]")) or (text.startswith("(") and text.endswith(")")):
+            continue
+        return True
+    return False
+
+
+def vocal_hint_query(prompt: str) -> str:
+    """The description for the lyrics retry: the prompt with :data:`VOCAL_HINT` added."""
+    prompt = (prompt or "").strip()
+    return f"{prompt.rstrip('.')}. {VOCAL_HINT}" if prompt else VOCAL_HINT
 
 
 def _fold_style(prompt: str, style: str) -> str:

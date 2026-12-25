@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from acemusic.client import AceStepClient, AceStepError
+from acemusic.engine_request import VOCAL_HINT
 
 
 def test_acestep_error_defaults_flags_false():
@@ -452,9 +453,32 @@ class TestWriteLyrics:
         sample = _make_response(200, {"data": None, "code": 500, "error": "Failed to create sample"})
         client = AceStepClient("http://localhost:8001")
         with patch("acemusic.client.httpx.post", return_value=sample) as mock_post:
-            with pytest.raises(AceStepError, match="could not write lyrics"):
+            with pytest.raises(AceStepError, match="could not write lyrics: Failed to create sample"):
                 client.submit_task("a love song")
-        assert mock_post.call_count == 1
+        assert mock_post.call_count == 2  # one retry, and no song was started
+        assert all(call.args[0].endswith("/v1/create_sample") for call in mock_post.call_args_list)
+
+    _TAGS_ONLY = "[Piano Intro]\n\n[Instrumental Section]\n\n[Outro]"
+
+    def test_tag_only_lyrics_are_asked_for_once_more_with_a_vocal_hint(self):
+        tags = _make_response(200, _wrapped({"lyrics": self._TAGS_ONLY}))
+        sung = _make_response(200, _wrapped({"lyrics": "[Verse]\nsoft light on the water"}))
+        release = _make_response(200, _wrapped({"task_id": "t1"}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", side_effect=[tags, sung, release]) as mock_post:
+            assert client.submit_task("soft piano") == "t1"
+        first, retry, release_call = mock_post.call_args_list
+        assert first.kwargs["json"]["query"] == "soft piano"
+        assert retry.kwargs["json"]["query"] == f"soft piano. {VOCAL_HINT}"
+        assert release_call.kwargs["json"]["lyrics"] == "[Verse]\nsoft light on the water"
+
+    def test_tag_only_lyrics_twice_raise_and_say_why(self):
+        tags = _make_response(200, _wrapped({"lyrics": self._TAGS_ONLY}))
+        client = AceStepClient("http://localhost:8001")
+        with patch("acemusic.client.httpx.post", return_value=tags) as mock_post:
+            with pytest.raises(AceStepError, match="only section tags"):
+                client.submit_task("soft piano")
+        assert mock_post.call_count == 2
 
     def test_given_lyrics_or_instrumental_skip_the_step(self):
         release = _make_response(200, _wrapped({"task_id": "t1"}))
