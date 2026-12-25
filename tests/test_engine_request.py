@@ -6,6 +6,7 @@ import pytest
 
 from acemusic.engine_request import (
     DEFAULT_LM_TEMPERATURE,
+    DEFAULT_SONG_SECONDS,
     INSTRUMENTAL_LYRICS,
     lm_temperature,
     release_task_fields,
@@ -33,7 +34,7 @@ class TestInstrumentalAndLyrics:
         out = release_task_fields({"prompt": "piano", "instrumental": True})
         assert out["lyrics"] == INSTRUMENTAL_LYRICS
         assert "instrumental" not in out
-        assert "sample_mode" not in out
+        assert "write_lyrics" not in out
         assert "use_format" not in out
 
     def test_instrumental_toggle_wins_over_lyrics(self):
@@ -41,33 +42,48 @@ class TestInstrumentalAndLyrics:
         assert out["lyrics"] == INSTRUMENTAL_LYRICS
 
     @pytest.mark.parametrize("lyrics", [None, "", "   "])
-    def test_vocals_without_lyrics_use_sample_mode_on_the_full_prompt(self, lyrics):
+    def test_vocals_without_lyrics_ask_for_lyrics_first(self, lyrics):
         payload = {"prompt": "a love song", "style": "pop", "instrumental": False}
         if lyrics is not None:
             payload["lyrics"] = lyrics
         out = release_task_fields(payload)
-        assert out["sample_mode"] is True
-        assert out["sample_query"] == "a love song, pop"
+        assert out["write_lyrics"] is True
+        assert out["prompt"] == "a love song, pop"
         assert "lyrics" not in out
         assert "use_format" not in out
+        # Never ACE-Step's sample mode: it would choose the length itself.
+        assert "sample_mode" not in out
 
     def test_real_lyrics_turn_on_format(self):
         out = release_task_fields({"prompt": "rock", "lyrics": "[Verse]\nhello"})
         assert out["use_format"] is True
         assert out["lyrics"] == "[Verse]\nhello"
-        assert "sample_mode" not in out
+        assert "write_lyrics" not in out
 
     @pytest.mark.parametrize(
         "extra",
         [{"task_type": "repaint"}, {"task_type": "cover"}, {"mode": "sound"}],
     )
-    def test_edits_and_sounds_never_get_sample_mode_or_format(self, extra):
+    def test_edits_and_sounds_never_get_lyrics_written_or_format(self, extra):
         out = release_task_fields({"prompt": "x", **extra})
-        assert "sample_mode" not in out
+        assert "write_lyrics" not in out
         assert "use_format" not in out
 
     def test_song_mode_counts_as_a_song(self):
-        assert release_task_fields({"prompt": "x", "mode": "song"})["sample_mode"] is True
+        assert release_task_fields({"prompt": "x", "mode": "song"})["write_lyrics"] is True
+
+
+class TestLength:
+    @pytest.mark.parametrize("payload", [{"prompt": "x"}, {"prompt": "x", "audio_duration": None}])
+    def test_a_song_without_a_length_gets_the_default(self, payload):
+        assert release_task_fields(payload)["audio_duration"] == DEFAULT_SONG_SECONDS == 120.0
+
+    def test_a_songs_own_length_is_kept(self):
+        assert release_task_fields({"prompt": "x", "audio_duration": 200})["audio_duration"] == 200
+
+    @pytest.mark.parametrize("extra", [{"mode": "sound"}, {"task_type": "repaint"}])
+    def test_sounds_and_edits_get_no_default_length(self, extra):
+        assert "audio_duration" not in release_task_fields({"prompt": "x", **extra})
 
 
 class TestSeed:

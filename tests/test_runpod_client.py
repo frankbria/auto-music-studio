@@ -97,9 +97,10 @@ class TestSubmit:
                 "audio_format": "flac",
                 "batch_size": 2,
                 "model": "acestep-v15-xl-turbo",
-                # No lyrics and not instrumental: ACE-Step writes the lyrics (engine_request.py).
-                "sample_mode": True,
-                "sample_query": "x",
+                # No lyrics and not instrumental: the worker asks ACE-Step for lyrics first, and the
+                # song gets an explicit length (engine_request.py).
+                "write_lyrics": True,
+                "audio_duration": 120.0,
                 "lm_temperature": 1.0,
             }
         }

@@ -19,7 +19,7 @@ import httpx
 
 from acemusic import _http
 from acemusic.constants import ace_step_model_name
-from acemusic.engine_request import release_task_fields
+from acemusic.engine_request import WRITE_LYRICS, release_task_fields
 
 TaskType = Literal["text2music", "cover", "repaint", "extract", "lego", "complete", "mashup"]
 
@@ -195,6 +195,8 @@ class AceStepClient:
             payload["repainting_end"] = repainting_end
         payload = release_task_fields(payload)
         try:
+            if payload.pop(WRITE_LYRICS, False):
+                payload["lyrics"] = self._write_lyrics(payload)
             response = _http.request(
                 httpx.post,
                 f"{self.base_url}/release_task",
@@ -216,6 +218,35 @@ class AceStepClient:
             raise AceStepError(
                 f"Submit failed: {exc}", is_timeout=isinstance(exc, httpx.ReadTimeout), is_connection=True
             ) from exc
+
+    def _write_lyrics(self, payload: dict) -> str:
+        """Ask ACE-Step's /v1/create_sample for lyrics for a song with vocals and none given.
+
+        The song is then made with the payload's own length: ACE-Step's sample mode would
+        choose its own (see acemusic.engine_request). Raises AceStepError when no lyrics
+        come back, so a song meant to have vocals isn't quietly made instrumental.
+        """
+        body: dict = {"query": payload.get("prompt", ""), "instrumental": False}
+        if payload.get("vocal_language") is not None:
+            body["vocal_language"] = payload["vocal_language"]
+        if payload.get("lm_temperature") is not None:
+            body["temperature"] = payload["lm_temperature"]
+        response = _http.request(
+            httpx.post,
+            f"{self.base_url}/v1/create_sample",
+            headers=self._headers,
+            json=body,
+            timeout=300.0,  # the language model writes the lyrics inside this request
+            retries=0,
+        )
+        response.raise_for_status()
+        outer = response.json()
+        data = outer.get("data") if isinstance(outer, dict) else None
+        lyrics = data.get("lyrics") if isinstance(data, dict) else None
+        if not isinstance(lyrics, str) or not lyrics.strip():
+            error = outer.get("error") if isinstance(outer, dict) else None
+            raise AceStepError(f"ACE-Step could not write lyrics: {error or 'no lyrics returned'}")
+        return lyrics
 
     def query_result(self, task_id: str, timeout: float = 10.0) -> dict:
         """Poll POST /query_result for task status and return a normalised result dict.

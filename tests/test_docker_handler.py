@@ -558,6 +558,60 @@ class TestHandlerHappyPath:
         assert sleep.call_count == 2  # slept between the two pending polls
 
 
+class TestWriteLyrics:
+    """write_lyrics: lyrics come from /v1/create_sample, then the song keeps its own length."""
+
+    def _run(self, handler_mod, post_side_effect, payload):
+        post = MagicMock(side_effect=post_side_effect)
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": payload})
+        return out, post
+
+    def test_lyrics_are_written_first_and_the_length_is_kept(self, handler_mod):
+        sample = _resp({"data": {"lyrics": "[Verse]\nhello", "duration": 410}, "code": 200, "error": None})
+        out, post = self._run(
+            handler_mod,
+            [sample, _release("t"), _query(1, result=_RESULT_TWO_CLIPS)],
+            {"prompt": "a love song", "write_lyrics": True, "audio_duration": 120, "lm_temperature": 1.15},
+        )
+        assert out["status"] == "completed"
+        sample_call, release_call, _ = post.call_args_list
+        assert sample_call.args[0].endswith("/v1/create_sample")
+        assert sample_call.kwargs["json"] == {"query": "a love song", "instrumental": False, "temperature": 1.15}
+        sent = release_call.kwargs["json"]
+        assert sent["lyrics"] == "[Verse]\nhello"
+        assert sent["audio_duration"] == 120  # not the 410 s the sample chose
+        assert "write_lyrics" not in sent
+
+    def test_without_the_flag_no_lyrics_are_asked_for(self, handler_mod):
+        out, post = self._run(
+            handler_mod, [_release("t"), _query(1, result=_RESULT_TWO_CLIPS)], {"prompt": "x", "lyrics": "la"}
+        )
+        assert out["status"] == "completed"
+        assert post.call_args_list[0].args[0].endswith("/release_task")
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"data": None, "code": 500, "error": "Failed to create sample"},
+            {"data": {"lyrics": "  "}, "code": 200, "error": None},
+        ],
+    )
+    def test_no_lyrics_fails_the_job_instead_of_an_instrumental(self, handler_mod, answer):
+        out, post = self._run(handler_mod, [_resp(answer)], {"prompt": "x", "write_lyrics": True})
+        assert out["status"] == "failed"
+        assert "could not write lyrics" in out["error"]
+        assert post.call_count == 1  # no song was started
+
+    def test_an_http_error_from_create_sample_fails_the_job(self, handler_mod):
+        out, _ = self._run(handler_mod, [_resp({}, status_code=503)], {"prompt": "x", "write_lyrics": True})
+        assert out["status"] == "failed"
+
+
 class TestHandlerFailurePaths:
     def test_failed_status_surfaces_error(self, handler_mod):
         post = MagicMock(side_effect=[_release("t"), _query(2, error="OOM on GPU")])

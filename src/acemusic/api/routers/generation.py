@@ -42,6 +42,7 @@ from acemusic.constants import (
     WEIRDNESS_MAX,
     WEIRDNESS_MIN,
 )
+from acemusic.engine_request import DEFAULT_SONG_SECONDS
 
 from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_tier_capability
 from ..models import PRESET_PARAM_FIELDS, Preset
@@ -179,7 +180,8 @@ def estimate_seconds(request: GenerationRequest) -> int:
     """Rough wall-clock estimate for a request, in seconds (advisory)."""
     if request.mode == "sound":
         return _SOUND_BASE_SECONDS
-    duration = request.duration if request.duration is not None else DURATION_MIN
+    # A song with no length is made at the engine default (engine_request.DEFAULT_SONG_SECONDS).
+    duration = request.duration if request.duration is not None else DEFAULT_SONG_SECONDS
     return _SONG_BASE_SECONDS + int(duration)
 
 

@@ -23,6 +23,16 @@ _TEMPERATURE_LOW = 0.7
 _TEMPERATURE_HIGH = 1.3
 DEFAULT_LM_TEMPERATURE = 1.0
 
+# A song with no length set gets this one. Left to itself, ACE-Step's language model picks
+# a length of up to 480 s (24 GB cards) or 600 s (48 GB) (fork gpu_config.py), past the
+# app's 240 s limit (constants.DURATION_MAX); an explicit length bounds the GPU time too.
+DEFAULT_SONG_SECONDS = 120.0
+
+# Our own flag, not ACE-Step's: the worker (docker/handler.py) and the local client ask
+# ACE-Step's /v1/create_sample for lyrics first, then make the song with the length above.
+# ACE-Step's own sample mode would also pick the length itself, unbounded by ours.
+WRITE_LYRICS = "write_lyrics"
+
 # Fields ACE-Step has no use for once they are translated.
 _DROPPED = ("style", "instrumental", "weirdness", "style_influence")
 
@@ -55,9 +65,10 @@ def release_task_fields(payload: dict[str, Any]) -> dict[str, Any]:
     - ``style`` is folded into ``prompt``, the only text ACE-Step reads as the style.
     - ``instrumental`` becomes ``[Instrumental]`` lyrics; ACE-Step decides instrumental
       from the lyrics alone.
-    - A song with vocals and no lyrics uses ACE-Step's sample mode, so its language model
-      writes the lyrics (and picks the caption, tempo, key and length) from the prompt.
+    - A song with vocals and no lyrics is marked ``write_lyrics``: the engine client asks
+      ACE-Step for lyrics from the prompt before making the song.
     - A song with real lyrics turns on ``use_format``, which polishes caption and lyrics.
+    - A song always carries a length: the user's, else :data:`DEFAULT_SONG_SECONDS`.
     - A seed of 0 or more sends ``use_random_seed: false``; ACE-Step ignores a seed otherwise.
     - ``weirdness`` becomes ``lm_temperature`` (default 1.0). ``style_influence`` has no
       equivalent for the turbo model (its guidance setting is non-turbo only) and is dropped.
@@ -75,8 +86,9 @@ def release_task_fields(payload: dict[str, Any]) -> dict[str, Any]:
             out["use_format"] = True
         else:
             out.pop("lyrics", None)
-            out["sample_mode"] = True
-            out["sample_query"] = out["prompt"]
+            out[WRITE_LYRICS] = True
+    if _is_song(out) and not out.get("audio_duration"):
+        out["audio_duration"] = DEFAULT_SONG_SECONDS
 
     seed = out.get("seed")
     if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:
