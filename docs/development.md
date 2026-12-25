@@ -248,7 +248,7 @@ routing is reported available only when both are set and the endpoint's `/health
 answers, so an unconfigured or down endpoint degrades safely (`*_first` falls back
 to local, `*_only` returns 503) rather than crashing. A remote-routed job submits to
 the endpoint, polls with a cold-start-tolerant cadence (`ACEMUSIC_API_RUNPOD_POLL_INTERVAL`,
-default 5s) up to `ACEMUSIC_API_RUNPOD_TIMEOUT` seconds (default 900, above the endpoint's 600 s execution limit, so a cold start's model load plus the song fits), retries transient 5xx
+default 5s) up to `ACEMUSIC_API_RUNPOD_TIMEOUT` seconds from submission (default 1200: RunPod's queue, the image load, the model load and the song), cancels the RunPod job if it gives up, retries transient 5xx
 responses, and stores the returned clips exactly like a local job. `ACEMUSIC_API_RUNPOD_BASE_URL`
 (default `https://api.runpod.ai/v2`) can point at a staging endpoint or proxy.
 

@@ -57,6 +57,9 @@ from .voice_training import TRAINING_ROOT as VOICE_TRAINING_ROOT, VOICE_TRAINING
 
 logger = logging.getLogger(__name__)
 
+# How long a shutdown waits for a RunPod submit already in flight, so a job it accepts can be cancelled.
+_SUBMIT_GRACE_SECONDS = 15.0
+
 # query_result already normalises ACE-Step's integer status codes to these.
 _TERMINAL_STATES = {"completed", "failed"}
 
@@ -489,8 +492,27 @@ class JobProcessor:
         # whole run — a job sharing the host must not inherit another job's voice.
         # RunPod has no LoRA endpoints, hence no base_url to set one on.
         async with active_voice(None if remote else client.base_url, await resolve_weights(job)):
-            task_id = await asyncio.to_thread(partial(client.submit_task, **self._build_submit_kwargs(params)))
-            result = await self._poll_until_complete(client, task_id, poll_interval=poll_interval, timeout=timeout)
+            submit_call = partial(client.submit_task, **self._build_submit_kwargs(params))
+            if remote:
+                # Shielded: a shutdown during the submit can't stop the request already in flight, so it is let
+                # finish, and a job RunPod accepted is cancelled rather than left running unwatched. A local
+                # submit is not shielded: one that hasn't started yet is dropped with the job, as before.
+                submit = asyncio.ensure_future(asyncio.to_thread(submit_call))
+                try:
+                    task_id = await asyncio.shield(submit)
+                except asyncio.CancelledError:
+                    await self._cancel_submitted(client, submit)
+                    raise
+            else:
+                task_id = await asyncio.to_thread(submit_call)
+            try:
+                result = await self._poll_until_complete(client, task_id, poll_interval=poll_interval, timeout=timeout)
+            except BaseException:
+                # Given up on (timeout, a status error, shutdown): the job may still be queued at RunPod. Cancel it,
+                # or it can start later, spend GPU time, and produce a song for a job already failed and refunded.
+                if remote:
+                    await self._cancel_remote(client, task_id)
+                raise
         if result.get("status") == "failed":
             raise JobProcessingError(result.get("error") or f"{backend} generation failed")
 
@@ -500,6 +522,32 @@ class JobProcessor:
 
         clip_ids = await self._store_clips(job, params, client, audio_urls)
         return {"clip_ids": clip_ids}
+
+    @classmethod
+    async def _cancel_submitted(cls, client: RunPodClient, submit: asyncio.Future) -> None:
+        """On shutdown during a submit: wait (briefly) for RunPod's answer, and cancel the job if it was accepted."""
+        try:
+            task_id = await asyncio.wait_for(submit, _SUBMIT_GRACE_SECONDS)
+        except asyncio.TimeoutError:
+            logger.error("RunPod submit still unanswered at shutdown: a job it accepts will run unwatched")
+            return
+        except Exception:
+            return  # the submit failed: there is no job to cancel
+        await cls._cancel_remote(client, task_id)
+
+    @staticmethod
+    async def _cancel_remote(client: RunPodClient, task_id: str) -> None:
+        """Cancel a RunPod job the API has stopped waiting for. A failed cancel is logged loudly, never raised:
+        the job's own failure is what the caller reports.
+
+        On shutdown this holds ``stop()`` up on purpose, for at most the cancel request's own timeout (10 s), plus up
+        to ``_SUBMIT_GRACE_SECONDS`` when the shutdown came mid-submit: an uncancelled job would spend GPU time on a
+        song that has already been failed and refunded."""
+        try:
+            await asyncio.to_thread(client.cancel, task_id)
+            logger.info("Cancelled RunPod job %s after the API stopped waiting for it", task_id)
+        except Exception:
+            logger.exception("Could not cancel RunPod job %s: it may still run and use GPU time", task_id)
 
     async def _poll_until_complete(
         self,

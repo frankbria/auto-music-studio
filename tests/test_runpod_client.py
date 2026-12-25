@@ -204,6 +204,31 @@ class TestQueryResult:
         assert exc.value.is_timeout is True
 
 
+class TestCancel:
+    def test_posts_to_the_jobs_cancel_url_with_the_key(self):
+        with patch("acemusic.runpod_client.httpx.post", return_value=_ok({"status": "CANCELLED"})) as mock_post:
+            assert _client().cancel("job-9") is None
+        assert mock_post.call_args.args[0] == f"https://api.runpod.ai/v2/{ENDPOINT}/cancel/job-9"
+        assert mock_post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {API_KEY}"
+
+    def test_a_job_already_done_is_fine(self):
+        # RunPod answers a cancel for a finished job with HTTP 200.
+        resp = _ok({"message": "job is already done", "status": "FAILED"})
+        with patch("acemusic.runpod_client.httpx.post", return_value=resp):
+            _client().cancel("job-9")
+
+    def test_an_http_error_raises_runpod_error(self):
+        with patch("acemusic.runpod_client.httpx.post", return_value=_err(404, text="not found")):
+            with pytest.raises(RunPodError, match="cancel failed: 404"):
+                _client().cancel("job-9")
+
+    def test_a_connection_failure_raises_runpod_error(self):
+        with patch("acemusic.runpod_client.httpx.post", side_effect=httpx.ConnectError("down")):
+            with pytest.raises(RunPodError) as err:
+                _client().cancel("job-9")
+        assert err.value.is_connection
+
+
 class TestDownloadAudio:
     def test_returns_bytes(self):
         resp = _ok({}, content=b"WAV-BYTES")

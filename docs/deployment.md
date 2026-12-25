@@ -197,11 +197,15 @@ A song on RunPod passes three limits, and each must be longer than the one befor
    answers, and the worker then checks `/health` that the model and the configured language model are loaded. Loading
    the image onto the machine (3-5 minutes on a machine that hasn't run it recently) happens before the container
    starts, so no limit here covers it.
-2. The endpoint's own execution timeout (600 s in the setup checklist) stops a job that runs on, and RunPod reports it
-   as timed out.
-3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 900 s) before failing the job itself.
+2. The endpoint's own execution timeout (900 s) stops a job that runs on, and RunPod reports it as timed out. It
+   counts from when a worker takes the job, so it doesn't include waiting in RunPod's queue for a free GPU.
+3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 1200 s) from submission, queue included,
+   then fails the job itself and **cancels it at RunPod**, so a job still queued there never starts later for a
+   song that has already failed and been refunded. If the cancel fails, the API logs "Could not cancel RunPod job".
 
-Keep the API's wait above the endpoint's limit, and the endpoint's limit above the model load plus a song. Lowering one
+Keep the endpoint's limit above the model load plus a song (900 s against 480 s plus a minute or two), and the API's
+wait above the endpoint's limit plus time in RunPod's queue: 1200 s leaves about five minutes for a GPU to come free and
+the image to load. Lowering one
 without the others fails songs that would have finished: the API gives up while the worker is still working, and the
 GPU time is billed anyway.
 
