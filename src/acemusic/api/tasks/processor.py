@@ -490,7 +490,14 @@ class JobProcessor:
         # RunPod has no LoRA endpoints, hence no base_url to set one on.
         async with active_voice(None if remote else client.base_url, await resolve_weights(job)):
             task_id = await asyncio.to_thread(partial(client.submit_task, **self._build_submit_kwargs(params)))
-            result = await self._poll_until_complete(client, task_id, poll_interval=poll_interval, timeout=timeout)
+            try:
+                result = await self._poll_until_complete(client, task_id, poll_interval=poll_interval, timeout=timeout)
+            except BaseException:
+                # Given up on (timeout, a status error, shutdown): the job may still be queued at RunPod. Cancel it,
+                # or it can start later, spend GPU time, and produce a song for a job already failed and refunded.
+                if remote:
+                    await self._cancel_remote(client, task_id)
+                raise
         if result.get("status") == "failed":
             raise JobProcessingError(result.get("error") or f"{backend} generation failed")
 
@@ -500,6 +507,16 @@ class JobProcessor:
 
         clip_ids = await self._store_clips(job, params, client, audio_urls)
         return {"clip_ids": clip_ids}
+
+    @staticmethod
+    async def _cancel_remote(client: RunPodClient, task_id: str) -> None:
+        """Cancel a RunPod job the API has stopped waiting for. A failed cancel is logged loudly, never raised:
+        the job's own failure is what the caller reports."""
+        try:
+            await asyncio.to_thread(client.cancel, task_id)
+            logger.info("Cancelled RunPod job %s after the API stopped waiting for it", task_id)
+        except Exception:
+            logger.exception("Could not cancel RunPod job %s: it may still run and use GPU time", task_id)
 
     async def _poll_until_complete(
         self,

@@ -194,9 +194,11 @@ A song on RunPod passes three limits, and each must be longer than the one befor
 
 1. The worker waits up to `ACESTEP_STARTUP_TIMEOUT` (endpoint env, default 300 s) for ACE-Step to load the model on a
    cold start.
-2. The endpoint's own execution timeout (600 s in the setup checklist) stops a job that runs on, and RunPod reports it
-   as timed out.
-3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 900 s) before failing the job itself.
+2. The endpoint's own execution timeout (900 s) stops a job that runs on, and RunPod reports it as timed out. It
+   counts from when a worker takes the job, so it doesn't include waiting in RunPod's queue for a free GPU.
+3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 1200 s) from submission, queue included,
+   then fails the job itself and **cancels it at RunPod**, so a job still queued there never starts later for a
+   song that has already failed and been refunded. If the cancel fails, the API logs "Could not cancel RunPod job".
 
 Keep the API's wait above the endpoint's limit, and the endpoint's limit above the model load plus a song. Lowering one
 without the others fails songs that would have finished: the API gives up while the worker is still working, and the
