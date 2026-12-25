@@ -28,6 +28,7 @@ import httpx
 
 from acemusic import _http
 from acemusic.constants import ace_step_model_name
+from acemusic.engine_request import release_task_fields
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +242,7 @@ def _release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
     params["batch_size"] = params.pop("num_clips", None) or params.get("batch_size") or 2
     if params.get("model"):
         params["model"] = ace_step_model_name(params["model"])
-    return params
+    return release_task_fields(params)
 
 
 def _extract_audio_urls(output: Any) -> list[str]:

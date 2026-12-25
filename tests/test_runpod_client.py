@@ -92,7 +92,17 @@ class TestSubmit:
         with patch("acemusic.runpod_client.httpx.post", return_value=resp) as mock_post:
             assert _client().submit_task(prompt="x", format="flac", model="xl-turbo") == "job-7"
         assert mock_post.call_args.kwargs["json"] == {
-            "input": {"prompt": "x", "audio_format": "flac", "batch_size": 2, "model": "acestep-v15-xl-turbo"}
+            "input": {
+                "prompt": "x",
+                "audio_format": "flac",
+                "batch_size": 2,
+                "model": "acestep-v15-xl-turbo",
+                # No lyrics and not instrumental: the worker asks ACE-Step for lyrics first, and the
+                # song gets an explicit length (engine_request.py).
+                "write_lyrics": True,
+                "audio_duration": 120.0,
+                "lm_temperature": 1.0,
+            }
         }
 
     def test_submit_task_defaults_to_wav_and_two_versions(self):
@@ -100,7 +110,8 @@ class TestSubmit:
         resp = _ok({"id": "job-8"})
         with patch("acemusic.runpod_client.httpx.post", return_value=resp) as mock_post:
             _client().submit_task(prompt="x")
-        assert mock_post.call_args.kwargs["json"] == {"input": {"prompt": "x", "audio_format": "wav", "batch_size": 2}}
+        sent = mock_post.call_args.kwargs["json"]["input"]
+        assert (sent["audio_format"], sent["batch_size"]) == ("wav", 2)
 
     def test_connection_timeout_raises_connection_error_with_flag(self):
         with patch("acemusic.runpod_client.httpx.post", side_effect=httpx.ReadTimeout("slow")):

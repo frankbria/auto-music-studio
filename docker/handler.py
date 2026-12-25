@@ -516,12 +516,51 @@ def handler(event: dict) -> dict:
 
     input_data = (event or {}).get("input") or {}
     try:
+        input_data = _write_lyrics_if_asked(input_data)
         task_id = _submit_task(input_data)
         return _poll_until_complete(task_id)
     except HandlerError as exc:
         return _failure(str(exc))
     except httpx.HTTPError as exc:
         return _failure(f"ACE-Step request failed: {exc}")
+
+
+# create_sample runs ACE-Step's language model in the request, so it answers only when the
+# lyrics are written: give it far longer than a status poll.
+_CREATE_SAMPLE_TIMEOUT = 300.0
+
+
+def _write_lyrics_if_asked(input_data: dict) -> dict:
+    """Write lyrics first when the platform asks (``write_lyrics``), keeping the song's length.
+
+    The platform (acemusic.engine_request) sets ``write_lyrics`` for a song with vocals and
+    no lyrics. ACE-Step's own sample mode would also choose the song's length (up to 600 s),
+    so the lyrics come from ``/v1/create_sample`` and the song is then made with the length
+    the platform sent. A failure here fails the job: a song asked to have vocals must not
+    quietly come out instrumental.
+    """
+    if not input_data.get("write_lyrics"):
+        return input_data
+    task_input = {key: value for key, value in input_data.items() if key != "write_lyrics"}
+    body = {"query": task_input.get("prompt", ""), "instrumental": False}
+    for field, sample_field in (("vocal_language", "vocal_language"), ("lm_temperature", "temperature")):
+        if task_input.get(field) is not None:
+            body[sample_field] = task_input[field]
+    response = httpx.post(
+        f"{API_BASE_URL}/v1/create_sample", json=body, headers=_local_headers(), timeout=_CREATE_SAMPLE_TIMEOUT
+    )
+    response.raise_for_status()
+    try:
+        outer = response.json()
+    except ValueError as exc:
+        raise HandlerError("ACE-Step could not write lyrics: unreadable create_sample answer") from exc
+    data = outer.get("data") if isinstance(outer, dict) else None
+    lyrics = (data or {}).get("lyrics") if isinstance(data, dict) else None
+    if not isinstance(lyrics, str) or not lyrics.strip():
+        error = outer.get("error") if isinstance(outer, dict) else None
+        raise HandlerError(f"ACE-Step could not write lyrics: {error or 'no lyrics returned'}")
+    task_input["lyrics"] = lyrics
+    return task_input
 
 
 def _submit_task(input_data: dict) -> str:
