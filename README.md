@@ -32,6 +32,11 @@
 
 </div>
 
+> **On automusicstudio.com today:** song making is coming soon. The hosted service has no song engine live
+> yet, so it says "Song making is coming soon" and charges nothing, and upgrades and credit top-ups are paused
+> until it is. This README describes the code on `main`. To make songs now, [run it yourself](#run-it-yourself)
+> with your own ACE-Step server.
+
 ---
 
 ## One studio, from idea to listeners
@@ -76,6 +81,9 @@ A first take is a starting point. Keep the parts you love and redo the rest.
 - **Stems and MIDI**: split a track into vocals, drums, bass and other, or pull melody, chords, drums and bass out as MIDI.
 
 <img src="docs/readme/editor.gif" alt="Setting up an edit on a song" width="100%">
+
+<sub>Recorded with the editing tools switched on, as a self-hosted install can run them. On `main` and the
+hosted service, Replace section and the other editing tools show "Coming soon".</sub>
 
 ## Arrange in the Studio
 
@@ -137,7 +145,8 @@ acemusic export 42 --format flac
 
 ## Plans
 
-Start free. Upgrade when your music needs more.
+Start free. Upgrade when your music needs more. On the hosted service, upgrades and top-ups are paused until
+song making is live (`ACEMUSIC_API_SALES_PAUSED`); existing subscriptions and the billing portal keep working.
 
 | | **Free** | **Pro** | **Enterprise** |
 | --- | :---: | :---: | :---: |
@@ -156,7 +165,7 @@ Start free. Upgrade when your music needs more.
 | Rate limits | Standard | 3× | 10× |
 | Priority job queue | | | ✓ |
 
-Need more credits mid-month? Any plan can buy a top-up: **50 credits for $5**, **100 for $9** or
+Need more credits mid-month? While sales are open, any plan can buy a top-up: **50 credits for $5**, **100 for $9** or
 **250 for $20**. Prices in USD.
 
 <p align="center"><a href="https://www.automusicstudio.com"><b>Start free at automusicstudio.com →</b></a></p>
