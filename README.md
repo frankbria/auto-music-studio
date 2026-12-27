@@ -32,6 +32,11 @@
 
 </div>
 
+> **On automusicstudio.com today:** song making is coming soon. The hosted service has no song engine live
+> yet, so it says "Song making is coming soon" and charges nothing, and upgrades and credit top-ups are paused
+> until it is. This README describes the code on `main`. To make songs now, [run it yourself](#run-it-yourself)
+> with your own ACE-Step server.
+
 ---
 
 ## One studio, from idea to listeners
@@ -42,12 +47,12 @@ first take into a finished song, and getting that song in front of people.
 | | |
 | --- | --- |
 | 🎼 **Create** | Full songs from a sentence, with your own lyrics, BPM, key and length. Loops and one-shots for producers. |
-| ✂️ **Shape** | Extend, repaint a section, add a vocal, cover it in another genre, mash two songs together, split stems. |
+| ✂️ **Shape** | Split stems and pull out MIDI. Extend, repaint, add a vocal, cover and mashup are coming soon in the web app. |
 | 🎛️ **Arrange** | A multi-track studio in the browser, with mixdown and export straight into your DAW. |
-| 🎚️ **Master** | Professional AI mastering through Bakuage, or a one-click loudness remaster. |
-| 🚀 **Release** | AI cover art, release metadata, publishing to SoundCloud, and guided prep for DistroKid, TuneCore and LANDR. |
+| 🎚️ **Master** | Hosted mastering (Dolby, LANDR or Bakuage, whichever the server has keys for), or a one-click loudness remaster. |
+| 🚀 **Release** | Cover art, release metadata, publishing to SoundCloud, and guided prep for DistroKid, TuneCore and LANDR. |
 | 🎬 **Video** | Music videos in six visual styles, up to 4K, with lyric sync. |
-| 🎤 **Your voice** | Train a custom voice model and hear your songs sung in it. |
+| 🎤 **Your voice** | Coming soon: train a custom voice model and hear your songs sung in it. |
 | 🔌 **Everywhere** | The web app and a VST3/AU plugin inside your DAW share one account; a command-line tool runs against your own ACE-Step server. |
 
 ---
@@ -58,12 +63,16 @@ Write what you hear in your head. Simple mode takes one sentence; Advanced mode 
 tempo, key, seed and model choice; Sounds mode makes loops and one-shots for your own productions.
 A generation that fails refunds its credits.
 
-Generation runs on **ACE-Step 1.5**, an open music model you can run on your own GPU, with ElevenLabs
-available as a cloud backend for composition plans and short samples.
+Generation runs on **ACE-Step 1.5**, an open music model you can run on your own GPU or on serverless GPUs.
 
 ## Shape every section
 
-A first take is a starting point. Keep the parts you love and redo the rest:
+A first take is a starting point. Keep the parts you love and redo the rest.
+
+> **Coming soon in the web app:** extend, full song, repaint and replace, cover, add vocal and mashup (and custom
+> voices) need the ACE-Step engine on the same host as the API. On `main` they are switched off, and the app shows
+> them as "Coming soon" and refuses them before charging. Stems and MIDI work today. Self-hosters can switch them on:
+> see [Run it yourself](#run-it-yourself). The `acemusic` CLI runs them against your own ACE-Step server.
 
 - **Extend** a clip from its end or any timestamp, and **Full song** grows a short idea into a complete
   intro → verse → chorus → bridge → outro arrangement.
@@ -72,6 +81,9 @@ A first take is a starting point. Keep the parts you love and redo the rest:
 - **Stems and MIDI**: split a track into vocals, drums, bass and other, or pull melody, chords, drums and bass out as MIDI.
 
 <img src="docs/readme/editor.gif" alt="Setting up an edit on a song" width="100%">
+
+<sub>Recorded with the editing tools switched on, as a self-hosted install can run them. On `main` and the
+hosted service, Replace section and the other editing tools show "Coming soon".</sub>
 
 ## Arrange in the Studio
 
@@ -82,8 +94,8 @@ Mix it down to WAV, FLAC or MP3, or export a DAW bundle with every track as a se
 
 ## Master it, release it
 
-Send a finished song to **Bakuage** for AI mastering to a professional loudness target, or run a quick
-loudness remaster in place. Generate cover art options, fill in the release metadata, and publish to
+Send a finished song to hosted mastering (**Dolby**, **LANDR** or **Bakuage**, tried in that order among those the server has keys for), or run a quick
+loudness remaster in place. Upload cover art or reuse the song's own (AI cover art is coming soon), fill in the release metadata, and publish to
 **SoundCloud** directly, or download a ready-to-submit bundle for **DistroKid**, **TuneCore** or **LANDR**.
 Distribution status is tracked for you.
 
@@ -111,12 +123,14 @@ likes and shares, and Staff Picks highlight hand-picked favourites. Playlists, a
 The **Auto Music Studio plugin** (VST3 on Windows, macOS and Linux; AU on macOS) puts generation inside
 your session. It follows the host tempo, generates to fit your selection, takes MIDI and sidechain audio
 as input, builds a track layer by layer, and lets you drag results straight onto a track. Sign in to sync
-clips with your workspace and sing in your own custom voice.
+clips with your workspace (custom voices are coming soon).
 
 ## From the terminal
 
 The `acemusic` CLI talks straight to your ACE-Step server: generate, extend, repaint, cover, mash up,
-split stems, manage workspaces and export, from a script or a headless box.
+split stems, manage workspaces and export, from a script or a headless box. Install it from a clone with
+`uv sync` and run it as `uv run acemusic`. Point it at your server with `ACEMUSIC_BASE_URL`, and set
+`ELEVENLABS_API_KEY` to use ElevenLabs as a second backend (composition plans, and a fallback for `generate`).
 
 <img src="docs/readme/cli.gif" alt="Running acemusic health and acemusic generate in a terminal" width="100%">
 
@@ -131,25 +145,27 @@ acemusic export 42 --format flac
 
 ## Plans
 
-Start free. Upgrade when your music needs more.
+Start free. Upgrade when your music needs more. On the hosted service, upgrades and top-ups are paused until
+song making is live (`ACEMUSIC_API_SALES_PAUSED`); existing subscriptions and the billing portal keep working.
 
 | | **Free** | **Pro** | **Enterprise** |
 | --- | :---: | :---: | :---: |
 | **Price** | $0 | **$24**/month<br>or $228/year | **$99**/month<br>or $998/year |
 | **Credits every month** | 10 | 500 | 2,500 |
 | Song and sound generation | ✓ | ✓ | ✓ |
-| Extend, cover, repaint, mashup, add vocal | ✓ | ✓ | ✓ |
+| Extend, cover, repaint, mashup, add vocal (coming soon) | ✓ | ✓ | ✓ |
 | Studio | View only | Full editing and mixdown | Full editing and mixdown |
 | Convert and export to WAV / FLAC | | ✓ | ✓ |
 | Stem separation and MIDI extraction | | ✓ | ✓ |
 | Mastering | | ✓ | ✓ |
 | Distribution and SoundCloud publishing | | ✓ | ✓ |
-| Custom voice models | | ✓ | ✓ |
+| Custom voice models (coming soon) | | ✓ | ✓ |
+| XL models (coming soon) | | ✓ | ✓ |
 | Music video | 720p, watermarked | Up to 1080p | Up to **4K** |
 | Rate limits | Standard | 3× | 10× |
 | Priority job queue | | | ✓ |
 
-Need more credits mid-month? Any plan can buy a top-up: **50 credits for $5**, **100 for $9** or
+Need more credits mid-month? While sales are open, any plan can buy a top-up: **50 credits for $5**, **100 for $9** or
 **250 for $20**. Prices in USD.
 
 <p align="center"><a href="https://www.automusicstudio.com"><b>Start free at automusicstudio.com →</b></a></p>
@@ -159,8 +175,9 @@ Need more credits mid-month? Any plan can buy a top-up: **50 credits for $5**, *
 ## Built to be trusted
 
 - **Your music is yours.** Songs are private until you publish them, and you choose who sees each one: private, unlisted or public.
-- **Safe by default.** Every prompt, style and lyric is screened before generation, so a blocked request is never charged,
-  and titles and release metadata are screened before anything is published. Listeners can report content, and a
+- **Content screening.** Prompts, styles and lyrics are checked against an admin-editable list of blocked and flagged
+  phrases (English) before any credit is charged. Blocked requests aren't generated or charged; flagged ones generate
+  and go to review. Titles and release metadata are checked before anything is published. Listeners can report content, and a
   removal, content warning or video takedown can be appealed.
 - **Fair billing.** Failed jobs refund their credits automatically, and the usage dashboard shows where every credit went.
 - **Open foundations.** Generation runs on the open ACE-Step model, on your own GPU or on serverless GPUs through RunPod.
@@ -178,8 +195,15 @@ docker compose --env-file .env.docker up --build
 ```
 
 The web app is at <http://localhost:3000> and the API at <http://localhost:8000> (Swagger at `/docs`).
-Point it at an ACE-Step server for generation; [model-deployment.md](model-deployment.md) covers a local
-GPU and RunPod.
+Before anyone can use it, fill in `.env.docker`:
+- **Sign-in:** Google or Discord OAuth credentials, or a Resend key and sender address for email codes
+  (`ACEMUSIC_API_RESEND_API_KEY`, `ACEMUSIC_API_EMAIL_FROM`). Without one of these, nobody can sign in.
+- **Generation:** an ACE-Step server, local (`ACEMUSIC_API_LOCAL_URL`) or on RunPod. See
+  [model-deployment.md](model-deployment.md).
+- **Editing tools and custom voices:** off by default. They need ACE-Step on the same host, plus
+  `ACEMUSIC_API_EDITING_TOOLS_ENABLED=true` and `EDITING_TOOLS_COMING_SOON = false` in `web/lib/coming-soon.ts`.
+
+New accounts start on the Free plan. Upgrades need your own Stripe keys and prices.
 
 ### How it fits together
 
@@ -189,10 +213,10 @@ flowchart LR
     Plugin["DAW plugin<br/>VST3 / AU"] --> API
     Plugin --> ACE
     CLI["acemusic CLI"] --> ACE
+    CLI --> Cloud["ElevenLabs"]
     API["Platform API<br/>FastAPI + MongoDB"] --> Jobs["Job queue"]
     Jobs --> ACE["ACE-Step 1.5<br/>local GPU or RunPod"]
-    Jobs --> Cloud["ElevenLabs"]
-    Jobs --> Master["Mastering<br/>Bakuage"]
+    Jobs --> Master["Mastering<br/>Dolby · LANDR · Bakuage"]
     API --> SC["SoundCloud"]
 ```
 
