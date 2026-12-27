@@ -6,27 +6,34 @@ Off unless ``ACEMUSIC_API_FREE_CREDIT_RULES_ENABLED`` is on. While on:
 * A new account starts without the free monthly credits, and isn't topped up to them each
   month, when its address read canonically (:func:`canonical_email`) already has an account,
   or when its network has already opened :data:`NEW_ACCOUNTS_PER_IP_PER_DAY` new accounts
-  that day. It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
+  that UTC day. It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
 
 Signing in to an existing account is never affected. Every new account stores its canonical
 address whether or not the rules are on, so turning them on later also sees accounts opened before.
 
-shortcut: the per-network count is in memory, like the other per-IP limits: a restart resets it,
-and each API worker counts alone. Two sign-ups racing on one canonical address can both get the credits.
+The per-network count is stored (``models.signup_network_count``) under a keyed hash of the network and
+the day, so it survives a deploy and every API worker shares it; the address itself is never stored.
+
+shortcut: two sign-ups racing on one canonical address can both get the credits.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from functools import cache
 from pathlib import Path
 
 from fastapi import Request
+from pymongo import ReturnDocument
 
+from ..models.signup_network_count import SignupNetworkCount
 from ..models.user import User
 from ..settings import ApiSettings
-from ..utils.rate_limit import FixedWindowRateLimiter, _is_trusted, client_key
+from ..utils.rate_limit import _is_trusted, client_key
 from . import tiers
 
 logger = logging.getLogger(__name__)
@@ -82,13 +89,44 @@ def is_throwaway(email: str) -> bool:
     return any(".".join(parts[i:]) in listed for i in range(len(parts) - 1))
 
 
-@dataclass(frozen=True)
+#: Keeps these keys apart from every other HMAC made with the same secret (the sign-in codes use their own label).
+_NETWORK_HMAC_DOMAIN = b"acemusic-signup-network\x00"
+#: How long after the UTC day ends its documents stay before the TTL index deletes them.
+_EXPIRY_GRACE = timedelta(hours=1)
+
+
+@dataclass(frozen=True, repr=False)
 class SignupRules:
     """What a sign-in that may open an account needs to apply the rules."""
 
     #: The client's IP, or None when it can't be told apart from the proxy's (the network rule is then skipped).
     ip_key: str | None
-    ip_limiter: FixedWindowRateLimiter
+    #: The server secret the network key is made with (``ACEMUSIC_API_JWT_SECRET_KEY``).
+    secret: str
+
+    def __repr__(self) -> str:  # never show the secret or the address in a log or traceback
+        return f"SignupRules(network_rule={'on' if self.ip_key else 'skipped'})"
+
+
+def network_key(ip: str, day: str, secret: str) -> str:
+    """The keyed hash a network's count for ``day`` (YYYY-MM-DD, UTC) is stored under."""
+    if not secret:
+        raise RuntimeError("ACEMUSIC_API_JWT_SECRET_KEY is not set; cannot key the per-network count.")
+    message = _NETWORK_HMAC_DOMAIN + ip.encode("utf-8") + b"\x00" + day.encode("ascii")
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+async def count_new_account(ip: str, secret: str, now: datetime | None = None) -> int:
+    """Count one new account for ``ip`` today (UTC), atomically, and return that day's count including it."""
+    now = now or datetime.now(timezone.utc)
+    day_start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    doc = await SignupNetworkCount.get_pymongo_collection().find_one_and_update(
+        {"key": network_key(ip, day_start.strftime("%Y-%m-%d"), secret)},
+        {"$inc": {"count": 1}, "$setOnInsert": {"expire_at": day_start + timedelta(days=1) + _EXPIRY_GRACE}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return int(doc["count"])
 
 
 def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
@@ -108,7 +146,7 @@ def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
         # The proxy didn't forward the visitor's IP: the same shared count. Skip that rule, loudly.
         logger.warning("Free-credit rules: no client IP was forwarded, so the per-network limit is skipped")
         key = None
-    return SignupRules(ip_key=key, ip_limiter=request.app.state.new_account_ip_limiter)
+    return SignupRules(ip_key=key, secret=settings.jwt_secret_key)
 
 
 async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | None:
@@ -116,7 +154,9 @@ async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | No
     if rules is None:
         return None
     # Every new account counts against its network, including one refused for its address.
-    within_network_limit = rules.ip_key is None or rules.ip_limiter.allow(rules.ip_key)
+    within_network_limit = (
+        rules.ip_key is None or await count_new_account(rules.ip_key, rules.secret) <= NEW_ACCOUNTS_PER_IP_PER_DAY
+    )
     # Accounts opened before canonical addresses were stored match on their address, when it is already canonical.
     existing = await User.find_one({"$or": [{"canonical_email": canonical}, {"email": canonical}]})
     if existing is not None:

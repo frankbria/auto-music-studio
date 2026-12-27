@@ -23,6 +23,7 @@ from .refresh_token import RefreshToken
 from .release import Release, ReleaseStatus
 from .screening import ScreeningRulesDocument
 from .signin_code import SigninCode
+from .signup_network_count import SignupNetworkCount
 from .soundcloud_connection import SoundCloudConnection
 from .soundcloud_unshare import SoundCloudUnshare
 from .user import OAuthIdentity, User
@@ -56,6 +57,7 @@ ALL_MODELS = [
     ClipEngagement,
     FeatureFlagSetting,
     SigninCode,
+    SignupNetworkCount,
 ]
 
 __all__ = [
@@ -97,5 +99,6 @@ __all__ = [
     "Video",
     "ScreeningRulesDocument",
     "SigninCode",
+    "SignupNetworkCount",
     "ALL_MODELS",
 ]

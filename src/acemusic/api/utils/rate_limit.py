@@ -50,10 +50,6 @@ class FixedWindowRateLimiter:
                 headers={"Retry-After": str(retry_after)},
             )
 
-    def allow(self, key: str) -> bool:
-        """Record one hit for ``key`` and say whether it was within the limit (a hit over it is not recorded)."""
-        return self._take(key, 1) is None
-
     def _take(self, key: str, weight: int) -> int | None:
         """Record ``weight`` hits unless that would exceed the limit; then return the seconds until the window resets."""
         now = time.monotonic()
