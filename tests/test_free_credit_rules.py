@@ -86,9 +86,15 @@ class TestNetworkKey:
         with pytest.raises(RuntimeError):
             free_credits.network_key("203.0.113.7", "2026-12-27", "")
 
-    def test_the_rules_never_show_the_secret_or_the_address(self):
-        text = repr(free_credits.SignupRules(ip_key="203.0.113.7", secret=self.SECRET))
+    def test_the_rules_carry_neither_the_secret_nor_the_address(self):
+        text = repr(free_credits.SignupRules(slot=free_credits.network_slot("203.0.113.7", self.SECRET)))
         assert self.SECRET not in text and "203.0.113.7" not in text
+
+    def test_a_slot_is_the_day_of_the_request_and_expires_an_hour_after_it(self):
+        late = datetime(2027, 3, 4, 23, 59, 59, tzinfo=timezone.utc)
+        slot = free_credits.network_slot("203.0.113.7", self.SECRET, late)
+        assert slot.key == free_credits.network_key("203.0.113.7", "2027-03-04", self.SECRET)
+        assert slot.expire_at == datetime(2027, 3, 5, 1, 0, tzinfo=timezone.utc)
 
 
 def _request(app, peer: str, forwarded: str | None = None) -> Request:
@@ -107,20 +113,28 @@ class TestRulesFor:
     def test_keys_on_the_forwarded_client_ip(self):
         app = self._app(free_credit_rules_enabled=True, trusted_proxies=["10.0.0.5"])
         rules = free_credits.rules_for(_request(app, "10.0.0.5", "198.51.100.9"), app.state.settings)
-        assert rules is not None and rules.ip_key == "198.51.100.9"
+        assert rules is not None and rules.slot is not None
+        assert rules.slot.key == free_credits.network_slot("198.51.100.9", "x" * 40).key
 
     def test_skips_the_network_rule_when_no_trusted_proxy_is_configured(self, caplog):
         # Every sign-up arrives from the web app's proxy: counting by its address would refuse everyone.
         app = self._app(free_credit_rules_enabled=True)
         rules = free_credits.rules_for(_request(app, "172.18.0.4"), app.state.settings)
-        assert rules is not None and rules.ip_key is None
+        assert rules is not None and rules.slot is None
         assert "TRUSTED_PROXIES is not set" in caplog.text
 
     def test_skips_the_network_rule_when_no_client_ip_was_forwarded(self, caplog):
         app = self._app(free_credit_rules_enabled=True, trusted_proxies=["10.0.0.5"])
         rules = free_credits.rules_for(_request(app, "10.0.0.5"), app.state.settings)
-        assert rules is not None and rules.ip_key is None
+        assert rules is not None and rules.slot is None
         assert "per-network limit is skipped" in caplog.text
+
+    def test_skips_the_network_rule_when_no_server_secret_is_set(self, caplog):
+        app = self._app(free_credit_rules_enabled=True, trusted_proxies=["10.0.0.5"])
+        no_secret = app.state.settings.model_copy(update={"jwt_secret_key": None})
+        rules = free_credits.rules_for(_request(app, "10.0.0.5", "198.51.100.9"), no_secret)
+        assert rules is not None and rules.slot is None
+        assert "JWT_SECRET_KEY is not set" in caplog.text
 
 
 _OPEN = {
@@ -294,9 +308,13 @@ class TestStoredNetworkCount:
         today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         return today + timedelta(days=3)
 
+    @staticmethod
+    def _slot(when: datetime | None = None) -> free_credits.NetworkSlot:
+        return free_credits.network_slot("203.0.113.7", "s" * 40, when)
+
     async def test_it_expires_an_hour_after_the_utc_day_ends(self, mongo_db):
         day = self._future_day()
-        await free_credits.count_new_account("203.0.113.7", "s" * 40, day + timedelta(hours=23, minutes=30))
+        await free_credits.count_new_account(self._slot(day + timedelta(hours=23, minutes=30)))
         doc = await SignupNetworkCount.get_pymongo_collection().find_one({})
         assert doc["expire_at"].replace(tzinfo=timezone.utc) == day + timedelta(days=1, hours=1)
         indexes = await SignupNetworkCount.get_pymongo_collection().index_information()
@@ -305,9 +323,9 @@ class TestStoredNetworkCount:
 
     async def test_each_utc_day_counts_separately(self, mongo_db):
         late = self._future_day() + timedelta(hours=23, minutes=59)
-        counts = [await free_credits.count_new_account("203.0.113.7", "s" * 40, late) for _ in range(3)]
+        counts = [await free_credits.count_new_account(self._slot(late)) for _ in range(3)]
         assert counts == [1, 2, 3]
-        assert await free_credits.count_new_account("203.0.113.7", "s" * 40, late + timedelta(minutes=2)) == 1
+        assert await free_credits.count_new_account(self._slot(late + timedelta(minutes=2))) == 1
 
     async def test_a_sign_up_that_loses_the_insert_race_gives_its_slot_back(self, mongo_db, monkeypatch):
         # A concurrent first sign-in for the same address saves its account between this attempt's lookup and its
@@ -321,18 +339,26 @@ class TestStoredNetworkCount:
             return None if len(lookups) == 1 else await real_find(email)
 
         monkeypatch.setattr(user_service, "_find_by_email", find_after_the_race)
-        rules = free_credits.SignupRules(ip_key="203.0.113.7", secret="s" * 40)
+        rules = free_credits.SignupRules(slot=self._slot())
         user = await user_service.get_or_create_email_user("raced@example.com", signup_rules=rules)
         assert user.id == existing.id
         doc = await SignupNetworkCount.get_pymongo_collection().find_one({})
         assert doc["count"] == 0
 
     async def test_giving_back_a_slot_never_goes_below_zero_or_raises(self, mongo_db):
-        rules = free_credits.SignupRules(ip_key="203.0.113.7", secret="s" * 40)
-        await free_credits.release_network_slot(rules)  # nothing counted today: no document, no error
+        await free_credits.release_network_slot(free_credits.SignupRules(slot=self._slot()))  # nothing counted
         assert await SignupNetworkCount.get_pymongo_collection().count_documents({}) == 0
         await free_credits.release_network_slot(None)
-        await free_credits.release_network_slot(free_credits.SignupRules(ip_key=None, secret="s" * 40))
+        await free_credits.release_network_slot(free_credits.SignupRules(slot=None))
+
+    async def test_a_failed_address_lookup_uses_no_slot(self, mongo_db, monkeypatch):
+        async def lookup_fails(*args, **kwargs):
+            raise RuntimeError("database read failed")
+
+        monkeypatch.setattr(User, "find_one", lookup_fails)
+        with pytest.raises(RuntimeError):
+            await free_credits.withheld_reason("someone@example.com", free_credits.SignupRules(slot=self._slot()))
+        assert await SignupNetworkCount.get_pymongo_collection().count_documents({}) == 0
 
     async def test_signing_in_again_adds_nothing_to_the_count(self, app, outbox):  # noqa: F811
         await _sign_in(app, outbox, "person0@example.com")

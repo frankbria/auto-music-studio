@@ -149,9 +149,6 @@ async def get_or_create_email_user(email: str, *, signup_rules: free_credits.Sig
         if existing is None:
             raise
         return existing
-    except Exception:
-        await free_credits.release_network_slot(signup_rules)
-        raise
     return user
 
 
@@ -300,9 +297,6 @@ async def get_or_create_user(
             await _persist_identities(loser_to)
             return await _link_identity(loser_to, provider, oauth_id)
         raise EmailAlreadyRegisteredError(email) from None
-    except Exception:
-        await free_credits.release_network_slot(signup_rules)
-        raise
     return user
 
 

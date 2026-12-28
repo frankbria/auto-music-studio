@@ -14,7 +14,9 @@ address whether or not the rules are on, so turning them on later also sees acco
 The per-network count is stored (``models.signup_network_count``) under a keyed hash of the network and
 the day, so it survives a deploy and every API worker shares it; the address itself is never stored.
 
-shortcut: two sign-ups racing on one canonical address can both get the credits.
+shortcut: two sign-ups racing on one canonical address can both get the credits. An insert that fails
+for any reason other than losing the unique-index race keeps its network slot, since the database may
+have saved the account even though the client saw an error; that errs towards withholding the credits.
 """
 
 from __future__ import annotations
@@ -95,17 +97,21 @@ _NETWORK_HMAC_DOMAIN = b"acemusic-signup-network\x00"
 _EXPIRY_GRACE = timedelta(hours=1)
 
 
-@dataclass(frozen=True, repr=False)
+@dataclass(frozen=True)
+class NetworkSlot:
+    """Where one sign-in's network is counted: the day's keyed hash, and when that day's document expires."""
+
+    key: str
+    expire_at: datetime
+
+
+@dataclass(frozen=True)
 class SignupRules:
     """What a sign-in that may open an account needs to apply the rules."""
 
-    #: The client's IP, or None when it can't be told apart from the proxy's (the network rule is then skipped).
-    ip_key: str | None
-    #: The server secret the network key is made with (``ACEMUSIC_API_JWT_SECRET_KEY``).
-    secret: str
-
-    def __repr__(self) -> str:  # never show the secret or the address in a log or traceback
-        return f"SignupRules(network_rule={'on' if self.ip_key else 'skipped'})"
+    #: The network's slot for the day of this request, or None when the network rule is skipped (the client's IP
+    #: can't be told apart from the proxy's, or no server secret is set). The IP itself goes no further.
+    slot: NetworkSlot | None
 
 
 def network_key(ip: str, day: str, secret: str) -> str:
@@ -116,13 +122,22 @@ def network_key(ip: str, day: str, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
-async def count_new_account(ip: str, secret: str, now: datetime | None = None) -> int:
-    """Count one new account for ``ip`` today (UTC), atomically, and return that day's count including it."""
-    now = now or datetime.now(timezone.utc)
-    day_start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+def network_slot(ip: str, secret: str, now: datetime | None = None) -> NetworkSlot:
+    """The slot ``ip`` is counted in on the UTC day of ``now``; worked out once per request, so a sign-in that
+    runs past midnight counts and gives back the same day's slot."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return NetworkSlot(
+        key=network_key(ip, day_start.strftime("%Y-%m-%d"), secret),
+        expire_at=day_start + timedelta(days=1) + _EXPIRY_GRACE,
+    )
+
+
+async def count_new_account(slot: NetworkSlot) -> int:
+    """Count one new account in ``slot``, atomically, and return that day's count including it."""
     doc = await SignupNetworkCount.get_pymongo_collection().find_one_and_update(
-        {"key": network_key(ip, day_start.strftime("%Y-%m-%d"), secret)},
-        {"$inc": {"count": 1}, "$setOnInsert": {"expire_at": day_start + timedelta(days=1) + _EXPIRY_GRACE}},
+        {"key": slot.key},
+        {"$inc": {"count": 1}, "$setOnInsert": {"expire_at": slot.expire_at}},
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
@@ -130,22 +145,20 @@ async def count_new_account(ip: str, secret: str, now: datetime | None = None) -
 
 
 async def release_network_slot(rules: SignupRules | None) -> None:
-    """Give back the slot :func:`withheld_reason` counted when the account it was for wasn't saved.
+    """Give back the count :func:`withheld_reason` added, when the insert proved no account was opened for it.
 
-    A concurrent first sign-in can win the insert, and the loser then returns that account: without this,
-    one account would use two of its network's slots. Never raises, so it can't hide the insert's own error;
-    a failure here only leaves the count one too high for the rest of the day.
+    Called only when the insert lost the unique-index race to a concurrent first sign-in, which then supplies
+    the account: without this, one account would use two of its network's slots. Never raises, so it can't
+    hide the caller's own outcome; a failure here only leaves the count one too high for the rest of the day.
     """
-    if rules is None or rules.ip_key is None:
+    if rules is None or rules.slot is None:
         return
-    now = datetime.now(timezone.utc)
     try:
         await SignupNetworkCount.get_pymongo_collection().update_one(
-            {"key": network_key(rules.ip_key, now.strftime("%Y-%m-%d"), rules.secret), "count": {"$gt": 0}},
-            {"$inc": {"count": -1}},
+            {"key": rules.slot.key, "count": {"$gt": 0}}, {"$inc": {"count": -1}}
         )
     except Exception:  # noqa: BLE001 - see the docstring
-        logger.warning("Free-credit rules: could not give back a network slot after an account wasn't saved")
+        logger.warning("Free-credit rules: could not give back a network slot after a lost sign-up race")
 
 
 def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
@@ -165,19 +178,22 @@ def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
         # The proxy didn't forward the visitor's IP: the same shared count. Skip that rule, loudly.
         logger.warning("Free-credit rules: no client IP was forwarded, so the per-network limit is skipped")
         key = None
-    return SignupRules(ip_key=key, secret=settings.jwt_secret_key)
+    elif not settings.jwt_secret_key:
+        # The network count is keyed with the server secret; without one there is nothing safe to store.
+        logger.warning("Free-credit rules: ACEMUSIC_API_JWT_SECRET_KEY is not set, so the per-network limit is skipped")
+        key = None
+    return SignupRules(slot=network_slot(key, settings.jwt_secret_key) if key else None)
 
 
 async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | None:
     """Why the account about to be opened for ``canonical`` gets no free credits, or None if it gets them."""
     if rules is None:
         return None
-    # Every new account counts against its network, including one refused for its address.
-    within_network_limit = (
-        rules.ip_key is None or await count_new_account(rules.ip_key, rules.secret) <= NEW_ACCOUNTS_PER_IP_PER_DAY
-    )
+    # Look the address up before counting, so a failed lookup can't use up a slot.
     # Accounts opened before canonical addresses were stored match on their address, when it is already canonical.
     existing = await User.find_one({"$or": [{"canonical_email": canonical}, {"email": canonical}]})
+    # Every new account counts against its network, including one refused for its address.
+    within_network_limit = rules.slot is None or await count_new_account(rules.slot) <= NEW_ACCOUNTS_PER_IP_PER_DAY
     if existing is not None:
         return ADDRESS_HAS_ACCOUNT
     if not within_network_limit:
