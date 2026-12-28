@@ -17,6 +17,9 @@ the day, so it survives a deploy and every API worker shares it; the address its
 shortcut: two sign-ups racing on one canonical address can both get the credits. An insert that fails
 for any reason other than losing the unique-index race keeps its network slot, since the database may
 have saved the account even though the client saw an error; that errs towards withholding the credits.
+Likewise, while two first sign-ins for one address race, both hold a slot until the loser gives its back,
+so a third account from that network opened in that instant can be refused its credits. Fixing that would
+mean counting after the insert and revisiting the decision; the case is narrow and errs the same way.
 """
 
 from __future__ import annotations
