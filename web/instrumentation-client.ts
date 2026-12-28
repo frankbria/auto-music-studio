@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/nextjs"
 
-import { dataCollection, scrubEvent } from "@/lib/sentry-privacy"
+import { dataCollection, guardSessions, scrubEvent } from "@/lib/sentry-privacy"
 
 // Browser error tracking (#342). Off unless the image was built with NEXT_PUBLIC_SENTRY_DSN. One image serves
 // staging and production, so the environment comes from the host rather than the build. What a report may carry is
@@ -13,5 +13,6 @@ Sentry.init({
   beforeSend: scrubEvent,
   // No tracesSampleRate: any value, even 0, turns span tracing on.
 })
+guardSessions(Sentry.getClient())
 
 export const onRouterTransitionStart = Sentry.captureRouterTransitionStart

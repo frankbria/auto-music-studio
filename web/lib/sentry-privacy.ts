@@ -2,7 +2,10 @@ import type {
   Breadcrumb,
   ErrorEvent,
   ExhaustiveDataCollection,
+  getClient,
 } from "@sentry/nextjs"
+
+type Client = NonNullable<ReturnType<typeof getClient>>
 
 // What an error report may carry, for both the browser and the web server (#342). Reports say which page and which
 // line failed, not who was there or what they sent: no user details or IP address, cookies, headers, request or
@@ -40,6 +43,36 @@ function scrubBreadcrumb(crumb: Breadcrumb): Breadcrumb {
     if (typeof data[key] === "string") data[key] = withoutQuery(data[key])
   }
   return { ...crumb, data }
+}
+
+/** The shape both of Sentry's session records share, as far as visitor data goes. */
+type SessionLike = {
+  did?: unknown
+  ipAddress?: unknown
+  userAgent?: unknown
+  user?: unknown
+  attrs?: { ip_address?: unknown; user_agent?: unknown }
+}
+
+/**
+ * Session records (crash-free rates per release) skip `beforeSend`, and the server SDK copies the scope's user into
+ * them: its email or id as `did`, and its IP. This strips both, and the user agent, before a session is sent. Wired
+ * to the client's `beforeSendSession` hook by `guardSessions`.
+ */
+export function scrubSession(session: SessionLike): void {
+  delete session.did
+  delete session.ipAddress
+  delete session.userAgent
+  delete session.user
+  if (session.attrs) {
+    delete session.attrs.ip_address
+    delete session.attrs.user_agent
+  }
+}
+
+/** Attach `scrubSession` to the client `Sentry.init` just made. Call it right after `Sentry.init`. */
+export function guardSessions(client: Client | undefined): void {
+  client?.on("beforeSendSession", scrubSession)
 }
 
 /**

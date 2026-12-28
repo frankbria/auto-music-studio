@@ -2,7 +2,13 @@ import * as Sentry from "@sentry/nextjs"
 import type { ErrorEvent } from "@sentry/nextjs"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { dataCollection, scrubEvent, withoutQuery } from "./sentry-privacy"
+import {
+  dataCollection,
+  guardSessions,
+  scrubEvent,
+  scrubSession,
+  withoutQuery,
+} from "./sentry-privacy"
 
 const DSN = "https://public@o1.ingest.sentry.io/1"
 
@@ -79,6 +85,31 @@ describe("what a Sentry report may carry", () => {
   })
 })
 
+describe("a session record", () => {
+  it("loses the visitor's id, IP address and browser", () => {
+    const session = {
+      did: "someone@example.com",
+      ipAddress: "203.0.113.7",
+      userAgent: "Mozilla/5.0",
+      user: { email: "someone@example.com" },
+      sid: "abc",
+    }
+    const aggregates = {
+      attrs: {
+        ip_address: "203.0.113.7",
+        user_agent: "Mozilla/5.0",
+        release: "r1",
+      },
+    }
+
+    scrubSession(session)
+    scrubSession(aggregates)
+
+    expect(session).toEqual({ sid: "abc" })
+    expect(aggregates).toEqual({ attrs: { release: "r1" } })
+  })
+})
+
 // Made at run time: Sentry quotes the source lines around an error, so a literal here would show up as code.
 const random = () => Math.random().toString(36).slice(2, 12)
 
@@ -96,6 +127,8 @@ describe("a real report from the web server's SDK", () => {
     const reports: ErrorEvent[] = []
     Sentry.init({
       dsn: DSN,
+      // A release turns on session records (crash-free rates), as in a real build: they skip beforeSend.
+      release: "test-release",
       dataCollection,
       beforeSend: (event) => {
         const scrubbed = scrubEvent(event)
@@ -110,6 +143,7 @@ describe("a real report from the web server's SDK", () => {
         flush: async () => true,
       }),
     })
+    guardSessions(Sentry.getClient())
     Sentry.setUser({ email: `${person}@example.com`, ip_address: ip })
     Sentry.getIsolationScope().setSDKProcessingMetadata({
       normalizedRequest: {
