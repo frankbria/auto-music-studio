@@ -142,7 +142,9 @@ async def get_or_create_email_user(email: str, *, signup_rules: free_credits.Sig
     try:
         await user.insert()
     except DuplicateKeyError:
-        # A concurrent first sign-in for the same address won the insert: use its account.
+        # A concurrent first sign-in for the same address won the insert: use its account, and give back
+        # the network slot this attempt counted, since no account was opened for it.
+        await free_credits.release_network_slot(signup_rules)
         existing = await _find_by_email(email)
         if existing is None:
             raise
@@ -276,6 +278,8 @@ async def get_or_create_user(
     try:
         await user.insert()
     except DuplicateKeyError:
+        # No account was opened for this attempt, so give back the network slot it counted.
+        await free_credits.release_network_slot(signup_rules)
         # A concurrent first-login for the same identity (or email) raced us
         # between the checks above and this insert. The unique indexes are the
         # real guard, so re-resolve rather than 500: if our identity won

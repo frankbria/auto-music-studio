@@ -21,7 +21,6 @@ from pymongo.errors import DuplicateKeyError
 from acemusic.api.exceptions import EmailAlreadyRegisteredError
 from acemusic.api.models import User
 from acemusic.api.services import free_credits, users as user_service
-from acemusic.api.utils.rate_limit import FixedWindowRateLimiter
 
 
 @pytest.fixture(autouse=True)
@@ -261,7 +260,7 @@ class TestFreeCreditRules:
 
     async def test_another_form_of_an_address_with_an_account_gets_no_free_credits(self) -> None:
         await user_service.get_or_create_user(email="jo.smith@gmail.com", provider="google", oauth_id="g-jo", name="Jo")
-        rules = free_credits.SignupRules(ip_key="203.0.113.7", ip_limiter=FixedWindowRateLimiter(3, 86400))
+        rules = free_credits.SignupRules(slot=free_credits.network_slot("203.0.113.7", "x" * 40))
         user = await user_service.get_or_create_user(
             email="JoSmith@gmail.com", provider="discord", oauth_id="d-jo", name="Jo", signup_rules=rules
         )

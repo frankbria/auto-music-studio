@@ -38,7 +38,7 @@ We share information only as needed with service providers that work for us unde
 We also share information when the law requires it, to protect rights and safety, or as part of a merger or sale of the business. Content you make public can be seen by anyone.
 
 ## 4. How long we keep it
-We keep your account information and content while your account is open. When you delete content, it is removed from the Service and from backups within a limited period. When you close your account, we delete or anonymise your personal information within 30 days, except records we must keep for tax, accounting or legal reasons.
+We keep your account information and content while your account is open. To limit free credits, we keep a scrambled code made from your network address, with no link to your account, for about a day (longer only in backups, which we delete within a limited period). When you delete content, it is removed from the Service and from backups within a limited period. When you close your account, we delete or anonymise your personal information within 30 days, except records we must keep for tax, accounting or legal reasons.
 
 ## 5. Your choices and rights
 - You can edit your profile, delete songs, change their visibility and disconnect SoundCloud in the app.
