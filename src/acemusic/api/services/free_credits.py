@@ -129,6 +129,25 @@ async def count_new_account(ip: str, secret: str, now: datetime | None = None) -
     return int(doc["count"])
 
 
+async def release_network_slot(rules: SignupRules | None) -> None:
+    """Give back the slot :func:`withheld_reason` counted when the account it was for wasn't saved.
+
+    A concurrent first sign-in can win the insert, and the loser then returns that account: without this,
+    one account would use two of its network's slots. Never raises, so it can't hide the insert's own error;
+    a failure here only leaves the count one too high for the rest of the day.
+    """
+    if rules is None or rules.ip_key is None:
+        return
+    now = datetime.now(timezone.utc)
+    try:
+        await SignupNetworkCount.get_pymongo_collection().update_one(
+            {"key": network_key(rules.ip_key, now.strftime("%Y-%m-%d"), rules.secret), "count": {"$gt": 0}},
+            {"$inc": {"count": -1}},
+        )
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning("Free-credit rules: could not give back a network slot after an account wasn't saved")
+
+
 def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
     """The rules for this request, or None while they are off."""
     if not settings.free_credit_rules_enabled:

@@ -16,7 +16,7 @@ from starlette.requests import Request
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import SignupNetworkCount, User
-from acemusic.api.services import credits as credits_service, free_credits
+from acemusic.api.services import credits as credits_service, free_credits, users as user_service
 from acemusic.api.settings import ApiSettings
 from tests.test_email_signin import START, VERIFY, _client, _enabled, outbox  # noqa: F401  (outbox is a fixture)
 from tests.users import make_user
@@ -288,20 +288,51 @@ class TestStoredNetworkCount:
         for revealing in ("203.0.113.7", "musician", str(user.id)):
             assert revealing not in stored
 
+    @staticmethod
+    def _future_day() -> datetime:
+        # MongoDB's TTL monitor runs on the real clock: a day in the past could be swept mid-test.
+        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        return today + timedelta(days=3)
+
     async def test_it_expires_an_hour_after_the_utc_day_ends(self, mongo_db):
-        now = datetime(2026, 12, 27, 23, 30, tzinfo=timezone.utc)
-        await free_credits.count_new_account("203.0.113.7", "s" * 40, now)
+        day = self._future_day()
+        await free_credits.count_new_account("203.0.113.7", "s" * 40, day + timedelta(hours=23, minutes=30))
         doc = await SignupNetworkCount.get_pymongo_collection().find_one({})
-        assert doc["expire_at"].replace(tzinfo=timezone.utc) == datetime(2026, 12, 28, 1, 0, tzinfo=timezone.utc)
+        assert doc["expire_at"].replace(tzinfo=timezone.utc) == day + timedelta(days=1, hours=1)
         indexes = await SignupNetworkCount.get_pymongo_collection().index_information()
         ttl = [i for i in indexes.values() if i.get("expireAfterSeconds") is not None]
         assert [(i["key"], i["expireAfterSeconds"]) for i in ttl] == [([("expire_at", 1)], 0)]
 
     async def test_each_utc_day_counts_separately(self, mongo_db):
-        late = datetime(2026, 12, 27, 23, 59, tzinfo=timezone.utc)
+        late = self._future_day() + timedelta(hours=23, minutes=59)
         counts = [await free_credits.count_new_account("203.0.113.7", "s" * 40, late) for _ in range(3)]
         assert counts == [1, 2, 3]
         assert await free_credits.count_new_account("203.0.113.7", "s" * 40, late + timedelta(minutes=2)) == 1
+
+    async def test_a_sign_up_that_loses_the_insert_race_gives_its_slot_back(self, mongo_db, monkeypatch):
+        # A concurrent first sign-in for the same address saves its account between this attempt's lookup and its
+        # insert. The unique index refuses the insert and the existing account is returned: only one was opened.
+        existing = await make_user("raced@example.com")
+        real_find = user_service._find_by_email
+        lookups = []
+
+        async def find_after_the_race(email):
+            lookups.append(email)
+            return None if len(lookups) == 1 else await real_find(email)
+
+        monkeypatch.setattr(user_service, "_find_by_email", find_after_the_race)
+        rules = free_credits.SignupRules(ip_key="203.0.113.7", secret="s" * 40)
+        user = await user_service.get_or_create_email_user("raced@example.com", signup_rules=rules)
+        assert user.id == existing.id
+        doc = await SignupNetworkCount.get_pymongo_collection().find_one({})
+        assert doc["count"] == 0
+
+    async def test_giving_back_a_slot_never_goes_below_zero_or_raises(self, mongo_db):
+        rules = free_credits.SignupRules(ip_key="203.0.113.7", secret="s" * 40)
+        await free_credits.release_network_slot(rules)  # nothing counted today: no document, no error
+        assert await SignupNetworkCount.get_pymongo_collection().count_documents({}) == 0
+        await free_credits.release_network_slot(None)
+        await free_credits.release_network_slot(free_credits.SignupRules(ip_key=None, secret="s" * 40))
 
     async def test_signing_in_again_adds_nothing_to_the_count(self, app, outbox):  # noqa: F811
         await _sign_in(app, outbox, "person0@example.com")
