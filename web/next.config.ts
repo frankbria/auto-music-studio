@@ -36,11 +36,13 @@ const nextConfig: NextConfig = {
 }
 
 // Uploads source maps for readable browser stack traces (#342) when CI provides SENTRY_AUTH_TOKEN; a build
-// without it skips the upload.
+// without it skips the upload. The browser's source maps are always removed from the build, so the site never
+// serves them.
 export default withSentryConfig(nextConfig, {
   org: process.env.SENTRY_ORG,
   project: process.env.SENTRY_PROJECT,
   authToken: process.env.SENTRY_AUTH_TOKEN,
   silent: !process.env.SENTRY_AUTH_TOKEN,
   widenClientFileUpload: true,
+  sourcemaps: { delete: true },
 })
