@@ -241,6 +241,42 @@ async def grant_purchased_credits(user_id: PydanticObjectId, amount: float) -> f
     return _total(doc)
 
 
+async def take_back_purchased_credits(user_id: PydanticObjectId, amount: float) -> float:
+    """Take up to ``amount`` from the purchased bucket for a refunded pack; return what was taken.
+
+    Only the purchased bucket: that is where the pack went, and spending empties the monthly bucket first, so
+    purchased credits that are gone were spent. Never below zero: credits already spent stay spent, and the
+    shortfall is logged. One atomic pipeline, like the spend path, so a song charged at the same moment cannot
+    leave the bucket negative.
+    """
+    if amount <= 0:
+        return 0.0
+    before = await User.get_pymongo_collection().find_one_and_update(
+        {"_id": user_id},
+        [{"$set": {"purchased_credits": {"$max": [0.0, {"$subtract": [_PURCHASED, amount]}]}}}],
+        return_document=ReturnDocument.BEFORE,
+    )
+    if before is None:
+        return 0.0
+    monthly, purchased = _before_buckets(before)
+    taken = min(purchased, amount)
+    if taken < amount:
+        logger.warning("Refund for %s: %s credits already spent, %s taken back", user_id, amount - taken, taken)
+    if taken > 0:
+        try:
+            await record_transaction(
+                user_id=user_id,
+                amount=-taken,
+                action_type="topup_refund",
+                job_id="",
+                balance_after=monthly + purchased - taken,
+                purchased_amount=-taken,
+            )
+        except Exception:  # the credits are already taken back: failing here would let a redelivery take them twice
+            logger.exception("Refund took %s credits from %s but its ledger row failed", taken, user_id)
+    return taken
+
+
 async def grant_plan_allocation(user_id: PydanticObjectId, tier: str) -> float:
     """Raise the monthly bucket to ``tier``'s allocation when the plan is bought (#704); return what was added.
 
