@@ -14,7 +14,10 @@ describe("setCookieValue", () => {
   it("finds the named cookie among several and drops its attributes", () => {
     expect(
       setCookieValue(
-        ["other=1; Path=/", "email_signin_challenge=abc-123; HttpOnly; Path=/api/v1/auth"],
+        [
+          "other=1; Path=/",
+          "email_signin_challenge=abc-123; HttpOnly; Path=/api/v1/auth",
+        ],
         "email_signin_challenge"
       )
     ).toBe("abc-123")
@@ -98,6 +101,25 @@ describe("safeInternalPath", () => {
     expect(safeInternalPath("/\\evil.com")).toBe("/create")
     expect(safeInternalPath("create")).toBe("/create")
     expect(safeInternalPath(null)).toBe("/create")
+  })
+
+  it("rejects a path that isn't plain printable text", () => {
+    expect(safeInternalPath("/\n/other.test")).toBe("/create")
+    expect(safeInternalPath("/\t/other.test")).toBe("/create")
+    expect(safeInternalPath("/\r/other.test")).toBe("/create")
+  })
+
+  it("returns the resolved form, and rejects one that no longer reads as a path on this site", () => {
+    expect(safeInternalPath("/create/../library")).toBe("/library")
+    expect(safeInternalPath("/./create")).toBe("/create")
+    expect(safeInternalPath("/.//other.test")).toBe("/create")
+    expect(safeInternalPath("/x/..//other.test")).toBe("/create")
+    expect(safeInternalPath("/%2e//other.test")).toBe("/create")
+    expect(safeInternalPath("/./\\other.test")).toBe("/create")
+  })
+
+  it("keeps the query of a same-site path", () => {
+    expect(safeInternalPath("/create?prompt=hi")).toBe("/create?prompt=hi")
   })
 })
 
