@@ -39,6 +39,9 @@ class Job(Document):
     status: JobStatus = JobStatus.QUEUED
     input_params: dict = Field(default_factory=dict)
     result: dict | None = None
+    #: Credits of the charge this job has already delivered, which a failure refund keeps: a DAW pack that made a
+    #: song's stems (stored, the song's to keep) and then failed refunds only the rest of its price.
+    kept_credits: float = 0.0
     #: What the musician is told when the job fails (#339): guidance, never an exception's text.
     error: str | None = None
     #: The failure's own text, for operators and the log; never sent to the job's owner (#339).

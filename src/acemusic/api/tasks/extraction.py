@@ -231,6 +231,10 @@ async def process_midi_job(job: Job, storage: StorageBackend, remote: RemoteExtr
 
     if not produced:
         raise JobProcessingError(f"MIDI extraction produced no output for clip {source.id}")
+    if remote is not None and len(produced) != len(MIDI_OUTPUT_LABELS):
+        # The worker writes every part, an empty one too; fewer means it went wrong. Stored whole or not at all, like
+        # stems, so a clip never holds a MIDI set that looks bought but can't make a DAW pack.
+        raise JobProcessingError(f"The GPU worker returned only {', '.join(label for label, _ in produced)} MIDI")
 
     midi_paths = await _store_midi_files(job, source, storage, produced)
     # Record the artifacts on the parent clip: this is the cache + retrieval

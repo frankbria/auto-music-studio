@@ -180,6 +180,21 @@ class TestDawExport:
 
         assert await _balance(user) == 10.0
 
+    @pytest.mark.parametrize(("kept", "balance"), [(1.0, 9.0), (2.0, 8.0), (5.0, 8.0)])
+    async def test_a_failed_export_keeps_what_it_delivered(self, client, settings, kept, balance) -> None:
+        user = await make_user(f"daw-kept-{kept}@example.com", tier=PRO, credits_balance=10.0)
+        clip = await _wav_clip(user)
+        resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/{self._URL}", headers=_auth(user, settings))
+        job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+        job.status = JobStatus.FAILED
+        job.kept_credits = kept
+        await job.save()
+
+        await credits_service.refund_failed_job(job)
+        await credits_service.refund_failed_job(job)  # a second call pays nothing more
+
+        assert await _balance(user) == balance
+
 
 class TestNewlyPricedActions:
     """These three used to be free. Changing that is the point of the story."""

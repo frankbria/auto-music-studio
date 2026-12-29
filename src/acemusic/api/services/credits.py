@@ -764,6 +764,11 @@ async def refund_failed_job(job) -> None:
         raise ValueError(f"refund_failed_job called for a {job.status.value} job ({job.id})")
 
     owed, owed_purchased = await _owed_for_job(str(job.id))
+    # What the job delivered before it failed is kept (``Job.kept_credits``): a DAW pack that stored the song's stems
+    # keeps their price, as if they had been bought on their own, and refunds the rest. The purchased part is
+    # returned first, so purchased credits are never the ones kept.
+    owed = max(0.0, owed - (getattr(job, "kept_credits", 0.0) or 0.0))
+    owed_purchased = min(owed_purchased, owed)
 
     if owed <= 0:
         return

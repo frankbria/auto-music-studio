@@ -386,6 +386,12 @@ class TestMidiJob:
         saved = await Clip.get(clip.id)
         assert storage.download(saved.midi_paths["melody"]) == b"midi:melody"
 
+    async def test_an_incomplete_midi_set_stores_nothing(self, mongo_db, storage):
+        clip, job = await _song(storage, "remote-midi-short@example.com")
+        with pytest.raises(JobProcessingError, match="returned only drums, bass MIDI"):
+            await extraction_tasks.process_midi_job(job, storage, remote=_FakeRemote(["drums", "bass"]))
+        assert (await Clip.get(clip.id)).midi_paths in (None, {})
+
     async def test_stems_the_clip_has_are_sent_along(self, mongo_db, storage):
         clip, job = await _song(storage, "remote-midi-stems@example.com")
         for label in STEMS:
@@ -589,7 +595,38 @@ class TestDawPackOnTheWorker:
         monkeypatch.setattr(daw_tasks, "stem_children", no_stems)
         monkeypatch.setattr(daw_tasks, "process_stems_job", fake_stems)
         monkeypatch.setattr(daw_tasks, "process_midi_job", fake_midi)
+        kept = []
+
+        async def keep(job, credits):
+            kept.append(credits)
+
+        monkeypatch.setattr(daw_tasks, "keep_delivered", keep)
         remote = object()
         with pytest.raises(_Stop):
             await daw_tasks.process_daw_export_job(_job(job_type="daw_export"), "storage", remote=remote)
         assert seen == [("stems", remote), ("midi", remote)]
+        assert kept == [credits_service.STEMS_COST]  # the stems landed; the MIDI did not
+
+
+@pytest.mark.integration
+async def test_a_pack_that_fails_after_its_stems_refunds_only_the_rest(remote_settings, real_checks, storage):
+    from acemusic.api.models import JobStatus
+    from acemusic.api.tasks import daw_export as daw_tasks
+
+    user, clip = await _pro_clip("daw-partial-refund@example.com")
+    storage.upload(clip.file_path, b"RIFF song")
+    resp = await _post_daw(remote_settings, user, clip)
+    assert resp.status_code == 202, resp.text
+    job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+
+    # The worker makes the stems, then returns no MIDI.
+    with pytest.raises(JobProcessingError):
+        await daw_tasks.process_daw_export_job(job, storage, remote=_FakeRemote(STEMS))
+    await job.set({Job.status: JobStatus.FAILED})
+    await credits_service.refund_failed_job(job)
+
+    assert len(await _stem_children(clip)) == 4  # the song keeps its stems...
+    after = await User.get(user.id)
+    assert after.credits_balance == user.credits_balance - credits_service.STEMS_COST  # ...for what they cost alone
+    # and, the stems now bought, a pack later costs only the MIDI's share.
+    assert credits_service.daw_pack_cost(has_stems=True, has_midi=False) == credits_service.MIDI_COST
