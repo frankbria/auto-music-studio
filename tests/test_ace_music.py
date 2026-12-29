@@ -249,6 +249,12 @@ class TestSettings:
         assert settings.ace_ready
         assert KEY not in repr(settings)
 
+    def test_versions_are_held_at_one(self):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            ApiSettings(_env_file=None, ace_versions=2)
+
     def test_switched_on_without_a_key_stays_off(self):
         assert not ApiSettings(_env_file=None, ace_enabled=True).ace_ready
 
@@ -345,6 +351,14 @@ class TestRoute:
             )
         assert status_resp.status_code == 200, status_resp.text
         assert status_resp.json()["compute_target"] == "ace"
+        assert status_resp.json()["estimated_time_seconds"] == resp.json()["estimated_time_seconds"] > 0
+
+    async def test_settings_ace_has_no_parameter_for_are_not_recorded(self, settings):
+        user = await make_user("ace-not-sent@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings, user, duration=60, vocal_language="es", inference_steps=32)
+        assert resp.status_code == 202, resp.text
+        job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+        assert "vocal_language" not in job.input_params and "inference_steps" not in job.input_params
 
     async def test_switched_off_it_is_refused_free(self, settings):
         user = await make_user("ace-off@example.com", tier=PRO, credits_balance=10.0)
@@ -596,6 +610,21 @@ class TestHandler:
         assert (await Job.get(job.id)).status == JobStatus.FAILED
         assert await Clip.find(Clip.user_id == user.id).count() == 1
         assert await _balance(user) == 7.0  # paid 6, the failed song's 3 refunded
+
+    async def test_a_refused_second_submit_keeps_the_accepted_song(self, mongo_db, storage):
+        user, job = await _ace_job("ace-second-refused@example.com", versions=2, cost=6.0)
+
+        class _SecondRefused(_FakeAce):
+            def submit(self, params, *, idempotency_key):
+                if idempotency_key.endswith("-1"):
+                    raise AceMusicError(status=402, type="insufficient_credits", message="top up")
+                return super().submit(params, idempotency_key=idempotency_key)
+
+        await _processor(_SecondRefused(), storage)._process_job(job)
+
+        assert (await Job.get(job.id)).status == JobStatus.FAILED
+        assert await Clip.find(Clip.user_id == user.id).count() == 1
+        assert await _balance(user) == 7.0  # paid 6, the refused song's 3 refunded
 
     async def test_a_shutdown_mid_request_stores_nothing(self, mongo_db, storage):
         import asyncio

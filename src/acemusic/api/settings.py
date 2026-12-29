@@ -174,7 +174,9 @@ class ApiSettings(BaseSettings):
     )
     ace_base_url: str = "https://api.acemusic.ai/v1"
     #: Songs per ACE request, each one ACE task (owner, 29 Dec 2026: one). Each song is charged (``credits.ace_request_cost``).
-    ace_versions: int = Field(default=1, ge=1, le=4)
+    #: Held at 1: when some of several songs fail, the made ones are kept and charged, but the job still reads as
+    #: failed and refunded, and the Create page doesn't show them. More than one needs that partial result first.
+    ace_versions: int = Field(default=1, ge=1, le=1)
     #: ACE tasks at once: what the account's top-up allows (1 at 10 USD). ACE jobs run on their own worker lane,
     #: with this many slots, so they never hold the shared ones.
     ace_concurrency: int = Field(default=1, ge=1, le=50)

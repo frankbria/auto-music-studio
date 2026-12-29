@@ -121,15 +121,19 @@ async def run_ace_job(
     wanted = params.get("format") or "wav"
     deadline = time.monotonic() + timeout
 
+    # Every song ACE accepted is collected before a failure is reported, so a refused submit or a failed song doesn't
+    # lose the others ACE made: the caller keeps what was stored and refunds the rest.
+    failure: JobProcessingError | None = None
     task_ids = list(job.provider_task_ids or [])
     for n in range(len(task_ids), versions):
-        task_ids.append(await _submit(client, job, n, request, deadline))
+        try:
+            task_ids.append(await _submit(client, job, n, request, deadline))
+        except JobProcessingError as exc:
+            failure = exc
+            break
         await job.set({Job.provider_task_ids: task_ids})
 
-    # Every song is collected before a failure is reported, so one failed song doesn't lose the others ACE made:
-    # the caller keeps what was stored and refunds the rest.
     clip_ids: list[str] = []
-    failure: JobProcessingError | None = None
     for task_id in task_ids[:versions]:
         try:
             task = await _poll(client, job, task_id, poll_interval, deadline)

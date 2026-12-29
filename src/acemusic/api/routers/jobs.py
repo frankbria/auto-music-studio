@@ -44,6 +44,8 @@ _EXTRACTION_ESTIMATE_SECONDS = 60
 # estimate mirrors the iterative router's create-response heuristic so status
 # polling and the enqueue response agree (sample scales by num_clips).
 _ITERATIVE_ESTIMATE_SECONDS = 45
+#: Job params the generate route adds after validating the request (GenerationRequest forbids unknown fields).
+_ADDED_AFTER_VALIDATION = ("moderation_flags", "ace_versions")
 
 # Mastering jobs (US-12.2) round-trip audio through Dolby.io (upload, master,
 # poll, download), so a flat estimate in the minute range is a reasonable
@@ -114,8 +116,8 @@ def _estimate_for(job: Job) -> int:
             return _ITERATIVE_ESTIMATE_SECONDS * len(structure)
         return _ITERATIVE_ESTIMATE_SECONDS
     try:
-        # ``moderation_flags`` (US-27.1) is added after validation; the request model forbids it.
-        params = {k: v for k, v in job.input_params.items() if k != "moderation_flags"}
+        # ``moderation_flags`` (US-27.1) and ``ace_versions`` are added after validation; the request model forbids them.
+        params = {k: v for k, v in job.input_params.items() if k not in _ADDED_AFTER_VALIDATION}
         return estimate_seconds(GenerationRequest(**params))
     except Exception:
         return 0

@@ -220,7 +220,7 @@ async def _create_ace_generation(request, user, settings: ApiSettings, moderatio
         action_type="ace_song",
         create=lambda: generation_service.create_generation_job(
             user_id=user.id,
-            params=request.model_dump(exclude_none=True, exclude={"preset_id", "compute_target"})
+            params=request.model_dump(exclude_none=True, exclude={"preset_id", "compute_target", *ace_music.NOT_SENT})
             | {"ace_versions": settings.ace_versions}
             | ({"moderation_flags": moderation_flags} if moderation_flags else {}),
             compute_target=ComputeTarget.ACE,

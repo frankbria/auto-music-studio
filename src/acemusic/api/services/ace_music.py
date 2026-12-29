@@ -51,6 +51,11 @@ CONTROLS_DETAIL = (
 VOICE_DETAIL = "Custom voices don't work with ACE Music. Choose another model to sing in your voice."
 VOICE_TRAINING_DETAIL = "This recording was made with ACE Music, whose songs can't be used to train a voice."
 
+#: Request settings ACE has no parameter for that are left out of an ACE job, so a clip never records them as used.
+#: ACE sings in the language of the lyrics, and its sampling steps are its own; tempo, key, time signature and seed
+#: ask for a particular result, so those are refused instead (:func:`check_request`).
+NOT_SENT = ("vocal_language", "inference_steps")
+
 #: Our own song length cap (4 minutes) is below ACE's (6), so ours is the upper bound.
 DURATION_MAX = 240
 
