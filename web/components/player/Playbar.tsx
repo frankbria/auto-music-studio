@@ -26,7 +26,7 @@ export function Playbar() {
   // Until something plays the bar has nothing to show, so it stays out of the way and gives its space back.
   const empty = usePlayer().state.current === null
   useEffect(() => {
-    document.documentElement.toggleAttribute("data-player-empty", empty)
+    document.documentElement.toggleAttribute("data-player-active", !empty)
   }, [empty])
 
   return (

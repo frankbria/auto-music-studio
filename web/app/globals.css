@@ -138,8 +138,9 @@
   }
 }
 
-/* Nothing playing yet: the playbar is hidden (Playbar), so it reserves no space. */
-:root[data-player-empty] {
+/* Until something plays the playbar is hidden (Playbar) and reserves no space. The default is "nothing playing", so
+   the first paint, before any script runs, already has no gap; Playbar marks the page once a track is loaded. */
+:root:not([data-player-active]) {
   --playbar-height: 0px;
 }
 

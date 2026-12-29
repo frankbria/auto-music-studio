@@ -22,7 +22,7 @@ describe("Playbar (#654)", () => {
     expect(screen.getByTestId("queue-length")).toHaveTextContent("0")
   })
 
-  it("stays hidden, and reserves no space, until something plays", async () => {
+  it("is hidden from the first render, and reserves no space, until something plays", async () => {
     vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {})
     render(
@@ -32,12 +32,12 @@ describe("Playbar (#654)", () => {
       </PlayerProvider>
     )
     expect(screen.getByTestId("app-playbar")).toHaveAttribute("data-empty")
-    expect(document.documentElement).toHaveAttribute("data-player-empty")
+    expect(document.documentElement).not.toHaveAttribute("data-player-active")
 
     await userEvent.setup().click(screen.getByRole("button", { name: /load/i }))
 
     expect(screen.getByTestId("app-playbar")).not.toHaveAttribute("data-empty")
-    expect(document.documentElement).not.toHaveAttribute("data-player-empty")
+    expect(document.documentElement).toHaveAttribute("data-player-active")
     vi.restoreAllMocks()
   })
 })
