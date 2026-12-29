@@ -6,7 +6,8 @@ incoming ``X-Request-ID`` (when it looks like one) or is generated, and goes bac
 reference, the access line and the traceback can be joined. Uvicorn's own access log can't see the request id, so
 this module writes the access line and the image runs uvicorn with ``--no-access-log``.
 
-Sentry is initialised only when ``ACEMUSIC_API_SENTRY_DSN`` is set; each event is tagged with the request id.
+Sentry is initialised only when ``ACEMUSIC_API_SENTRY_DSN`` is set; each event is tagged with the request id, and
+carries no cookies, headers, request body, query string, user or local variables.
 """
 
 import json
@@ -93,16 +94,91 @@ def configure_error_tracking(settings: ApiSettings) -> None:
         request_id = request_id_var.get()
         if request_id:
             event.setdefault("tags", {})["request_id"] = request_id
-        return event
+        return scrub_event(event)
 
+    # What leaves the API is limited here, not only in Sentry's project settings: no personal data, no request
+    # bodies, no local variables from stack frames, and no tracing. `scrub_event` is a second guard on top.
     sentry_sdk.init(
         dsn=settings.sentry_dsn,
         environment=settings.sentry_environment,
         release=os.environ.get("ACEMUSIC_BUILD_SHA") or None,
         traces_sample_rate=0.0,
         send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
         before_send=tag_request,
     )
+
+
+# The parts of an event's `request` that are kept: which route failed, not who asked or what they sent.
+_KEPT_REQUEST_FIELDS = ("method", "url")
+# The parts of a breadcrumb's data that are kept: the call it records, not what it carried.
+_KEPT_BREADCRUMB_DATA = ("method", "url", "status_code")
+# What can name a person in free text (a log message, an exception's value): an email address, a database id, and
+# the query string or fragment of a URL.
+_IDENTIFIERS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b[0-9a-fA-F]{24}\b")
+_URL_QUERY = re.compile(r"(https?://[^\s?#\"']+)[?#][^\s\"']*")
+
+
+def _without_query(url: str) -> str:
+    return url.split("?", 1)[0].split("#", 1)[0]
+
+
+def _redact(text: object) -> object:
+    """``text`` with emails, database ids and URL query strings replaced; anything that isn't text as it is."""
+    if not isinstance(text, str):
+        return text
+    return _IDENTIFIERS.sub("[redacted]", _URL_QUERY.sub(r"\1", text))
+
+
+def _scrub_breadcrumb(crumb: dict) -> dict:
+    kept = {key: crumb[key] for key in ("type", "category", "level", "timestamp") if key in crumb}
+    if "message" in crumb:
+        kept["message"] = _redact(crumb["message"])
+    data = crumb.get("data")
+    if isinstance(data, dict):
+        kept["data"] = {key: data[key] for key in _KEPT_BREADCRUMB_DATA if key in data}
+        if isinstance(kept["data"].get("url"), str):
+            kept["data"]["url"] = _without_query(kept["data"]["url"])
+    return kept
+
+
+def scrub_event(event: dict) -> dict:
+    """Drop what could identify a person or carry what they sent.
+
+    The request keeps only its method and path; the user, `extra` and a log message's arguments go; log messages,
+    exception values and breadcrumb messages lose emails, database ids and URL query strings; breadcrumbs keep only
+    their kind, message and call. The logging integration sends log lines as events and breadcrumbs, and the app
+    logs user ids, so those parts need it as much as the request does.
+    """
+    request = event.get("request")
+    if isinstance(request, dict):
+        kept = {key: request[key] for key in _KEPT_REQUEST_FIELDS if key in request}
+        if isinstance(kept.get("url"), str):
+            kept["url"] = _without_query(kept["url"])
+        event["request"] = kept
+    event.pop("user", None)
+    event.pop("extra", None)
+    if "message" in event:
+        event["message"] = _redact(event["message"])
+    logentry = event.get("logentry")
+    if isinstance(logentry, dict):
+        logentry.pop("params", None)
+        for key in ("message", "formatted"):
+            if key in logentry:
+                logentry[key] = _redact(logentry[key])
+    for exception in (event.get("exception") or {}).get("values") or []:
+        if isinstance(exception, dict) and "value" in exception:
+            exception["value"] = _redact(exception["value"])
+    breadcrumbs = event.get("breadcrumbs")
+    values = breadcrumbs.get("values") if isinstance(breadcrumbs, dict) else breadcrumbs
+    if isinstance(values, list):
+        scrubbed = [_scrub_breadcrumb(crumb) for crumb in values if isinstance(crumb, dict)]
+        if isinstance(breadcrumbs, dict):
+            breadcrumbs["values"] = scrubbed
+        else:
+            event["breadcrumbs"] = scrubbed
+    return event
 
 
 class RequestIdMiddleware:

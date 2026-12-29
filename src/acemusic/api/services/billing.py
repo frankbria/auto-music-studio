@@ -319,9 +319,10 @@ def _managed(params: dict[str, Any], settings: ApiSettings) -> dict[str, Any]:
     return params | ({"managed_payments": {"enabled": True}} if settings.stripe_managed_payments else {})
 
 
-#: Stripe's tax code for general electronically supplied services. Managed Payments needs one on every product,
-#: and a top-up pack's product is built inline.
-TOPUP_TAX_CODE = "txcd_10000000"
+#: Stripe's tax code for software as a service (business use), the same as the plan products and the account
+#: default, so a pack is taxed like the plans. Managed Payments needs one on every product, and a top-up pack's
+#: product is built inline.
+TOPUP_TAX_CODE = "txcd_10103000"
 
 
 def _pack_tax_code(settings: ApiSettings) -> dict[str, str]:

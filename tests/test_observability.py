@@ -2,9 +2,11 @@
 
 import json
 import logging
+import uuid
 
 import pytest
 import sentry_sdk
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from acemusic.api import observability
@@ -135,6 +137,113 @@ class TestErrorTracking:
         [event] = events
         assert event["tags"]["request_id"] == "sentry-0001-ab"
 
+    def test_an_error_report_carries_nothing_the_person_sent(self, monkeypatch) -> None:
+        events: list[dict] = []
+        real_init = sentry_sdk.init
+        monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(**kw, transport=events.append))
+        app = create_app(_settings(sentry_dsn="https://key@o1.ingest.sentry.io/1"))
+        # Made at run time: Sentry quotes the source lines around an error, so a literal here would show up as code.
+        person, cookie, token, local = (uuid.uuid4().hex for _ in range(4))
+
+        async def crash(request: Request) -> None:
+            await request.body()
+            secret_in_a_local = local  # noqa: F841 - must not be sent
+            raise RuntimeError("boom")
+
+        app.add_api_route("/test/crash", crash, methods=["POST"])
+        try:
+            TestClient(app, raise_server_exceptions=False).post(
+                f"/test/crash?email={person}%40example.com",
+                json={"email": f"{person}@example.com"},
+                headers={"Cookie": f"session={cookie}", "Authorization": f"Bearer {token}"},
+            )
+            sentry_sdk.flush()
+        finally:
+            real_init()
+
+        [event] = events
+        sent = json.dumps(event)
+        for private in (person, cookie, token, local):
+            assert private not in sent
+        assert set(event["request"]) <= {"method", "url"}
+        assert "user" not in event
+        assert "RuntimeError" in sent  # the error itself still arrives
+
+    def test_the_scrub_keeps_only_the_method_and_the_path(self) -> None:
+        event = {
+            "request": {
+                "method": "POST",
+                "url": "https://api.example.com/v1/x?token=abc#frag",
+                "query_string": "token=abc",
+                "cookies": {"session": "s"},
+                "headers": {"Cookie": "session=s", "X-Forwarded-For": "203.0.113.7"},
+                "data": {"email": "someone@example.com"},
+                "env": {"REMOTE_ADDR": "203.0.113.7"},
+            },
+            "user": {"ip_address": "203.0.113.7", "email": "someone@example.com"},
+            "tags": {"request_id": "r-1"},
+        }
+
+        scrubbed = observability.scrub_event(event)
+
+        assert scrubbed["request"] == {"method": "POST", "url": "https://api.example.com/v1/x"}
+        assert "user" not in scrubbed
+        assert scrubbed["tags"] == {"request_id": "r-1"}
+
+    def test_log_lines_reach_sentry_without_who_they_were_about(self, monkeypatch) -> None:
+        events: list[dict] = []
+        real_init = sentry_sdk.init
+        monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(**kw, transport=events.append))
+        observability.configure_error_tracking(_settings(sentry_dsn="https://key@o1.ingest.sentry.io/1"))
+        # Made at run time, for the same reason as above. A database id is 24 hex digits.
+        user_id, person, token = uuid.uuid4().hex[:24], uuid.uuid4().hex, uuid.uuid4().hex
+        log = logging.getLogger("acemusic.test.sentry")
+        try:
+            # A breadcrumb, then an error log line, as the default logging integration turns them into.
+            log.warning("fetched https://api.example.com/v1/x?token=%s for %s@example.com", token, person)
+            log.error("ledger row failed for %s", user_id, extra={"fields": {"user_id": user_id}})
+            sentry_sdk.flush()
+        finally:
+            real_init()
+
+        [event] = events
+        sent = json.dumps(event)
+        for private in (user_id, person, token):
+            assert private not in sent
+        assert "ledger row failed for" in sent  # the line itself still arrives
+        assert "extra" not in event
+        assert "params" not in event.get("logentry", {})
+
+    def test_the_scrub_redacts_log_messages_exceptions_and_breadcrumbs(self) -> None:
+        event = {
+            "logentry": {
+                "message": "ledger row failed for %s",
+                "params": ["0123456789abcdef01234567"],
+                "formatted": "ledger row failed for 0123456789abcdef01234567",
+            },
+            "exception": {"values": [{"type": "ValueError", "value": "no user someone@example.com"}]},
+            "extra": {"user_id": "0123456789abcdef01234567"},
+            "breadcrumbs": {
+                "values": [
+                    {"category": "httplib", "data": {"url": "https://x.test/a?token=t", "method": "GET", "body": "b"}},
+                    {"category": "acemusic", "message": "signed in someone@example.com", "level": "info"},
+                ]
+            },
+        }
+
+        scrubbed = observability.scrub_event(event)
+
+        assert scrubbed["logentry"] == {
+            "message": "ledger row failed for %s",
+            "formatted": "ledger row failed for [redacted]",
+        }
+        assert scrubbed["exception"]["values"][0]["value"] == "no user [redacted]"
+        assert "extra" not in scrubbed
+        assert scrubbed["breadcrumbs"]["values"] == [
+            {"category": "httplib", "data": {"url": "https://x.test/a", "method": "GET"}},
+            {"category": "acemusic", "level": "info", "message": "signed in [redacted]"},
+        ]
+
     def test_on_with_a_dsn_and_tags_events_with_the_request_id(self, monkeypatch) -> None:
         calls = []
         monkeypatch.setattr(sentry_sdk, "init", lambda **kw: calls.append(kw))
@@ -143,6 +252,9 @@ class TestErrorTracking:
 
         [options] = calls
         assert options["send_default_pii"] is False
+        assert options["max_request_body_size"] == "never"
+        assert options["include_local_variables"] is False
+        assert options["traces_sample_rate"] == 0.0
         token = observability.request_id_var.set("req-123")
         try:
             event = options["before_send"]({}, {})
