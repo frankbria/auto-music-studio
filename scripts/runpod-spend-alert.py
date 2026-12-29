@@ -48,7 +48,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -241,25 +241,32 @@ class Alert:
 class State:
     """What went out. ``sent`` holds one key per row filed (``month:2026-12:7.50``, ``daily:2026-12-14``...);
     ``checked_through`` is the last day whose daily check fully went out, so a day whose row couldn't be filed is
-    still owed on the next run."""
+    still owed on the next run. ``pending`` holds top-up alerts found but not yet fully sent (the advisor row or the
+    owner's email still owed): a top-up is found once, by comparing balances, so it is kept here until both parts
+    are out, while the balance it was found against moves on."""
 
     sent: list[str] = field(default_factory=list)
     checked_through: str = ""
+    pending: list[dict] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path) -> State:
         try:
             data = json.loads(path.read_text())
             return cls(
-                sent=[str(item) for item in data.get("sent", [])], checked_through=str(data.get("checked_through", ""))
+                sent=[str(item) for item in data.get("sent", [])],
+                checked_through=str(data.get("checked_through", "")),
+                pending=[dict(item) for item in data.get("pending", []) if isinstance(item, dict)],
             )
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             # A missing or damaged state file starts afresh: at worst a level alerts twice.
             return cls()
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"sent": self.sent, "checked_through": self.checked_through}))
+        path.write_text(
+            json.dumps({"sent": self.sent, "checked_through": self.checked_through, "pending": self.pending})
+        )
 
     def pruned(self, today: date) -> State:
         """Keep only what this month's and last month's checks can still need."""
@@ -269,7 +276,9 @@ class State:
             period = key.split(":")[1] if ":" in key else ""  # "2026-12" or "2026-12-14"
             return period >= oldest[: len(period)]
 
-        return State(sent=[key for key in self.sent if recent(key)], checked_through=self.checked_through)
+        return State(
+            sent=[key for key in self.sent if recent(key)], checked_through=self.checked_through, pending=self.pending
+        )
 
 
 def _previous_month_first(today: date) -> date:
@@ -612,7 +621,8 @@ def _check(
     try:
         key = load_key(keys_file)
         # From the first of last month: a level crossed on a month's last day is caught on the next month's first run.
-        daily = fetch_daily(key, _previous_month_first(today), today, fetch)
+        # SPIKE_WINDOW days more, so a spike check on last month's first days still has its whole baseline.
+        daily = fetch_daily(key, _previous_month_first(today) - timedelta(days=SPIKE_WINDOW), today, fetch)
         figures = figures_for(daily, today)
         figures.balance = fetch_balance(key, fetch)
     except SpendError as error:
@@ -643,7 +653,15 @@ def _check(
             state.save(state_file)
         alerts = alerts_for(figures, state, daily)
         top_up = topup_alert(figures, last_balance)
-        if top_up is not None and not (top_up.key in state.sent and f"email:{top_up.key}" in state.sent):
+        if not dry_run:
+            # Recorded before anything is sent: the top-up is kept as pending until both its parts are out, and the
+            # balance moves on at once, so a retry sends only what's still owed and never finds the same rise again.
+            if top_up is not None and all(item.get("key") != top_up.key for item in state.pending):
+                state.pending.append(asdict(top_up))
+            state.save(state_file)
+            save_balance(balance_file, figures.balance, today)
+            alerts.extend(Alert(**item) for item in state.pending)
+        elif top_up is not None:
             alerts.append(top_up)
         for alert in alerts:
             # A spike or top-up goes to the advisor and to the owner; each is recorded on its own, so a retry after one
@@ -653,8 +671,11 @@ def _check(
             if alert.owner_lines and f"email:{alert.key}" not in state.sent:
                 send_owner(alert.key, alert.summary, alert.owner_lines)
         if not dry_run:
-            # The first run only records the balance; later runs compare with it.
-            save_balance(balance_file, figures.balance, today)
+            state.pending = [
+                item
+                for item in state.pending
+                if not (item["key"] in state.sent and f"email:{item['key']}" in state.sent)
+            ]
             # Every day up to yesterday has now been reported: only from here is a day no longer owed.
             state.checked_through = (today - timedelta(days=1)).isoformat()
             state.save(state_file)

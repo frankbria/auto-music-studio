@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 from datetime import date
 from pathlib import Path
 
@@ -481,6 +482,36 @@ class TestTopUp:
     """The balance went up since the last run: auto-pay topped it up. First run only records."""
 
     THU = date(2026, 12, 17)
+    FRI = date(2026, 12, 18)
+
+    @staticmethod
+    def _email_down():
+        class _EmailDown(_Rig):
+            def __call__(self, command):
+                super().__call__(command)
+                failed = "owner@external" in command
+                return subprocess.CompletedProcess(command, 1 if failed else 0, stdout="", stderr="relay down")
+
+        return _EmailDown()
+
+    def test_a_failed_email_is_retried_once_without_a_second_advisor_row(self, tmp_path) -> None:
+        _run(tmp_path, WED, _Fetch(balance=9.80))
+        code, _ = _run(tmp_path, self.THU, _Fetch(balance=34.55), rig=self._email_down())
+        assert code == 2
+        _, rig = _run(tmp_path, self.FRI, _Fetch(balance=34.30))
+        topup = [(row["destination"], row["summary"]) for row in rig.rows if "went up" in row["summary"]]
+        assert topup == [
+            ("owner@external", "RunPod balance went up 24.75 USD: an auto-pay top-up was probably charged")
+        ]
+        _, rig = _run(tmp_path, date(2026, 12, 19), _Fetch(balance=34.00))
+        assert not any("went up" in row["summary"] for row in rig.rows)
+
+    def test_the_owed_email_still_goes_out_when_the_balance_has_fallen_since(self, tmp_path) -> None:
+        _run(tmp_path, WED, _Fetch(balance=9.80))
+        _run(tmp_path, self.THU, _Fetch(balance=34.55), rig=self._email_down())
+        _, rig = _run(tmp_path, self.FRI, _Fetch(balance=8.10))
+        email = [row for row in rig.rows if row["destination"] == "owner@external"]
+        assert len(email) == 1 and "from 9.80 to 34.55" in email[0]["body"]
 
     def test_the_first_run_only_records_the_balance(self, tmp_path) -> None:
         _, rig = _run(tmp_path, WED, _Fetch(balance=12.00))
@@ -537,3 +568,20 @@ class TestTestEmail:
 
     def test_a_relay_failure_says_so(self, tmp_path) -> None:
         assert sa.send_test_email("rig", tmp_path, _Rig(returncode=1)) == 2
+
+
+class TestSpikeBaseline:
+    """A day owed from early last month is judged against its real 7 days before, fetched too."""
+
+    def test_a_retried_check_fetches_the_week_before_last_months_first(self, tmp_path) -> None:
+        days = {f"2026-11-{d:02d}": 2.00 for d in range(24, 31)} | {"2026-12-01": 5.50}
+
+        def fetch(url, key):
+            if url == sa.BALANCE_URL:
+                return json.dumps({"balanceAmount": 40.0}).encode()
+            start = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["startTime"][0][:10]
+            return _billing({day: amount for day, amount in days.items() if day >= start})
+
+        (tmp_path / "state.json").write_text(json.dumps({"sent": [], "checked_through": "2026-11-30"}))
+        _, rig = _run(tmp_path, date(2027, 1, 1), fetch)
+        assert not any("spiked" in row["summary"] for row in rig.rows)  # 5.50 is under the 6.00 line, not 5.00
