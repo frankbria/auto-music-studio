@@ -27,6 +27,7 @@ Auto Music Studio uses artificial intelligence to generate and edit music and re
 - "Your Input" is anything you submit: prompts, lyrics, audio, images, voice recordings and settings. "Your Output" is what the Service generates for you.
 - You keep whatever rights you have in Your Input. You must have the rights needed to submit it, including permission from anyone whose voice, likeness or work it contains.
 - As between you and us, and to the extent the law allows, you own Your Output, subject to these Terms and the rights of others. We do not guarantee that Your Output is protectable by copyright, or that it is unique; other users may receive similar output.
+- You may use Your Output commercially, for example in videos, podcasts, games or releases, on every plan, including Free. This is subject to these Terms and the rights of others. Section 9 still applies: we do not promise that any particular output is fit for commercial release.
 - You give us a worldwide, non-exclusive, royalty-free licence to host, store, process, transmit and display Your Input and Your Output as needed to run, secure and improve the Service and to show content you choose to make public. For private content, this licence ends when you delete it, except for backups kept for a limited period and copies we must keep by law.
 - Content you make public may be listened to, liked, shared and added to playlists by other users.
 
