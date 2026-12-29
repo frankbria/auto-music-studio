@@ -63,6 +63,15 @@ def refuse_unless_editing_tools(settings: ApiSettings) -> None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=EDITING_COMING_SOON_DETAIL)
 
 
+def refuse_unless_available(available: bool, detail: str) -> None:
+    """503 with ``detail`` when this deployment can't run the feature (see ``services.availability``).
+
+    Called before anything is charged or queued, like :func:`refuse_unless_editing_tools`.
+    """
+    if not available:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
+
+
 def require_editing_tools(settings: ApiSettings = Depends(get_settings)) -> None:
     """Router or route dependency form of :func:`refuse_unless_editing_tools`."""
     refuse_unless_editing_tools(settings)
