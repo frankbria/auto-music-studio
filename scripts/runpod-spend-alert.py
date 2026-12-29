@@ -162,13 +162,14 @@ class Figures:
 def figures_for(daily: dict[date, float], today: date) -> Figures:
     first = today.replace(day=1)
     yesterday = today - timedelta(days=1)
-    month_so_far = sum(amount for day, amount in daily.items() if first <= day <= today)
+    # Money compares in whole cents: summed floats can land a hair under a level (9.999... for 10.00) on some Pythons.
+    month_so_far = round(sum(amount for day, amount in daily.items() if first <= day <= today), 2)
     complete_days = today.day - 1
     projection = None
     if complete_days >= PROJECTION_FROM_DAY:
         complete = sum(amount for day, amount in daily.items() if first <= day < today)
-        projection = complete / complete_days * calendar.monthrange(today.year, today.month)[1]
-    return Figures(today, daily.get(yesterday, 0.0), month_so_far, projection)
+        projection = round(complete / complete_days * calendar.monthrange(today.year, today.month)[1], 2)
+    return Figures(today, round(daily.get(yesterday, 0.0), 2), month_so_far, projection)
 
 
 @dataclass

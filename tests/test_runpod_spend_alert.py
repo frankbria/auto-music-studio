@@ -130,6 +130,11 @@ class TestFetch:
 
 
 class TestLimits:
+    def test_levels_are_judged_in_cents_not_float_sums(self) -> None:
+        # Fifteen days of 10/15 sum to 9.999... with plain float addition (Python 3.11's sum); that is 10.00.
+        days = {date(2026, 12, d): 10.0 / 15 for d in range(1, 16)}
+        assert sa.figures_for(days, date(2026, 12, 31)).month_so_far == 10.00
+
     def test_a_quiet_day_files_nothing(self, tmp_path) -> None:
         code, rig = _run(tmp_path, WED, _Fetch({"2026-12-14": 0.10, "2026-12-15": 0.20}))
         assert code == 0
