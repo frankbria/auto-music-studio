@@ -41,8 +41,17 @@ describe("home page (#722)", () => {
         .getAllByRole("heading", { level: 2 })
         .map((h) => h.textContent)
         .filter((title) => title?.endsWith("Pro"))
-    ).toEqual(["Mix it in the StudioPro", "Master it and release itPro"])
+    ).toEqual(["Mix it in the StudioPro", "Master itPro"])
     expect(screen.getByText(/The Free plan covers/)).toBeInTheDocument()
+  })
+
+  it("marks the editing tools coming soon and promises only what works today", () => {
+    render(<HomePage />)
+    expect(
+      screen.getByRole("heading", { level: 2, name: /Rework it/ })
+    ).toHaveTextContent("Coming soon")
+    expect(screen.queryByText(/stems|SoundCloud|cover art/i)).toBeNull()
+    expect(screen.queryByText(/making and editing songs/)).toBeNull()
   })
 
   it("offers Sign in to a signed-out visitor only (#808)", () => {
