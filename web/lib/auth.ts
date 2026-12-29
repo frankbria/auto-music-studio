@@ -34,17 +34,36 @@ export function isSupportedProvider(provider: string): boolean {
   return (OAUTH_PROVIDERS as readonly string[]).includes(provider)
 }
 
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
 /**
  * Clamp a post-login redirect target to a same-site absolute path. Rejects
  * external (`//host`, `/\host`), absolute, and protocol URLs so a crafted
- * `?from=` can't turn the login into an open redirect.
+ * `?from=` can't turn the login into an open redirect. In the browser the
+ * result is also resolved against this origin and refused if it lands anywhere else.
  */
 export function safeInternalPath(
   raw: string | null,
   fallback = "/create"
 ): string {
-  if (raw && raw[0] === "/" && raw[1] !== "/" && raw[1] !== "\\") return raw
-  return fallback
+  if (
+    !raw ||
+    hasControlCharacter(raw) ||
+    raw[0] !== "/" ||
+    raw[1] === "/" ||
+    raw[1] === "\\"
+  )
+    return fallback
+  if (typeof window === "undefined") return raw
+  const url = new URL(raw, window.location.origin)
+  if (url.origin !== window.location.origin) return fallback
+  return url.pathname + url.search + url.hash
 }
 
 /**
@@ -119,7 +138,10 @@ export function parseStateSetCookies(
 }
 
 /** The value of the cookie `name` in a backend `Set-Cookie` header list, or null when it isn't set there. */
-export function setCookieValue(setCookies: string[], name: string): string | null {
+export function setCookieValue(
+  setCookies: string[],
+  name: string
+): string | null {
   for (const raw of setCookies) {
     const pair = raw.split(";", 1)[0]
     const eq = pair.indexOf("=")
