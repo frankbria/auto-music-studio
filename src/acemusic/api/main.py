@@ -141,6 +141,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
                     voice_training_root=settings.voice_training_root,
                     runpod_client_factory=runpod_factory,
                     runpod_timeout=settings.runpod_timeout,
+                    runpod_queue_timeout=settings.runpod_queue_timeout,
                     runpod_poll_interval=settings.runpod_poll_interval,
                     # Mastering (US-12.2 Dolby.io + US-12.3 LANDR/Bakuage
                     # fallback): the orchestrator selects the requested backend
