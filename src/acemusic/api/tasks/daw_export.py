@@ -32,10 +32,11 @@ from acemusic.storage import StorageBackend
 
 from ..models import Clip, Job
 from ..services.clips import native_format
+from ..services.credits import MIDI_COST, STEMS_COST
 from ..services.daw_export import DAW_EXPORT_JOB_TYPE, export_storage_path
 from ..services.extraction import STEMS_JOB_TYPE
 from .common import download_clip, load_clip, load_source_clip
-from .extraction import process_midi_job, process_stems_job
+from .extraction import RemoteExtraction, process_midi_job, process_stems_job
 
 
 async def stem_children(clip_id: object) -> dict[str, Clip]:
@@ -62,22 +63,41 @@ def midi_complete(clip: Clip) -> bool:
     return all(label in paths for label in MIDI_OUTPUT_LABELS)
 
 
-async def process_daw_export_job(job: Job, storage: StorageBackend) -> dict[str, Any]:
-    """Resolve stems + MIDI (reusing the cache), assemble the bundle, store it."""
+async def keep_delivered(job: Job, credits: float) -> None:
+    """Record that ``job`` has delivered ``credits`` worth of its charge: stems or MIDI it made and stored, which the
+    song keeps. If the pack then fails, the refund keeps that much (the bundle rule: they cost what they would on their
+    own) and returns the rest."""
+    await job.set({Job.kept_credits: (job.kept_credits or 0.0) + credits})
+
+
+async def process_daw_export_job(
+    job: Job, storage: StorageBackend, remote: RemoteExtraction | None = None
+) -> dict[str, Any]:
+    """Resolve stems + MIDI (reusing the cache), assemble the bundle, store it.
+
+    ``remote`` is set when the job was routed to the RunPod worker: the stems and MIDI it still needs run there.
+    """
     source = await load_source_clip(job)
 
     # Stems: reuse a complete cached set, else run the stems worker (which
     # deletes any partial set and stores a fresh, complete one), then re-read.
     stems = await stem_children(source.id)
     if len(stems) < len(STEM_LABELS):
-        await process_stems_job(job, storage)
+        await process_stems_job(job, storage, remote=remote)
         stems = await stem_children(source.id)
+        # Kept only for a complete set: one that counts as bought, so a later pack doesn't charge for it again.
+        if len(stems) >= len(STEM_LABELS):
+            await keep_delivered(job, STEMS_COST)
 
     # MIDI: reuse cached ``midi_paths``, else run the MIDI worker (which sets
     # ``midi_paths`` on its own freshly-loaded copy — reload to pick it up).
     if not midi_complete(source):
-        await process_midi_job(job, storage)
+        await process_midi_job(job, storage, remote=remote)
         source = await load_clip(str(source.id))
+        # Here a part with no notes can be left out, and an incomplete set isn't "bought" (the next pack would charge
+        # for it again), so only a complete set keeps its price.
+        if midi_complete(source):
+            await keep_delivered(job, MIDI_COST)
 
     with tempfile.TemporaryDirectory(prefix="acemusic-daw-") as tmp_dir:
         tmp = Path(tmp_dir)

@@ -386,6 +386,12 @@ class TestMidiJob:
         saved = await Clip.get(clip.id)
         assert storage.download(saved.midi_paths["melody"]) == b"midi:melody"
 
+    async def test_an_incomplete_midi_set_stores_nothing(self, mongo_db, storage):
+        clip, job = await _song(storage, "remote-midi-short@example.com")
+        with pytest.raises(JobProcessingError, match="returned only drums, bass MIDI"):
+            await extraction_tasks.process_midi_job(job, storage, remote=_FakeRemote(["drums", "bass"]))
+        assert (await Clip.get(clip.id)).midi_paths in (None, {})
+
     async def test_stems_the_clip_has_are_sent_along(self, mongo_db, storage):
         clip, job = await _song(storage, "remote-midi-stems@example.com")
         for label in STEMS:
@@ -468,3 +474,197 @@ async def test_switched_on_the_job_is_charged_and_routed_to_the_worker(remote_se
     assert job.compute_target == "remote"
     after = await User.get(user.id)
     assert after.credits_balance == user.credits_balance - cost
+
+
+# ---------------------------------------------------------------------------
+# The DAW pack: built from stems and MIDI, so it goes to the worker when both are switched on there
+# ---------------------------------------------------------------------------
+
+
+async def _post_daw(settings, user, clip):
+    import httpx
+
+    token = create_access_token(
+        user_id=str(user.id), email=user.email, subscription_tier=user.subscription_tier, settings=settings
+    )
+    transport = httpx.ASGITransport(app=create_app(settings))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        return await ac.post(
+            f"{API_V1_PREFIX}/clips/{clip.id}/export/daw", headers={"Authorization": f"Bearer {token}"}
+        )
+
+
+async def _pro_clip(email):
+    user = await make_user(email, tier=PRO)
+    workspace = Workspace(name="WS", user_id=user.id)
+    await workspace.insert()
+    clip = Clip(
+        user_id=user.id,
+        workspace_id=workspace.id,
+        file_path=f"{user.id}/{workspace.id}/clips/{PydanticObjectId()}.wav",
+        format="wav",
+        duration=10.0,
+    )
+    await clip.insert()
+    return user, clip
+
+
+@pytest.mark.integration
+class TestDawPackRouting:
+    async def test_switched_on_it_goes_to_the_worker(self, remote_settings, real_checks):
+        user, clip = await _pro_clip("daw-remote@example.com")
+        resp = await _post_daw(remote_settings, user, clip)
+        assert resp.status_code == 202, resp.text
+        job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+        assert job.compute_target == "remote"
+        assert (await User.get(user.id)).credits_balance == user.credits_balance - credits_service.DAW_EXPORT_COST
+
+    async def test_with_only_stems_switched_on_a_song_needing_midi_is_refused_free(self, remote_settings, real_checks):
+        settings = remote_settings.model_copy(update={"extraction_modes": "stems"})
+        user, clip = await _pro_clip("daw-half@example.com")
+        resp = await _post_daw(settings, user, clip)
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["detail"] == availability.DAW_EXPORT_COMING_SOON_DETAIL
+        assert (await User.get(user.id)).credits_balance == user.credits_balance
+        assert await Job.find(Job.user_id == user.id).count() == 0
+
+    async def test_with_midi_bought_only_stems_need_switching_on(self, remote_settings, real_checks):
+        settings = remote_settings.model_copy(update={"extraction_modes": "stems"})
+        user, clip = await _pro_clip("daw-midi-had@example.com")
+        clip.midi_paths = {label: f"{clip.file_path}.{label}.mid" for label in MIDI}
+        await clip.save()
+        resp = await _post_daw(settings, user, clip)
+        assert resp.status_code == 202, resp.text
+        assert (await Job.get(PydanticObjectId(resp.json()["job_id"]))).compute_target == "remote"
+
+    async def test_switched_off_it_stays_refused(self, remote_settings, real_checks):
+        settings = remote_settings.model_copy(update={"extraction_modes": ""})
+        user, clip = await _pro_clip("daw-off@example.com")
+        resp = await _post_daw(settings, user, clip)
+        assert resp.status_code == 503, resp.text
+
+    async def test_a_song_with_everything_stays_here_for_free(self, remote_settings, real_checks):
+        user, clip = await _pro_clip("daw-all-had@example.com")
+        for label in STEMS:
+            await Clip(
+                user_id=user.id,
+                workspace_id=clip.workspace_id,
+                file_path=f"{clip.file_path}.{label}.wav",
+                format="wav",
+                title=label,
+                generation_mode="stems",
+                parent_clip_ids=[clip.id],
+            ).insert()
+        clip.midi_paths = {label: f"{clip.file_path}.{label}.mid" for label in MIDI}
+        await clip.save()
+        resp = await _post_daw(remote_settings, user, clip)
+        assert resp.status_code == 202, resp.text
+        assert (await Job.get(PydanticObjectId(resp.json()["job_id"]))).compute_target is None
+        assert (await User.get(user.id)).credits_balance == user.credits_balance
+
+
+class TestDawPackOnTheWorker:
+    def test_the_daw_pack_is_registered_with_the_extraction_wrapper(self):
+        processor = _processor(_RunPod(), _Stager())
+        assert processor._handlers["daw_export"].func == processor._run_extraction_handler
+
+    async def test_the_handler_passes_the_worker_to_stems_and_midi(self, monkeypatch):
+        from acemusic.api.tasks import daw_export as daw_tasks
+
+        seen = []
+
+        class _Stop(Exception):
+            pass
+
+        async def fake_stems(job, storage, remote=None):
+            seen.append(("stems", remote))
+            made.update({label: object() for label in STEMS})
+
+        async def fake_midi(job, storage, remote=None):
+            seen.append(("midi", remote))
+            raise _Stop
+
+        made = {}
+
+        async def no_stems(_):
+            return dict(made)
+
+        source = Clip.model_construct(id=PydanticObjectId(), midi_paths=None)
+
+        async def load(job):
+            return source
+
+        monkeypatch.setattr(daw_tasks, "load_source_clip", load)
+        monkeypatch.setattr(daw_tasks, "stem_children", no_stems)
+        monkeypatch.setattr(daw_tasks, "process_stems_job", fake_stems)
+        monkeypatch.setattr(daw_tasks, "process_midi_job", fake_midi)
+        kept = []
+
+        async def keep(job, credits):
+            kept.append(credits)
+
+        monkeypatch.setattr(daw_tasks, "keep_delivered", keep)
+        remote = object()
+        with pytest.raises(_Stop):
+            await daw_tasks.process_daw_export_job(_job(job_type="daw_export"), "storage", remote=remote)
+        assert seen == [("stems", remote), ("midi", remote)]
+        assert kept == [credits_service.STEMS_COST]  # the stems landed; the MIDI did not
+
+
+@pytest.mark.integration
+async def test_a_pack_that_fails_after_its_stems_refunds_only_the_rest(remote_settings, real_checks, storage):
+    from acemusic.api.models import JobStatus
+    from acemusic.api.tasks import daw_export as daw_tasks
+
+    user, clip = await _pro_clip("daw-partial-refund@example.com")
+    storage.upload(clip.file_path, b"RIFF song")
+    resp = await _post_daw(remote_settings, user, clip)
+    assert resp.status_code == 202, resp.text
+    job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+
+    # The worker makes the stems, then returns no MIDI.
+    with pytest.raises(JobProcessingError):
+        await daw_tasks.process_daw_export_job(job, storage, remote=_FakeRemote(STEMS))
+    await job.set({Job.status: JobStatus.FAILED})
+    await credits_service.refund_failed_job(job)
+
+    assert len(await _stem_children(clip)) == 4  # the song keeps its stems...
+    after = await User.get(user.id)
+    assert after.credits_balance == user.credits_balance - credits_service.STEMS_COST  # ...for what they cost alone
+    # and, the stems now bought, a pack later costs only the MIDI's share.
+    assert credits_service.daw_pack_cost(has_stems=True, has_midi=False) == credits_service.MIDI_COST
+
+
+@pytest.mark.integration
+async def test_an_incomplete_local_midi_set_keeps_nothing(mongo_db, storage, monkeypatch):
+    """Here (no worker) a part with no notes can be left out: that MIDI isn't bought, so a failed pack keeps nothing."""
+    from acemusic.api.tasks import daw_export as daw_tasks
+
+    clip, job = await _song(storage, "daw-local-partial-midi@example.com")
+    for label in STEMS:
+        child = Clip(
+            user_id=clip.user_id,
+            workspace_id=clip.workspace_id,
+            file_path=f"{clip.user_id}/{clip.workspace_id}/clips/{PydanticObjectId()}.wav",
+            title=label,
+            format="wav",
+            parent_clip_ids=[clip.id],
+            generation_mode="stems",
+        )
+        storage.upload(child.file_path, b"stem")
+        await child.insert()
+
+    async def partial_midi(job, storage, remote=None):
+        source = await Clip.get(clip.id)
+        await source.set({Clip.midi_paths: {"drums": "x.mid", "bass": "y.mid"}})
+
+    kept = []
+
+    async def keep(job, credits):
+        kept.append(credits)
+
+    monkeypatch.setattr(daw_tasks, "process_midi_job", partial_midi)
+    monkeypatch.setattr(daw_tasks, "keep_delivered", keep)
+    with pytest.raises(Exception):
+        await daw_tasks.process_daw_export_job(job, storage)
+    assert kept == []
