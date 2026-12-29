@@ -53,6 +53,26 @@ describe("home page (#722)", () => {
     }
   })
 
+  it("renders the Plans call to action as a button, and the sign-in link in readable text", () => {
+    render(
+      <SignedIn
+        value={{
+          ...SIGNED_IN,
+          user: null,
+          accessToken: null,
+          isAuthenticated: false,
+        }}
+      >
+        <HomePage />
+      </SignedIn>
+    )
+    const links = screen.getAllByRole("link", { name: "Make a song free" })
+    expect(links[0]).toHaveAttribute("data-slot", "button")
+    expect(
+      screen.getByRole("link", { name: "Sign in" }).parentElement
+    ).toHaveClass("text-foreground")
+  })
+
   it("adds no fields when the visitor came without ad tags", () => {
     render(<HomePage />)
     const form = screen.getByLabelText("Describe your song").closest("form")!
