@@ -37,11 +37,19 @@ export function isModelAvailable(model: ModelInfo): boolean {
  * account. Prefers the standard default, then the first model this account can use. `selected` itself when it can
  * be used, or when the list hasn't loaded yet.
  */
-export function usableModelKey(models: ModelInfo[], selected: string, isPro: boolean): string {
+export function usableModelKey(
+  models: ModelInfo[],
+  selected: string,
+  isPro: boolean
+): string {
   const canUse = (m: ModelInfo) => isModelAvailable(m) && (isPro || !m.pro_only)
   const current = models.find((m) => m.key === selected)
-  if (!current || canUse(current)) return selected
-  const fallback = models.find((m) => m.key === DEFAULT_MODEL_KEY && canUse(m)) ?? models.find(canUse)
+  // Kept while the list hasn't loaded. A loaded list without the saved key (a model since hidden, such as ACE Music
+  // while it is off) falls back like a model that can't be used, so forms never send a key the menu doesn't show.
+  if (models.length === 0 || (current && canUse(current))) return selected
+  const fallback =
+    models.find((m) => m.key === DEFAULT_MODEL_KEY && canUse(m)) ??
+    models.find(canUse)
   return fallback?.key ?? selected
 }
 
