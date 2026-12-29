@@ -26,7 +26,7 @@ from .signin_code import SigninCode
 from .signup_network_count import SignupNetworkCount
 from .soundcloud_connection import SoundCloudConnection
 from .soundcloud_unshare import SoundCloudUnshare
-from .user import OAuthIdentity, User
+from .user import OAuthIdentity, SignupSource, User
 from .video import Video
 from .voice_model import VoiceModel, VoiceModelStatus
 from .workspace import Workspace
@@ -64,6 +64,7 @@ __all__ = [
     "VoiceModel",
     "VoiceModelStatus",
     "OAuthIdentity",
+    "SignupSource",
     "User",
     "Workspace",
     "Clip",

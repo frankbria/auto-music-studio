@@ -8,6 +8,8 @@ import {
   clearStateCookies,
   collectStateCookies,
   cookieOptions,
+  joinCookies,
+  signupSourceCookie,
 } from "@/lib/auth-server"
 import {
   bodyTooLarge,
@@ -39,7 +41,10 @@ export async function POST(
     )
   }
 
-  const cookieHeader = collectStateCookies(request)
+  const cookieHeader = joinCookies(
+    collectStateCookies(request),
+    signupSourceCookie(request)
+  )
   const res = await fetch(`${BACKEND_URL}/api/v1/auth/callback/${provider}`, {
     method: "POST",
     headers: {

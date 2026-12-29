@@ -73,7 +73,7 @@ from ..auth.oauth import (
 from ..auth.tokens import create_access_token, create_refresh_token
 from ..exceptions import EmailAlreadyRegisteredError
 from ..models import SigninCode, User
-from ..services import free_credits, users as user_service, workspaces as workspace_service
+from ..services import free_credits, signup_source, users as user_service, workspaces as workspace_service
 from ..settings import ApiSettings
 from ..utils.rate_limit import client_key
 
@@ -291,6 +291,7 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
             # permission move together if either is ever changed.
             email_verified=info.email_verified,
             signup_rules=free_credits.rules_for(request, settings),
+            source=signup_source.from_request(request),
         )
     except EmailAlreadyRegisteredError as exc:
         # Unreachable from here while the 403 gate above stands, and kept deliberately:
@@ -506,7 +507,9 @@ async def email_verify(body: EmailVerifyRequest, request: Request, response: Res
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_BAD_CODE)
 
     response.delete_cookie(email_code.CHALLENGE_COOKIE, path=_state_cookie_path(request))
-    user = await user_service.get_or_create_email_user(email, signup_rules=free_credits.rules_for(request, settings))
+    user = await user_service.get_or_create_email_user(
+        email, signup_rules=free_credits.rules_for(request, settings), source=signup_source.from_request(request)
+    )
     return await _complete_sign_in(user, settings)
 
 

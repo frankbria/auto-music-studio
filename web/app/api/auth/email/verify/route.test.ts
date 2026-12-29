@@ -37,6 +37,42 @@ function backend(status: number, body: unknown) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe("email verify route", () => {
+  it("forwards the kept signup source with the challenge, and drops a malformed one", async () => {
+    const fetchMock = backend(200, {
+      access_token: "a",
+      refresh_token: "r",
+      expires_in: 900,
+    })
+    await POST(
+      request(
+        { email: "a@example.com", code: "123456" },
+        {
+          cookie: `${EMAIL_CHALLENGE_COOKIE}=nonce-1; ams_src=youtube|paid|launch-dec`,
+        }
+      )
+    )
+    await POST(
+      request(
+        { email: "a@example.com", code: "123456" },
+        { cookie: `${EMAIL_CHALLENGE_COOKIE}=nonce-1; ams_src=<b>` }
+      )
+    )
+
+    const sent = fetchMock.mock.calls.map(
+      (call) =>
+        (
+          (call as unknown as [string, RequestInit])[1].headers as Record<
+            string,
+            string
+          >
+        ).cookie
+    )
+    expect(sent).toEqual([
+      `${EMAIL_CHALLENGE_COOKIE}=nonce-1; ams_src=youtube|paid|launch-dec`,
+      `${EMAIL_CHALLENGE_COOKIE}=nonce-1`,
+    ])
+  })
+
   it("forwards the challenge and IP, keeps the session, and drops the spent challenge", async () => {
     const fetchMock = backend(200, {
       access_token: "a",

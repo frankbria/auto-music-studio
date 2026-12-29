@@ -11,6 +11,8 @@ import {
   REFRESH_MAX_AGE,
   accessCookieOptions,
   cookieOptions,
+  joinCookies,
+  signupSourceCookie,
 } from "@/lib/auth-server"
 import {
   bodyTooLarge,
@@ -34,6 +36,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const challenge = request.cookies.get(EMAIL_CHALLENGE_COOKIE)?.value
+  const cookieHeader = joinCookies(
+    challenge ? `${EMAIL_CHALLENGE_COOKIE}=${challenge}` : "",
+    signupSourceCookie(request)
+  )
   let res: Response
   try {
     res = await fetchWithTimeout(`${BACKEND_URL}/api/v1/auth/email/verify`, {
@@ -41,9 +47,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       headers: {
         "content-type": "application/json",
         ...clientIpHeaders(request),
-        ...(challenge
-          ? { cookie: `${EMAIL_CHALLENGE_COOKIE}=${challenge}` }
-          : {}),
+        ...(cookieHeader ? { cookie: cookieHeader } : {}),
       },
       body: JSON.stringify({ email, code }),
     })

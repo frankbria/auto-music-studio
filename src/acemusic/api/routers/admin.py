@@ -32,6 +32,7 @@ from ..services import (
     moderation,
     reports as report_service,
     screening,
+    signup_source,
 )
 from ..settings import ApiSettings
 
@@ -411,3 +412,15 @@ async def grant_to_user(key: str, email: str, current: CurrentUser = Depends(req
 async def revoke_from_user(key: str, email: str, current: CurrentUser = Depends(require_admin)) -> FeatureFlagsResponse:
     await feature_flags.set_user_grant(current.user_id, key, email, False)
     return FeatureFlagsResponse(flags=await feature_flags.admin_overview())
+
+
+class SignupSourcesResponse(BaseModel):
+    """Accounts opened in the window, by the link that brought them (``services/signup_source``)."""
+
+    days: int
+    rows: list[signup_source.SourceRow]
+
+
+@router.get("/reports/signup-sources", response_model=SignupSourcesResponse)
+async def signup_sources(days: int = Query(30, ge=1, le=365)) -> SignupSourcesResponse:
+    return SignupSourcesResponse(days=days, rows=await signup_source.report(days))

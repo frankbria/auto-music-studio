@@ -3,6 +3,7 @@
 import type { NextRequest, NextResponse } from "next/server"
 
 import { OAUTH_STATE_PREFIX } from "./auth"
+import { SIGNUP_SOURCE_COOKIE, isSourceValue } from "./signup-source"
 
 /** Backend base URL the BFF proxies to. Server-side only, so not NEXT_PUBLIC_. */
 export const BACKEND_URL = process.env.API_BASE_URL ?? "http://localhost:8000"
@@ -53,8 +54,22 @@ export function collectStateCookies(request: NextRequest): string {
     .join("; ")
 }
 
+/** The kept signup source (lib/signup-source) as a cookie pair for the backend, or "" when there is none. */
+export function signupSourceCookie(request: NextRequest): string {
+  const value = request.cookies.get(SIGNUP_SOURCE_COOKIE)?.value
+  return isSourceValue(value) ? `${SIGNUP_SOURCE_COOKIE}=${value}` : ""
+}
+
+/** Join cookie pairs into one header value, leaving out empty ones. */
+export function joinCookies(...pairs: string[]): string {
+  return pairs.filter(Boolean).join("; ")
+}
+
 /** Expire any `oauth_state_*` cookies on the response once the flow is consumed. */
-export function clearStateCookies(request: NextRequest, response: NextResponse) {
+export function clearStateCookies(
+  request: NextRequest,
+  response: NextResponse
+) {
   for (const c of request.cookies.getAll()) {
     if (c.name.startsWith(OAUTH_STATE_PREFIX)) {
       response.cookies.set(c.name, "", cookieOptions(0))

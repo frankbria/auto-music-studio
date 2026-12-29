@@ -161,6 +161,11 @@ export function AccountMenuItems() {
           <Link href="/admin/feature-flags">Feature flags</Link>
         </DropdownMenuItem>
       )}
+      {isAdmin && (
+        <DropdownMenuItem asChild>
+          <Link href="/admin/sources">Sign-up sources</Link>
+        </DropdownMenuItem>
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuItem variant="destructive" onSelect={() => logout()}>
         Log out

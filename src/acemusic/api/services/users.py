@@ -14,7 +14,7 @@ from bson.errors import InvalidId
 from pymongo.errors import DuplicateKeyError
 
 from ..exceptions import AccountSuspendedError, EmailAlreadyRegisteredError, HandleConflictError
-from ..models import OAuthIdentity, User
+from ..models import OAuthIdentity, SignupSource, User
 from ..models.common import utcnow
 from . import free_credits
 
@@ -122,7 +122,9 @@ async def has_account(email: str) -> bool:
     return await _find_by_email(normalize_email(email)) is not None
 
 
-async def get_or_create_email_user(email: str, *, signup_rules: free_credits.SignupRules | None = None) -> User:
+async def get_or_create_email_user(
+    email: str, *, signup_rules: free_credits.SignupRules | None = None, source: SignupSource | None = None
+) -> User:
     """The account for an address whose inbox the caller has just proved control of.
 
     Matches the account's *current* address (case-insensitively), whichever way it was
@@ -138,7 +140,9 @@ async def get_or_create_email_user(email: str, *, signup_rules: free_credits.Sig
     if user is not None:
         return user
 
-    user = User(email=email, name="", **await free_credits.new_account_fields(email, signup_rules))
+    user = User(
+        email=email, name="", signup_source=source, **await free_credits.new_account_fields(email, signup_rules)
+    )
     try:
         await user.insert()
     except DuplicateKeyError:
@@ -220,6 +224,7 @@ async def get_or_create_user(
     name: str,
     email_verified: bool = False,
     signup_rules: free_credits.SignupRules | None = None,
+    source: SignupSource | None = None,
 ) -> User:
     """Find the user for an OAuth identity, creating or linking one as needed.
 
@@ -273,6 +278,7 @@ async def get_or_create_user(
         name=name,
         display_name=name,
         identities=[OAuthIdentity(provider=provider, oauth_id=oauth_id)],
+        signup_source=source,
         **await free_credits.new_account_fields(email, signup_rules),
     )
     try:
