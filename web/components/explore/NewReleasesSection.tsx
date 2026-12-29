@@ -1,4 +1,4 @@
-import Link from "next/link"
+import { AdTagLink } from "@/components/home/AdTags"
 
 import { DiscoverSection } from "./DiscoverSection"
 
@@ -11,9 +11,9 @@ export function NewReleasesSection() {
       emptyText={
         <>
           The first songs are on their way.{" "}
-          <Link href="/create" className="underline">
+          <AdTagLink href="/create" className="underline">
             Make one yourself
-          </Link>{" "}
+          </AdTagLink>{" "}
           and set it to public to see it here.
         </>
       }

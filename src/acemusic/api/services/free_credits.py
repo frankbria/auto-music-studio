@@ -1,4 +1,4 @@
-"""Who gets the free monthly credits: one account per address, a few new accounts per network a day.
+"""Who gets the free monthly credits: one account per address, a few new accounts per network a day, one per browser a month.
 
 Off unless ``ACEMUSIC_API_FREE_CREDIT_RULES_ENABLED`` is on. While on:
 
@@ -7,7 +7,9 @@ Off unless ``ACEMUSIC_API_FREE_CREDIT_RULES_ENABLED`` is on. While on:
 * A new account starts without the free monthly credits, and isn't topped up to them each
   month, when its address read canonically (:func:`canonical_email`) already has an account,
   when its network (an IPv4 address, or an IPv6 /64) has already opened :data:`NEW_ACCOUNTS_PER_IP_PER_DAY`
-  new accounts that UTC day, or when the address is on an email relay service (:data:`RELAY_DOMAINS`). It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
+  new accounts that UTC day, when the address is on an email relay service (:data:`RELAY_DOMAINS`), or when it is
+  opened in a browser that opened an account with the free credits in the last 30 days (:data:`BROWSER_COOKIE`).
+  It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
 
 Signing in to an existing account is never affected. Every new account stores its canonical
 address whether or not the rules are on, so turning them on later also sees accounts opened before.
@@ -54,6 +56,14 @@ ADDRESS_HAS_ACCOUNT = "address_has_account"
 NETWORK_LIMIT = "network_limit"
 #: Opened on an email relay address (SimpleLogin, Firefox Relay and the like), which gives unlimited addresses.
 RELAY_ADDRESS = "relay_address"
+BROWSER_LIMIT = "browser_limit"
+
+#: A first-party cookie, set by the web app after a sign-in to an account that got the free credits in the last
+#: :data:`BROWSER_WINDOW`, that marks the browser for the rest of that window. A new account opened in a marked
+#: browser gets no free credits. The browser's copy holds only when it runs out (so a later sign-in never shortens
+#: it); the web app forwards it here as ``=1`` while it runs, and it is used for nothing else.
+BROWSER_COOKIE = "ams_free_claimed"
+BROWSER_WINDOW = timedelta(days=30)
 
 _NOTICES = {
     ADDRESS_HAS_ACCOUNT: "Free credits go to one account per email address, and this address already has one.",
@@ -62,6 +72,7 @@ _NOTICES = {
         "and this account was opened after that."
     ),
     RELAY_ADDRESS: "Free credits don't go to accounts on email relay addresses.",
+    BROWSER_LIMIT: "Free credits go to one new account per browser every 30 days, and this browser already opened one.",
 }
 _PENDING_NOTICE = "Your free credits arrive when you first create something."
 DEFERRED_NOTICE = "Free credits for new accounts ran out for today. Yours arrive tomorrow, with the first thing you create after midnight UTC."
@@ -166,6 +177,8 @@ class SignupRules:
     #: The network's slot for the day of this request, or None when the network rule is skipped (the client's IP
     #: can't be told apart from the proxy's, or no server secret is set). The IP itself goes no further.
     slot: NetworkSlot | None
+    #: The browser carries :data:`BROWSER_COOKIE`: an account with the free credits was opened in it lately.
+    browser_claimed: bool = False
 
 
 def network_key(ip: str, day: str, secret: str) -> str:
@@ -312,7 +325,10 @@ def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
         # The network count is keyed with the server secret; without one there is nothing safe to store.
         logger.warning("Free-credit rules: ACEMUSIC_API_JWT_SECRET_KEY is not set, so the per-network limit is skipped")
         key = None
-    return SignupRules(slot=network_slot(key, settings.jwt_secret_key) if key else None)
+    return SignupRules(
+        slot=network_slot(key, settings.jwt_secret_key) if key else None,
+        browser_claimed=request.cookies.get(BROWSER_COOKIE) == "1",
+    )
 
 
 async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | None:
@@ -330,6 +346,8 @@ async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | No
         return NETWORK_LIMIT
     if is_relay(canonical):
         return RELAY_ADDRESS
+    if rules.browser_claimed:
+        return BROWSER_LIMIT
     return None
 
 
@@ -352,6 +370,22 @@ async def new_account_fields(email: str, rules: SignupRules | None) -> dict[str,
 def gets_free_allocation(user: User) -> bool:
     """False for a free-plan account opened without the free credits; a paid plan always gets its allocation."""
     return not (user.free_credits_withheld and tiers.normalise(user.subscription_tier) == tiers.FREE)
+
+
+def browser_mark_seconds(user: User, settings: ApiSettings, now: datetime | None = None) -> int | None:
+    """How long the browser that just signed in to ``user`` should carry :data:`BROWSER_COOKIE`, or None.
+
+    Marked while the rules are on, for a free-plan account that got the free credits, until
+    :data:`BROWSER_WINDOW` after it was opened.
+    """
+    if not settings.free_credit_rules_enabled or user.free_credits_withheld:
+        return None
+    if tiers.normalise(user.subscription_tier) != tiers.FREE:
+        return None
+    now = now or datetime.now(timezone.utc)
+    created = user.created_at if user.created_at.tzinfo else user.created_at.replace(tzinfo=timezone.utc)
+    remaining = int((created + BROWSER_WINDOW - now).total_seconds())
+    return remaining if remaining > 0 else None
 
 
 def sales_open(settings: ApiSettings) -> bool:

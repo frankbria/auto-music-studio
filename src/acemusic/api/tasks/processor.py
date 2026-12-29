@@ -17,11 +17,13 @@ cancels in-flight work for a graceful shutdown.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import logging
 import re
+import threading
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from datetime import timedelta
 from functools import partial
 from typing import Any
@@ -33,7 +35,7 @@ from acemusic.client import AceStepClient
 from acemusic.config import load_config
 from acemusic.image_client import ImageGenerationClient
 from acemusic.mastering_orchestrator import MasteringOrchestrator
-from acemusic.runpod_client import RunPodClient
+from acemusic.runpod_client import RunPodClient, RunPodError
 from acemusic.storage import StorageBackend, get_storage_backend
 from acemusic.utils import get_duration
 from acemusic.video_client import VideoGenerationService
@@ -42,12 +44,13 @@ from .. import database
 from ..models import Clip, Job, JobStatus
 from ..models.common import utcnow
 from ..services import credits as credits_service
+from ..services.source_staging import SourceStager
 from .artwork import ARTWORK_JOB_HANDLERS
-from .common import JobProcessingError, failure_message
+from .common import ComputeRefusedError, JobProcessingError, failure_message
 from .daw_export import DAW_EXPORT_JOB_HANDLERS
 from .editing import EDIT_JOB_HANDLERS
 from .export import EXPORT_JOB_HANDLERS
-from .extraction import EXTRACTION_JOB_HANDLERS
+from .extraction import EXTRACTION_JOB_HANDLERS, RemoteExtraction
 from .iterative import ITERATIVE_JOB_HANDLERS
 from .mastering import MASTERING_JOB_HANDLERS
 from .studio import STUDIO_JOB_HANDLERS
@@ -132,6 +135,132 @@ def _shorten_title(text: str) -> str:
     return text[:_DERIVED_TITLE_MAX].rsplit(" ", 1)[0] + "…"
 
 
+#: RunPod answers that turn the work away rather than reject our request: authentication or billing (an empty balance
+#: can answer any of 401, 402 or 403), rate limits, and server errors that outlived the client's retries.
+_REFUSAL_STATUSES = frozenset({401, 402, 403, 429})
+
+
+def _submit_failure(job_id: object, exc: RunPodError) -> Exception:
+    """What a failed RunPod submit fails the job with. A refusal says song making is temporarily unavailable; a 400
+    or 422 is a request this app built wrongly, so it keeps the generic message and is logged loudly; a transport
+    failure keeps its own (busy) message."""
+    status = exc.status_code
+    if status is not None and (status in _REFUSAL_STATUSES or status >= 500):
+        logger.warning("RunPod refused job %s (HTTP %s): failing it as unavailable", job_id, status)
+        return ComputeRefusedError()
+    if status in (400, 422):
+        logger.error("RunPod rejected job %s as a bad request (HTTP %s): a bug in what this app sends", job_id, status)
+    return exc
+
+
+class RemoteEditClient:
+    """A RunPod client for editing jobs: source paths on this host become links the worker downloads.
+
+    The iterative handlers pass ``src_audio_path`` (and a mashup's ``ref_audio_path``) as they do for the local
+    engine; here each file is staged in the bucket and sent as ``src_audio_url`` / ``reference_audio_url``. It has no
+    ``base_url``, so ``active_voice`` sets no LoRA (RunPod has no voice endpoints; the router refuses a voice there).
+    """
+
+    base_url = None
+    _LINKS = {
+        "src_audio_path": "src_audio_url",
+        "ref_audio_path": "reference_audio_url",
+        "reference_audio_path": "reference_audio_url",
+    }
+
+    def __init__(self, runpod: RunPodClient, stager: SourceStager, job_id: object = None) -> None:
+        self.runpod = runpod
+        self.stager = stager
+        self.job_id = job_id
+        self._submitted: list[str] = []
+        self._finished: set[str] = set()
+        # submit_task runs in a worker thread the job can't stop: a shutdown cancels the awaiting coroutine while the
+        # submit carries on. ``close`` waits for it, and a submit that returns after ``close`` cancels its own task.
+        self._lock = threading.Condition()
+        self._in_flight = 0
+        self._closed = False
+
+    def submit_task(self, **kwargs: Any) -> str:
+        with self._lock:
+            if self._closed:
+                raise JobProcessingError("The editing job stopped before its task was sent")
+            self._in_flight += 1
+        try:
+            try:
+                task_id = self._send(kwargs)
+            except RunPodError as exc:
+                failure = _submit_failure(self.job_id, exc)
+                if failure is exc:
+                    raise  # unchanged, so its own cause (the network error) still shows it was busy
+                raise failure from exc
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+                self._lock.notify_all()
+        with self._lock:
+            self._submitted.append(task_id)
+            late = self._closed
+            if late:
+                self._finished.add(task_id)  # cancelled here, so the job's clean-up doesn't cancel it again
+        if late:
+            # The job stopped while this submit was in flight: nobody will watch the task, so it must not run. Its
+            # clean-up may already have run, before this submit's upload was recorded, so remove the sources here too.
+            self.stager.cleanup()
+            try:
+                self.runpod.cancel(task_id)
+                logger.info("Cancelled RunPod job %s, sent after its editing job had stopped", task_id)
+            except Exception:
+                logger.exception("Could not cancel RunPod job %s: it may still run and use GPU time", task_id)
+        return task_id
+
+    def _send(self, kwargs: dict[str, Any]) -> str:
+        """Stage the job's source files and submit it to RunPod; return the task id."""
+        for path_field, url_field in self._LINKS.items():
+            path = kwargs.pop(path_field, None)
+            if path:
+                kwargs[url_field] = self.stager.stage(path)
+        return self.runpod.submit_task(**kwargs)
+
+    def close(self, timeout: float) -> bool:
+        """Refuse new submits and wait up to ``timeout`` for one in flight; False if one is still running."""
+        with self._lock:
+            self._closed = True
+            return self._lock.wait_for(lambda: self._in_flight == 0, timeout)
+
+    def query_result(self, task_id: str) -> dict[str, Any]:
+        return self.runpod.query_result(task_id)
+
+    def live_workers(self) -> int | None:
+        return self.runpod.live_workers()
+
+    def download_audio(self, url: str) -> bytes:
+        return self.runpod.download_audio(url)
+
+    def finished(self, task_id: str) -> None:
+        self._finished.add(task_id)
+
+    def unfinished(self) -> list[str]:
+        return [task_id for task_id in self._submitted if task_id not in self._finished]
+
+
+class RemoteExtractionClient(RemoteEditClient):
+    """A RunPod client for stems and MIDI jobs (``docker/handler.py`` ``run_extraction``).
+
+    The worker's input is its own (``worker_task``, ``src_audio_url``, ``stem_urls``, ``bpm``), not ACE-Step's
+    ``/release_task`` fields, so it is sent as given. ``src_audio_path`` and each of ``stem_paths`` are staged and
+    become links, as an editing job's source does.
+    """
+
+    def _send(self, kwargs: dict[str, Any]) -> str:
+        path = kwargs.pop("src_audio_path", None)
+        if path:
+            kwargs["src_audio_url"] = self.stager.stage(path)
+        stem_paths = kwargs.pop("stem_paths", None)
+        if stem_paths:
+            kwargs["stem_urls"] = {label: self.stager.stage(stem) for label, stem in stem_paths.items()}
+        return self.runpod.submit(kwargs)
+
+
 class JobProcessor:
     """Background worker pool that processes queued jobs by ``job_type``.
 
@@ -154,8 +283,12 @@ class JobProcessor:
         heartbeat_interval: float = 30.0,
         client_factory: Callable[[], AceStepClient] | None = None,
         runpod_client_factory: Callable[[], RunPodClient] | None = None,
+        source_stager_factory: Callable[[str], SourceStager] | None = None,
         runpod_timeout: float = 300.0,
         runpod_poll_interval: float = 5.0,
+        runpod_queue_timeout: float = 900.0,
+        runpod_queue_grace: float = 180.0,
+        runpod_queue_check_interval: float = 60.0,
         mastering_orchestrator_factory: Callable[[], MasteringOrchestrator] | None = None,
         image_client_factory: Callable[[], ImageGenerationClient | None] | None = None,
         video_client_factory: Callable[[], VideoGenerationService | None] | None = None,
@@ -173,8 +306,17 @@ class JobProcessor:
         # rather than silently running locally. The remote poll interval defaults
         # higher than the local one to tolerate serverless cold starts.
         self._runpod_client_factory = runpod_client_factory
+        self._source_stager_factory = source_stager_factory
         self._runpod_timeout = runpod_timeout
         self._runpod_poll_interval = runpod_poll_interval
+        # A job left waiting in RunPod's queue because no worker can start (an empty account balance, no GPUs) is
+        # failed well before ``runpod_timeout``: once ``/health`` shows no live worker on three checks in a row,
+        # ``runpod_queue_check_interval`` apart and spanning at least ``runpod_queue_grace`` (throttling can clear
+        # in minutes), or after ``runpod_queue_timeout`` in the queue whatever health says. A cold start keeps
+        # its time: its worker shows as initializing.
+        self._runpod_queue_timeout = runpod_queue_timeout
+        self._runpod_queue_grace = runpod_queue_grace
+        self._runpod_queue_check_interval = runpod_queue_check_interval
         # Mastering orchestrator (US-12.3). The factory builds the orchestrator
         # from the configured backends (Dolby/LANDR/Bakuage); None only when no
         # mastering credentials are set at all, in which case the mastering handler
@@ -223,12 +365,14 @@ class JobProcessor:
         # contract, so all are adapted onto the registry the same way.
         for job_type, storage_handler in {
             **EDIT_JOB_HANDLERS,
-            **EXTRACTION_JOB_HANDLERS,
             **EXPORT_JOB_HANDLERS,
-            **DAW_EXPORT_JOB_HANDLERS,
             **STUDIO_JOB_HANDLERS,
         }.items():
             self._handlers[job_type] = partial(self._run_storage_handler, storage_handler)
+        # Stems and MIDI, and the DAW pack built from them, run here or on the RunPod worker (``job.compute_target``),
+        # so they get their own wrapper.
+        for job_type, extraction_handler in {**EXTRACTION_JOB_HANDLERS, **DAW_EXPORT_JOB_HANDLERS}.items():
+            self._handlers[job_type] = partial(self._run_extraction_handler, extraction_handler)
         # Iterative generation handlers (US-10.3) are generative: they need the
         # ACE-Step client and the poll loop in addition to storage, so they are
         # adapted through their own injecting wrapper.
@@ -436,13 +580,77 @@ class JobProcessor:
         return await storage_handler(job, self._storage_factory())
 
     async def _run_iterative_handler(self, iterative_handler: Any, job: Job) -> dict[str, Any]:
-        """Adapt an iterative handler (US-10.3), injecting storage, the ACE-Step client and the poll loop."""
-        return await iterative_handler(
-            job,
-            storage=self._storage_factory(),
-            client=self._client_factory(),
-            poll=self._poll_until_complete,
-        )
+        """Adapt an iterative handler (US-10.3), injecting storage, the engine client and the poll loop.
+
+        A job routed to RunPod gets a client that stages each source song in the bucket and hands the worker a link
+        (``services/source_staging.py``), RunPod's poll cadence and budget, and a cancel at RunPod for any task it
+        stops waiting for. The staged sources are deleted however the job ends: completed, failed, timed out, or
+        cancelled by a shutdown (the sweeper then re-queues the job, and the next run stages afresh).
+        """
+        if job.compute_target != "remote":
+            return await iterative_handler(
+                job,
+                storage=self._storage_factory(),
+                client=self._client_factory(),
+                poll=self._poll_until_complete,
+            )
+        if self._runpod_client_factory is None:
+            raise JobProcessingError("Editing job routed to remote compute but RunPod is not configured")
+        if self._source_stager_factory is None:
+            raise JobProcessingError("Editing job routed to remote compute but source staging is not configured")
+        client = RemoteEditClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)), job.id)
+        async with self._remote_session(job, client) as poll:
+            return await iterative_handler(job, storage=self._storage_factory(), client=client, poll=poll)
+
+    async def _run_extraction_handler(self, extraction_handler: Any, job: Job) -> dict[str, Any]:
+        """Adapt a stems or MIDI handler: run it here, or on the RunPod worker when the job was routed there.
+
+        A job routed to the worker gets a :class:`RemoteExtraction` with the same staging, poll budget, cancel and
+        clean-up as an editing job sent there.
+        """
+        if job.compute_target != "remote":
+            return await extraction_handler(job, self._storage_factory())
+        if self._runpod_client_factory is None:
+            raise JobProcessingError("Stems or MIDI job routed to remote compute but RunPod is not configured")
+        if self._source_stager_factory is None:
+            raise JobProcessingError("Stems or MIDI job routed to remote compute but source staging is not configured")
+        client = RemoteExtractionClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)), job.id)
+        async with self._remote_session(job, client) as poll:
+            return await extraction_handler(job, self._storage_factory(), remote=RemoteExtraction(client, poll))
+
+    @contextlib.asynccontextmanager
+    async def _remote_session(self, job: Job, client: RemoteEditClient) -> AsyncIterator[Any]:
+        """Yield the poll for tasks sent through ``client``; on the way out, stop and clean up whatever is left.
+
+        The poll uses RunPod's cadence and budget and watches for a queue no worker can take.
+        """
+
+        async def poll(remote: RemoteEditClient, task_id: str) -> dict[str, Any]:
+            result = await self._poll_until_complete(
+                remote,
+                task_id,
+                poll_interval=self._runpod_poll_interval,
+                timeout=self._runpod_timeout,
+                watch_queue=True,
+            )
+            remote.finished(task_id)
+            return result
+
+        try:
+            yield poll
+        finally:
+            # A submit still in flight (a shutdown cancels the wait, not the thread) is let finish first, so its task
+            # is known and cancelled rather than left running with its source deleted; one that outlasts the grace
+            # cancels itself when it returns. A task given up on (timeout, error, shutdown) may still be queued at
+            # RunPod: cancel it, or it can start later and spend GPU time on a job already failed and refunded. Then
+            # remove the staged sources.
+            if not await asyncio.to_thread(client.close, _SUBMIT_GRACE_SECONDS):
+                logger.error(
+                    "A RunPod submit for job %s outlasted the grace; it cancels its task when it returns", job.id
+                )
+            for task_id in client.unfinished():
+                await self._cancel_remote(client.runpod, task_id)
+            await asyncio.to_thread(client.stager.cleanup)
 
     async def _run_mastering_handler(self, mastering_handler: Any, job: Job) -> dict[str, Any]:
         """Adapt a mastering handler (US-12.2/US-12.3), injecting storage and the orchestrator."""
@@ -522,10 +730,17 @@ class JobProcessor:
                 except asyncio.CancelledError:
                     await self._cancel_submitted(client, submit)
                     raise
+                except RunPodError as exc:
+                    failure = _submit_failure(job.id, exc)
+                    if failure is exc:
+                        raise  # unchanged, so its own cause (the network error) still shows it was busy
+                    raise failure from exc
             else:
                 task_id = await asyncio.to_thread(submit_call)
             try:
-                result = await self._poll_until_complete(client, task_id, poll_interval=poll_interval, timeout=timeout)
+                result = await self._poll_until_complete(
+                    client, task_id, poll_interval=poll_interval, timeout=timeout, watch_queue=remote
+                )
             except BaseException:
                 # Given up on (timeout, a status error, shutdown): the job may still be queued at RunPod. Cancel it,
                 # or it can start later, spend GPU time, and produce a song for a job already failed and refunded.
@@ -576,21 +791,45 @@ class JobProcessor:
         *,
         poll_interval: float | None = None,
         timeout: float | None = None,
+        watch_queue: bool = False,
     ) -> dict[str, Any]:
         """Poll query_result until the task reaches a terminal state or times out.
 
         ``poll_interval``/``timeout`` default to the local ACE-Step cadence so
         existing callers (the iterative handlers) keep their behaviour; the remote
-        path passes RunPod's longer cadence/budget.
+        path passes RunPod's longer cadence/budget, and ``watch_queue`` to fail a job no
+        worker can take (:class:`ComputeRefusedError`) instead of waiting out the budget.
         """
         interval = poll_interval if poll_interval is not None else self._ace_poll_interval
         budget = timeout if timeout is not None else self._poll_timeout
         start = time.monotonic()
+        last_check: float | None = None
+        no_workers: list[float] = []  # when each check in the current run of "no live worker" was made
         while True:
             result = await asyncio.to_thread(client.query_result, task_id)
             if result.get("status") in _TERMINAL_STATES:
                 return result
-            if time.monotonic() - start > budget:
+            now = time.monotonic()
+            if watch_queue and result.get("queued"):
+                if now - start > self._runpod_queue_timeout:
+                    logger.warning("RunPod job %s still queued after %.0fs: failing it", task_id, now - start)
+                    raise ComputeRefusedError()
+                if last_check is None or now - last_check >= self._runpod_queue_check_interval:
+                    last_check = now
+                    live = await asyncio.to_thread(client.live_workers)
+                    # Unreadable health says nothing either way, so it ends the run like a live worker does.
+                    no_workers = no_workers + [now] if live == 0 else []
+                    if len(no_workers) >= 3 and no_workers[-1] - no_workers[0] >= self._runpod_queue_grace:
+                        logger.warning(
+                            "RunPod job %s queued with no live worker on %d checks over %.0fs: failing it",
+                            task_id,
+                            len(no_workers),
+                            no_workers[-1] - no_workers[0],
+                        )
+                        raise ComputeRefusedError()
+            else:
+                no_workers = []
+            if now - start > budget:
                 raise JobProcessingError(f"Timed out after {budget:.0f}s waiting for task {task_id}")
             await asyncio.sleep(interval)
 

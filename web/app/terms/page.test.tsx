@@ -41,6 +41,14 @@ describe("legal pages (#805)", () => {
     )
   })
 
+  it("says exactly what the free-credit browser cookie holds", async () => {
+    const { container } = render(await PrivacyPage())
+
+    expect(container).toHaveTextContent(
+      "it holds only the date it runs out (30 days after the account that claimed them was opened), nothing else about you, and is used for nothing else."
+    )
+  })
+
   it("fills in what the deployment sets", async () => {
     vi.stubEnv("LEGAL_OPERATOR_NAME", "Example Music LLC")
     vi.stubEnv("LEGAL_CONTACT_EMAIL", "legal@example.com")

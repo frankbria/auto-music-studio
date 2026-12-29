@@ -14,6 +14,7 @@ from beanie import PydanticObjectId
 
 from ..models import Job
 from .jobs import create_job
+from .routing import ComputeTarget
 
 EXTEND_JOB_TYPE = "extend"
 COVER_JOB_TYPE = "cover"
@@ -43,6 +44,7 @@ async def create_iterative_job(
     workspace_id: PydanticObjectId,
     job_type: str,
     params: dict,
+    compute_target: ComputeTarget | None = None,
 ) -> Job:
     """Persist a queued iterative-generation job and dispatch it.
 
@@ -59,4 +61,5 @@ async def create_iterative_job(
         job_type=job_type,
         params=params,
         valid_types=ITERATIVE_JOB_TYPES,
+        compute_target=compute_target,
     )

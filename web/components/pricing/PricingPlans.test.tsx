@@ -52,6 +52,32 @@ describe("PricingPlans (#804)", () => {
     )
   })
 
+  it("carries a visitor's ad tags on every way to start, so a new account still records them", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(PLANS))
+    )
+    window.history.replaceState(
+      null,
+      "",
+      "/pricing?utm_source=youtube&utm_campaign=launch&ref=x"
+    )
+    try {
+      render(<PricingPlans />)
+      await screen.findByRole("region", { name: "Pro plan" })
+      expect(tile("Free").getByRole("link")).toHaveAttribute(
+        "href",
+        "/create?utm_source=youtube&utm_campaign=launch"
+      )
+      expect(tile("Pro").getByRole("link")).toHaveAttribute(
+        "href",
+        "/settings/billing?interval=month&utm_source=youtube&utm_campaign=launch"
+      )
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
+  })
+
   it("keeps the prices but offers no way to pay while song making isn't live", async () => {
     vi.stubGlobal(
       "fetch",

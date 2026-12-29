@@ -52,6 +52,10 @@ _STATUS_MAP = {
 
 DEFAULT_BASE_URL = "https://api.runpod.ai/v2"
 
+#: The ``/health`` worker states that mean a worker is up or on its way. Throttled (no GPU to be had) and unhealthy
+#: workers aren't counted.
+LIVE_WORKER_STATES = ("idle", "initializing", "ready", "running")
+
 
 class RunPodError(Exception):
     """Raised when the RunPod API returns an error or is unreachable.
@@ -67,12 +71,17 @@ class RunPodError(Exception):
       established but the server was slow to respond (e.g. a cold start spinning
       up a serverless worker). Connect timeouts and refused/DNS failures leave
       it False so an unreachable host still fast-fails.
+
+    ``status_code`` is the HTTP status RunPod answered with, for an HTTP-status error; None otherwise.
     """
 
-    def __init__(self, message: str, *, is_timeout: bool = False, is_connection: bool = False) -> None:
+    def __init__(
+        self, message: str, *, is_timeout: bool = False, is_connection: bool = False, status_code: int | None = None
+    ) -> None:
         super().__init__(message)
         self.is_timeout = is_timeout
         self.is_connection = is_connection
+        self.status_code = status_code
 
 
 class RunPodClient:
@@ -105,7 +114,10 @@ class RunPodClient:
                 raise RunPodError(f"No job id in RunPod response: {data}")
             return job_id
         except httpx.HTTPStatusError as exc:
-            raise RunPodError(f"RunPod submit failed: {exc.response.status_code} {exc.response.text}") from exc
+            raise RunPodError(
+                f"RunPod submit failed: {exc.response.status_code} {exc.response.text}",
+                status_code=exc.response.status_code,
+            ) from exc
         except httpx.RequestError as exc:
             raise RunPodError(
                 f"RunPod submit failed: {exc}", is_timeout=isinstance(exc, httpx.ReadTimeout), is_connection=True
@@ -131,6 +143,7 @@ class RunPodClient:
               - status: "pending" | "completed" | "failed"
               - audio_urls: list of audio URLs (empty until completed)
               - error: error message string or None
+              - files: a stems or MIDI job's files by name, only when the worker sent them
               - delay_ms / execution_ms: RunPod's own timings, only when it sends them
 
         Transient 5xx responses are retried with backoff before failing.
@@ -146,16 +159,27 @@ class RunPodClient:
             response.raise_for_status()
             data = response.json()
         except httpx.HTTPStatusError as exc:
-            raise RunPodError(f"RunPod status failed: {exc.response.status_code} {exc.response.text}") from exc
+            raise RunPodError(
+                f"RunPod status failed: {exc.response.status_code} {exc.response.text}",
+                status_code=exc.response.status_code,
+            ) from exc
         except httpx.RequestError as exc:
             raise RunPodError(
                 f"RunPod status failed: {exc}", is_timeout=isinstance(exc, httpx.ReadTimeout), is_connection=True
             ) from exc
 
-        status = _STATUS_MAP.get(str(data.get("status", "")).lower(), "pending")
+        raw_status = str(data.get("status", "")).lower()
+        status = _STATUS_MAP.get(raw_status, "pending")
         error = data.get("error")
         audio_urls = _extract_audio_urls(data.get("output")) if status == "completed" else []
-        result: dict = {"status": status, "audio_urls": audio_urls, "error": error}
+        # ``queued``: still waiting for a worker to take it (IN_QUEUE), as against running (IN_PROGRESS). The
+        # processor watches a job that stays queued for a sign that no worker can start.
+        result: dict = {"status": status, "audio_urls": audio_urls, "error": error, "queued": raw_status == "in_queue"}
+        # A stems or MIDI job's files by name ({"vocals": link, ...}, docker/handler.py ``run_extraction``).
+        if status == "completed":
+            files = _named_files(data.get("output"))
+            if files:
+                result["files"] = files
         # RunPod's own timings, in milliseconds: delayTime is the wait before a worker took the job (queue and cold
         # start), executionTime the run itself. Passed on when RunPod sends them, for measuring GPU cost per job.
         for source, key in (("delayTime", "delay_ms"), ("executionTime", "execution_ms")):
@@ -179,7 +203,10 @@ class RunPodClient:
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise RunPodError(f"RunPod cancel failed: {exc.response.status_code} {exc.response.text}") from exc
+            raise RunPodError(
+                f"RunPod cancel failed: {exc.response.status_code} {exc.response.text}",
+                status_code=exc.response.status_code,
+            ) from exc
         except httpx.RequestError as exc:
             raise RunPodError(
                 f"RunPod cancel failed: {exc}", is_timeout=isinstance(exc, httpx.ReadTimeout), is_connection=True
@@ -242,6 +269,23 @@ class RunPodClient:
             return None
         return body if isinstance(body, dict) else None
 
+    def live_workers(self, timeout: float = 5.0) -> int | None:
+        """How many of the endpoint's workers are idle, initializing, ready or running, from ``/health``.
+
+        Zero means no worker is up or on its way (none at all, or only throttled or unhealthy ones), as when the
+        account can't pay for one. None when ``/health`` can't be read, which says nothing either way.
+        """
+        details = self.health_details(timeout=timeout)
+        workers = details.get("workers") if details else None
+        if not isinstance(workers, dict):
+            return None
+        total = 0
+        for state in LIVE_WORKER_STATES:
+            count = workers.get(state, 0)
+            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                total += count
+        return total
+
 
 def _release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Map :meth:`AceStepClient.submit_task`-style keyword arguments onto ``/release_task`` fields."""
@@ -251,6 +295,14 @@ def _release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
     if params.get("model"):
         params["model"] = ace_step_model_name(params["model"])
     return release_task_fields(params)
+
+
+def _named_files(output: Any) -> dict[str, str]:
+    """The ``files`` map of a worker's output (name -> https link), keeping only entries that are both strings."""
+    files = output.get("files") if isinstance(output, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {name: link for name, link in files.items() if isinstance(name, str) and isinstance(link, str) and link}
 
 
 def _extract_audio_urls(output: Any) -> list[str]:

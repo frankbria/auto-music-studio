@@ -17,6 +17,7 @@ import {
   signInNav,
   type NavLinkItem,
 } from "@/config/navigation"
+import { AdTagLink } from "@/components/home/AdTags"
 import { AuthContext } from "@/contexts/auth-context"
 import { useCredits } from "@/contexts/credits-context"
 import { useUnreadCount } from "@/contexts/notifications-context"
@@ -42,17 +43,27 @@ const tabBase =
 const tabActive =
   "font-medium text-sidebar-foreground [&_svg]:text-sidebar-primary"
 
-function Tab({ item, pathname }: { item: NavLinkItem; pathname: string }) {
+/** `tagged` carries this page's ad tags, for a signed-out visitor (lib/signup-source). */
+function Tab({
+  item,
+  pathname,
+  tagged,
+}: {
+  item: NavLinkItem
+  pathname: string
+  tagged?: boolean
+}) {
   const active = isActive(pathname, item.href)
+  const TabLink = tagged ? AdTagLink : Link
   return (
-    <Link
+    <TabLink
       href={item.href}
       aria-current={active ? "page" : undefined}
       className={cn(tabBase, active && tabActive)}
     >
       <HugeiconsIcon icon={item.icon} size={22} />
       {item.label}
-    </Link>
+    </TabLink>
   )
 }
 
@@ -64,7 +75,14 @@ function SignInTab({ pathname }: { pathname: string }) {
 }
 
 /** The destinations with no tab of their own. Mounted only while the menu is open. */
-function MoreItems({ items }: { items: NavLinkItem[] }) {
+function MoreItems({
+  items,
+  tagged,
+}: {
+  items: NavLinkItem[]
+  tagged?: boolean
+}) {
+  const ItemLink = tagged ? AdTagLink : Link
   const { isFreeTier, isLoading } = useSubscriptionTier()
   const unread = useUnreadCount()
   const { state: credits } = useCredits()
@@ -80,7 +98,7 @@ function MoreItems({ items }: { items: NavLinkItem[] }) {
       )}
       {items.map((item) => (
         <DropdownMenuItem key={item.id} asChild>
-          <Link href={item.href}>
+          <ItemLink href={item.href}>
             <HugeiconsIcon icon={item.icon} />
             {item.label}
             {item.pro && isFreeTier && !isLoading && (
@@ -94,7 +112,7 @@ function MoreItems({ items }: { items: NavLinkItem[] }) {
                 <span className="sr-only"> unread</span>
               </Badge>
             )}
-          </Link>
+          </ItemLink>
         </DropdownMenuItem>
       ))}
     </>
@@ -122,11 +140,11 @@ export function MobileNav() {
       className="fixed inset-x-0 bottom-0 z-40 flex border-t border-border bg-sidebar md:hidden"
     >
       {tabs.map((item) => (
-        <Tab key={item.id} item={item} pathname={pathname} />
+        <Tab key={item.id} item={item} pathname={pathname} tagged={signedOut} />
       ))}
       {signedOut && (
         <>
-          <Tab item={pricingNav} pathname={pathname} />
+          <Tab item={pricingNav} pathname={pathname} tagged />
           <Suspense>
             <SignInTab pathname={pathname} />
           </Suspense>
@@ -162,6 +180,7 @@ export function MobileNav() {
           {/* The account menu below has the settings link. */}
           <MoreItems
             items={beyondTabs.filter((item) => item.id !== "account")}
+            tagged={signedOut}
           />
           <DropdownMenuSeparator />
           <AccountMenuItems />

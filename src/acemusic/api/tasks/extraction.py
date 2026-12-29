@@ -9,6 +9,9 @@ results, and record them.
 * **Stems** become four child :class:`~acemusic.api.models.clip.Clip` records
   (``generation_mode="stems"``) with lineage back to the source, mirroring how
   the editing handlers store derived clips.
+* Either runs on this host (the CLI clients) or, when the job was routed there
+  (``job.compute_target == "remote"``), on the RunPod worker through
+  :class:`RemoteExtraction`; storing the results is the same either way.
 * **MIDI** files are *not* clips — they are uploaded as ``.mid`` objects and
   referenced from the source clip's ``midi_paths`` map, which is both the cache
   and the retrieval source.
@@ -28,7 +31,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +70,35 @@ def _extract_midi(source_path: Path, output_dir: Path, base_name: str, bpm: floa
     return client.save_midi(extracted, output_dir, base_name, bpm=bpm)
 
 
-async def process_stems_job(job: Job, storage: StorageBackend) -> dict[str, Any]:
+class RemoteExtraction:
+    """Runs one stems or MIDI task on the RunPod worker (``docker/handler.py`` ``run_extraction``).
+
+    ``client`` stages the files and submits (``tasks/processor.py`` ``RemoteExtractionClient``); ``poll`` waits with
+    RunPod's budget. The processor cancels and cleans up whatever the job leaves behind, however it ends.
+    """
+
+    def __init__(self, client: Any, poll: Callable[[Any, str], Awaitable[dict[str, Any]]]) -> None:
+        self.client = client
+        self.poll = poll
+
+    async def run(self, task: str, labels: Iterable[str], **inputs: Any) -> list[tuple[str, bytes]]:
+        """Send ``task`` with ``inputs``; return each of ``labels`` the worker made, as (label, bytes), in order."""
+        task_id = await asyncio.to_thread(partial(self.client.submit_task, worker_task=task, **inputs))
+        result = await self.poll(self.client, task_id)
+        if result.get("status") != "completed":
+            raise JobProcessingError(f"{task} failed on the GPU worker: {result.get('error') or 'no reason given'}")
+        files = result.get("files") or {}
+        produced: list[tuple[str, bytes]] = []
+        for label in labels:
+            link = files.get(label)
+            if link:
+                produced.append((label, await asyncio.to_thread(self.client.download_audio, link)))
+        return produced
+
+
+async def process_stems_job(
+    job: Job, storage: StorageBackend, remote: RemoteExtraction | None = None
+) -> dict[str, Any]:
     """Separate the source into stems and store each as a linked child clip.
 
     A failure partway through (upload/insert error on a later stem) rolls back
@@ -79,13 +111,19 @@ async def process_stems_job(job: Job, storage: StorageBackend) -> dict[str, Any]
     with tempfile.TemporaryDirectory(prefix="acemusic-stems-") as tmp_dir:
         input_path = Path(tmp_dir) / f"source.{native_format(source)}"
         input_path.write_bytes(await download_clip(storage, source))
-        stem_paths = await asyncio.to_thread(_separate_stems, input_path, Path(tmp_dir), str(source.id))
-        # Read the produced stem bytes while the temp dir still exists, in the
-        # canonical label order so the result is deterministic.
-        produced = [(label, Path(stem_paths[label]).read_bytes()) for label in STEM_LABELS if label in stem_paths]
+        if remote is not None:
+            produced = await remote.run(STEMS_JOB_TYPE, STEM_LABELS, src_audio_path=str(input_path))
+        else:
+            stem_paths = await asyncio.to_thread(_separate_stems, input_path, Path(tmp_dir), str(source.id))
+            # Read the produced stem bytes while the temp dir still exists, in the
+            # canonical label order so the result is deterministic.
+            produced = [(label, Path(stem_paths[label]).read_bytes()) for label in STEM_LABELS if label in stem_paths]
 
     if not produced:
         raise JobProcessingError(f"Stem separation produced no output for clip {source.id}")
+    if remote is not None and len(produced) != len(STEM_LABELS):
+        # A set is stored whole or not at all, so the clip never holds a stem set that looks bought but isn't complete.
+        raise JobProcessingError(f"The GPU worker returned only {', '.join(label for label, _ in produced)}")
 
     # Re-extraction (only reached when the cached set is incomplete — a complete
     # set short-circuits in the router) replaces any leftover stem children so
@@ -148,7 +186,17 @@ async def _store_stem_clips(
     return clip_ids
 
 
-async def process_midi_job(job: Job, storage: StorageBackend) -> dict[str, Any]:
+async def _bought_stems(source: Clip) -> dict[str, Clip]:
+    """The clip's complete stem set by label (stems the owner already has), or ``{}`` when any is missing."""
+    stems = await Clip.find(
+        In(Clip.parent_clip_ids, [source.id]),
+        Clip.generation_mode == STEMS_JOB_TYPE,
+    ).to_list()
+    by_label = {clip.title: clip for clip in stems if clip.title in STEM_LABELS}
+    return by_label if len(by_label) == len(STEM_LABELS) else {}
+
+
+async def process_midi_job(job: Job, storage: StorageBackend, remote: RemoteExtraction | None = None) -> dict[str, Any]:
     """Extract MIDI from the source and store the files (not as clips).
 
     The uploaded ``.mid`` objects are referenced from the source clip's
@@ -162,13 +210,31 @@ async def process_midi_job(job: Job, storage: StorageBackend) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="acemusic-midi-") as tmp_dir:
         input_path = Path(tmp_dir) / f"source.{native_format(source)}"
         input_path.write_bytes(await download_clip(storage, source))
-        midi_files = await asyncio.to_thread(_extract_midi, input_path, Path(tmp_dir), str(source.id), bpm)
-        produced = [
-            (label, Path(midi_files[label]).read_bytes()) for label in MIDI_OUTPUT_LABELS if label in midi_files
-        ]
+        if remote is not None:
+            # On the worker MIDI is transcribed from the separated parts. Stems the clip already has are sent along so
+            # the song isn't separated again; otherwise the worker separates for itself and returns only the MIDI, so
+            # nothing here saves stems the owner didn't buy.
+            stem_paths: dict[str, str] = {}
+            for label, stem in (await _bought_stems(source)).items():
+                stem_path = Path(tmp_dir) / f"stem-{label}.wav"
+                stem_path.write_bytes(await download_clip(storage, stem))
+                stem_paths[label] = str(stem_path)
+            inputs: dict[str, Any] = {"src_audio_path": str(input_path), "bpm": bpm}
+            if stem_paths:
+                inputs["stem_paths"] = stem_paths
+            produced = await remote.run(MIDI_JOB_TYPE, MIDI_OUTPUT_LABELS, **inputs)
+        else:
+            midi_files = await asyncio.to_thread(_extract_midi, input_path, Path(tmp_dir), str(source.id), bpm)
+            produced = [
+                (label, Path(midi_files[label]).read_bytes()) for label in MIDI_OUTPUT_LABELS if label in midi_files
+            ]
 
     if not produced:
         raise JobProcessingError(f"MIDI extraction produced no output for clip {source.id}")
+    if remote is not None and len(produced) != len(MIDI_OUTPUT_LABELS):
+        # The worker writes every part, an empty one too; fewer means it went wrong. Stored whole or not at all, like
+        # stems, so a clip never holds a MIDI set that looks bought but can't make a DAW pack.
+        raise JobProcessingError(f"The GPU worker returned only {', '.join(label for label, _ in produced)} MIDI")
 
     midi_paths = await _store_midi_files(job, source, storage, produced)
     # Record the artifacts on the parent clip: this is the cache + retrieval

@@ -17,6 +17,15 @@ from .common import utcnow
 DEFAULT_CREDITS_BALANCE = 10.0
 
 
+class SignupSource(BaseModel):
+    """Where a new account came from: the source, medium and campaign of the link that brought its browser
+    (``services/signup_source``). First party only; shared with no one."""
+
+    source: str
+    medium: str | None = None
+    campaign: str | None = None
+
+
 class OAuthIdentity(BaseModel):
     """One provider account that signs into a :class:`User` (#111)."""
 
@@ -134,6 +143,8 @@ class User(Document):
     # constants.MODELS), used to seed the creation-page model selector. Null
     # means "no preference"; the UI falls back to its own default.
     default_model: str | None = None
+    #: The link that brought this account's browser, when it named one (``services/signup_source``).
+    signup_source: SignupSource | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
 

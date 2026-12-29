@@ -147,6 +147,12 @@ class ApiSettings(BaseSettings):
     #: refuses them before charging. A deployment with a co-located engine turns them on with
     #: ACEMUSIC_API_EDITING_TOOLS_ENABLED=true.
     editing_tools_enabled: bool = False
+    #: The editing tools switched on one by one, comma-separated (``extend,cover``): see ``services/editing_modes.py``.
+    #: Unset or empty, every mode is off (unless ``editing_tools_enabled`` turns them all on for a co-located engine).
+    editing_modes: str = ""
+    #: Stems and MIDI switched on one by one on the RunPod worker, comma-separated (``stems,midi``): see
+    #: ``services/extraction_modes.py``. Unset or empty, both stay off unless their libraries are on this host.
+    extraction_modes: str = ""
 
     # RunPod serverless remote routing (US-11.2). The credentials are optional: a
     # deployment without them runs local-only — ``runpod_enabled`` is False, so the
@@ -164,10 +170,24 @@ class ApiSettings(BaseSettings):
     runpod_base_url: str = "https://api.runpod.ai/v2"
     runpod_timeout: float = Field(default=1200.0, gt=0)
     runpod_poll_interval: float = Field(default=5.0, gt=0)
+    #: The most a remote job may wait in RunPod's queue before it is failed as "temporarily unavailable" (refunded),
+    #: whatever ``/health`` says. Above a cold start's longest wait (the image, 3-5 minutes, then up to 480 s loading
+    #: the models), below ``runpod_timeout``. A queue with no live worker at all fails sooner (the processor's
+    #: health check, about 3-4 minutes).
+    runpod_queue_timeout: float = Field(default=900.0, gt=0)
     #: The models the RunPod endpoint has loaded, comma-separated app names (``turbo,xl-turbo``): its
     #: ACESTEP_CONFIG_PATH, ACESTEP_CONFIG_PATH2 and ACESTEP_CONFIG_PATH3, at most three. ACE-Step quietly runs its
     #: primary model for any other name, so a remote request for one is refused before charging instead.
     runpod_models: str = "turbo"
+
+    #: Where an editing job routed to RunPod stages its source song for the worker: the private R2 bucket the worker
+    #: already delivers finished songs to (``ams-runpod-audio``), with a token limited to that bucket. The source goes
+    #: under ``runpod/sources/<job id>/``, so the bucket's 1-day ``runpod/`` expiry backs up the processor's own
+    #: clean-up, and reaches the worker as a presigned link that lasts an hour. Unset, editing jobs stay local-only.
+    staging_bucket: str | None = None
+    staging_endpoint_url: str | None = None
+    staging_access_key_id: str | None = None
+    staging_secret_access_key: str | None = None
 
     # RunPod Network Volume (US-11.5). ``runpod_network_volume_id`` names the
     # persisted weights volume that ``scripts/runpod-setup.py`` provisions once and
@@ -327,6 +347,16 @@ class ApiSettings(BaseSettings):
         configured = {price: plan for plan, interval in pairs if (price := self.stripe_price_id(plan, interval))}
         # Subscribers who checked out on the pre-#695 Price stay Pro after PRICE_ID_PRO_MONTHLY replaces it.
         return ({self.stripe_price_id_pro: "pro"} if self.stripe_price_id_pro else {}) | configured
+
+    @property
+    def staging_enabled(self) -> bool:
+        """True only when all four source-staging settings are set (editing jobs can run on RunPod)."""
+        return bool(
+            self.staging_bucket
+            and self.staging_endpoint_url
+            and self.staging_access_key_id
+            and self.staging_secret_access_key
+        )
 
     @property
     def runpod_enabled(self) -> bool:

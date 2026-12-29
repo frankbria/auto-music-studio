@@ -47,7 +47,11 @@ describe("callback route", () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ access_token: "a", refresh_token: "r", expires_in: 900 }),
+      json: async () => ({
+        access_token: "a",
+        refresh_token: "r",
+        expires_in: 900,
+      }),
     }))
     vi.stubGlobal("fetch", fetchMock)
     const req = new NextRequest(
@@ -67,6 +71,65 @@ describe("callback route", () => {
     expect((init.headers as Record<string, string>)["x-forwarded-for"]).toBe(
       "198.51.100.9"
     )
+  })
+
+  it("forwards the free-credit mark and never shortens it", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        access_token: "a",
+        refresh_token: "r",
+        expires_in: 900,
+        free_credits_browser_mark: 3600,
+      }),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+    const req = new NextRequest(
+      new URL("http://localhost:3000/api/auth/callback/google"),
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          // A fresh mark with ten days left, from a newer account; this older one has an hour left.
+          cookie: `ams_free_claimed=${Math.floor(Date.now() / 1000) + 10 * 86400}`,
+        },
+        body: JSON.stringify({ code: "c", state: "s" }),
+      }
+    )
+
+    const res = await POST(req, ctx)
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect((init.headers as Record<string, string>).cookie).toBe(
+      "ams_free_claimed=1"
+    )
+    expect(res.headers.get("set-cookie") ?? "").not.toContain(
+      "ams_free_claimed"
+    )
+  })
+
+  it("sends on a well-formed signup source and drops anything else", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        access_token: "a",
+        refresh_token: "r",
+        expires_in: 900,
+      }),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    await POST(request({ code: "c", state: "s", source: "tiktok|paid" }), ctx)
+    await POST(request({ code: "c", state: "s", source: "<b>" }), ctx)
+
+    const bodies = fetchMock.mock.calls.map((call) =>
+      JSON.parse((call as unknown as [string, RequestInit])[1].body as string)
+    )
+    expect(bodies).toEqual([
+      { code: "c", state: "s", source: "tiktok|paid" },
+      { code: "c", state: "s" },
+    ])
   })
 
   it("400s for an unknown provider without calling the backend", async () => {

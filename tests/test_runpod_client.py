@@ -146,6 +146,7 @@ class TestQueryResult:
             "status": "completed",
             "audio_urls": ["http://x/a.wav", "http://x/b.wav"],
             "error": None,
+            "queued": False,
         }
 
     def test_completed_extracts_urls_from_dict_output(self):
@@ -178,7 +179,7 @@ class TestQueryResult:
         resp = _ok({"status": raw_status})
         with patch("acemusic.runpod_client.httpx.get", return_value=resp):
             result = _client().query_result("job-1")
-        assert result == {"status": "pending", "audio_urls": [], "error": None}
+        assert result == {"status": "pending", "audio_urls": [], "error": None, "queued": raw_status == "IN_QUEUE"}
 
     def test_failed_surfaces_error_message(self):
         resp = _ok({"status": "FAILED", "error": "worker OOM"})
