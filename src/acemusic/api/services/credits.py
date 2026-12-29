@@ -352,7 +352,7 @@ async def refund_topup(
             await record_transaction(
                 user_id=user_id,
                 amount=-got,
-                action_type="topup_refund",
+                action_type="pack_refunded",
                 job_id="",
                 balance_after=monthly + purchased - got,
                 purchased_amount=-got,

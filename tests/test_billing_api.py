@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import BillingEvent, CreditTransaction, User
-from acemusic.api.services import billing as billing_service, credits as credits_service
+from acemusic.api.services import billing as billing_service, credits as credits_service, usage as usage_service
 from acemusic.api.settings import ApiSettings
 from tests.users import make_user
 
@@ -1421,7 +1421,7 @@ class TestTopUpRefund:
         assert resp.json()["status"] == "refunded"
         assert (await User.get(user.id)).purchased_credits == 0.0
         row = await CreditTransaction.find_one(CreditTransaction.user_id == user.id)
-        assert row.action_type == "topup_refund" and row.amount == -100.0 and row.purchased_amount == -100.0
+        assert row.action_type == "pack_refunded" and row.amount == -100.0 and row.purchased_amount == -100.0
 
     async def test_a_redelivered_refund_takes_back_once(self, client) -> None:
         user = await self._buy(client, "refund-dupe@example.com")
@@ -1494,6 +1494,32 @@ class TestTopUpRefund:
         await _post_event(client, "charge.refunded", self._charge(5000), event_id="evt_refund_over")
 
         assert (await User.get(user.id)).purchased_credits == 50.0
+
+    async def test_a_retry_writes_the_history_a_failed_delivery_missed(self, client) -> None:
+        # The credits were taken back but the history write failed: the retry finds the credits settled and still
+        # records the refund, without taking anything twice.
+        user = await self._buy(client, "refund-history@example.com")
+        await credits_service.refund_topup(user.id, "pi_topup_1", 900, 900)
+        assert (await User.get(user.id)).purchased_credits == 0.0
+
+        resp = await _post_event(client, "charge.refunded", self._charge(900), event_id="evt_refund_retry")
+
+        assert resp.json()["status"] == "refunded"
+        [row] = await BillingEvent.find(
+            BillingEvent.user_id == user.id, BillingEvent.event_type == "charge.refunded"
+        ).to_list()
+        assert row.amount_cents == 900
+        assert await CreditTransaction.find(CreditTransaction.user_id == user.id).count() == 1
+
+    async def test_a_refunded_pack_is_not_counted_as_usage(self, client) -> None:
+        user = await self._buy(client, "refund-usage@example.com")
+        await _post_event(client, "charge.refunded", self._charge(900), event_id="evt_refund_usage")
+
+        summary = await usage_service.build_usage_summary(await User.get(user.id))
+
+        assert sum(point.credits for point in summary.daily) == 0.0
+        assert sum(total.credits for total in summary.categories) == 0.0
+        assert any(row.action_type == "pack_refunded" for row in summary.history), "still listed in the history"
 
     async def test_a_refund_that_is_not_a_pack_changes_no_credits(self, client) -> None:
         user = await _subscriber("refund-other@example.com")
