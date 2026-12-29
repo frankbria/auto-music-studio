@@ -1,9 +1,8 @@
 """Stem separation and MIDI transcription on the RunPod worker.
 
-``handler.py`` runs this as a separate program, with the Python of the extraction environment the image builds at
-``/opt/extract`` (demucs, basic-pitch, onnxruntime and soundfile; torch comes from the base image). Running it apart
-keeps those packages out of the handler's own Python, returns the GPU memory when each job ends, and never starts
-the ACE-Step server, so a stems or MIDI job doesn't load the song models.
+``handler.py`` runs this as a separate program, with its own Python: the image installs demucs, basic-pitch,
+onnxruntime and soundfile into it, on the base image's torch. Running it apart returns the GPU memory when each job
+ends, and the handler never starts the ACE-Step server for it, so a stems or MIDI job doesn't load the song models.
 
     python extract.py stems --source song.wav --out DIR
     python extract.py midi  --source song.wav --out DIR [--stems-dir DIR] [--bpm 120]

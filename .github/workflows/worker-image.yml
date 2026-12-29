@@ -78,9 +78,10 @@ jobs:
           docker run --rm --entrypoint python ace-step-worker:ci
           -c "import torch, demucs.pretrained, basic_pitch.inference, soundfile, librosa, mido; assert torch.version.cuda, 'torch lost its CUDA build'; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
 
-      # A few seconds of made-up music through /app/extract.py on CPU: four stems at 48 kHz 24-bit of one length, and
-      # MIDI files both from those stems and from the song alone.
-      - name: Stems and MIDI run
+      # A few seconds of made-up music on CPU, run through the handler's own _run_extract with the Python and program
+      # it is set to use (as a job would): four stems at 48 kHz 24-bit of one length, and MIDI files both from those
+      # stems and from the song alone. `python` here is the one the serverless worker runs handler.py with.
+      - name: Stems and MIDI run through the handler
         run: >-
           docker run --rm -v "$PWD/scripts:/checks:ro" --entrypoint python
           ace-step-worker:ci /checks/worker_extract_check.py

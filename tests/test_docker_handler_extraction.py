@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -263,3 +264,16 @@ class TestJobKey:
     def test_other_ids_get_a_fresh_key(self, handler_mod, job_id):
         key = handler_mod._job_key(job_id)
         assert len(key) == 24 and all(ch in "0123456789abcdef" for ch in key)
+
+
+class TestProgramPython:
+    """The image installs the stems and MIDI packages into the Python that runs handler.py, so that is the default."""
+
+    def test_defaults_to_the_handlers_own_python(self, monkeypatch):
+        monkeypatch.delenv("ACEMUSIC_EXTRACT_PYTHON", raising=False)
+        spec = importlib.util.spec_from_file_location("acestep_handler_python", _HANDLER_PATH)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.EXTRACT_PYTHON == sys.executable
+        assert mod.EXTRACT_SCRIPT == str(_HANDLER_PATH.parent / "extract.py")
+        assert os.path.isfile(mod.EXTRACT_SCRIPT)

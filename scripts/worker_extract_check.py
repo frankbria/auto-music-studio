@@ -4,15 +4,15 @@ Run with the worker's system Python, with ``scripts/`` mounted at ``/checks``:
 
     docker run --rm -v "$PWD/scripts:/checks:ro" --entrypoint python <image> /checks/worker_extract_check.py
 
-It writes a short stereo song (a bass line, a melody and drum clicks) at 44.1 kHz, then runs ``/app/extract.py``:
-stems must give four 48 kHz 24-bit WAVs of one length, and MIDI (from those stems, and from the song alone) must give
-MIDI files that open. Exits non-zero with the reason on any failure.
+It writes a short stereo song (a bass line, a melody and drum clicks) at 44.1 kHz, then runs ``/app/extract.py`` the
+way a job does: through the handler's own ``_run_extract``, with the program and Python it is set to use. Stems must
+give four 48 kHz 24-bit WAVs of one length, and MIDI (from those stems, and from the song alone) must give MIDI files
+that open. Exits non-zero with the reason on any failure.
 """
 
 from __future__ import annotations
 
-import json
-import subprocess
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -21,7 +21,9 @@ import mido
 import numpy as np
 import soundfile as sf
 
-EXTRACT = "/app/extract.py"
+sys.path.insert(0, "/app")
+import handler  # noqa: E402 - the worker's own handler, from the image
+
 RATE = 44100
 SECONDS = 6.0
 
@@ -45,20 +47,27 @@ def write_song(path: Path) -> None:
     sf.write(str(path), np.clip(stereo, -1, 1), RATE, subtype="PCM_16")
 
 
-def run(*args: str) -> dict[str, str]:
-    done = subprocess.run([sys.executable, EXTRACT, *args], capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        sys.exit(f"extract.py {args[0]} failed:\n{done.stderr}")
-    return json.loads(done.stdout.strip().splitlines()[-1])["files"]
+def run(task: str, *args: str, out: Path) -> dict[str, str]:
+    """Run a job's program exactly as the handler does, and return its checked file list."""
+    command = [handler.EXTRACT_PYTHON, handler.EXTRACT_SCRIPT, task, *args, "--out", str(out)]
+    try:
+        return handler._run_extract(task, command, str(out))
+    except handler.HandlerError as exc:
+        sys.exit(f"{task} failed through the handler: {exc}")
 
 
 def main() -> None:
+    for path in (handler.EXTRACT_PYTHON, handler.EXTRACT_SCRIPT):
+        if not os.path.isfile(path):
+            sys.exit(f"the handler runs {path}, which isn't in the image")
+    print(f"handler runs {handler.EXTRACT_SCRIPT} with {handler.EXTRACT_PYTHON}")
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         song = root / "song.wav"
         write_song(song)
 
-        stems = run("stems", "--source", str(song), "--out", str(root / "stems"))
+        stems = run("stems", "--source", str(song), out=root / "stems")
         if sorted(stems) != ["bass", "drums", "other", "vocals"]:
             sys.exit(f"stems gave {sorted(stems)}")
         lengths = set()
@@ -73,7 +82,7 @@ def main() -> None:
 
         for name, extra in (("from stems", ["--stems-dir", str(root / "stems")]), ("from the song", [])):
             out = root / f"midi-{len(extra)}"
-            midi = run("midi", "--source", str(song), "--out", str(out), "--bpm", "120", *extra)
+            midi = run("midi", "--source", str(song), "--bpm", "120", *extra, out=out)
             if not midi:
                 sys.exit(f"midi {name} gave no files")
             for label, path in midi.items():

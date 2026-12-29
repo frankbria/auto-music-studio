@@ -49,6 +49,7 @@ import mimetypes
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -600,10 +601,9 @@ def _download_source(url: str, folder: str, field: str) -> str:
     return path
 
 
-# Stems and MIDI run ``extract.py`` (beside this file) with the extraction environment's Python, which the image
-# builds with demucs and basic-pitch. A separate program keeps those packages out of this Python and frees the GPU
-# when each job ends.
-EXTRACT_PYTHON = os.getenv("ACEMUSIC_EXTRACT_PYTHON") or "/opt/extract/bin/python"
+# Stems and MIDI run ``extract.py`` (beside this file) as a separate program, with this same Python: the image
+# installs demucs and basic-pitch into it. A separate program frees the GPU when each job ends.
+EXTRACT_PYTHON = os.getenv("ACEMUSIC_EXTRACT_PYTHON") or sys.executable
 EXTRACT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract.py")
 EXTRACTION_TASKS = ("stems", "midi")
 STEM_LABELS = ("drums", "bass", "other", "vocals")
