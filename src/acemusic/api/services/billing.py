@@ -525,6 +525,8 @@ async def handle_event(event: dict[str, Any], price_tiers: dict[str, str] | None
         return await _handle_subscription_change(event_id, event_type, obj, occurred_at, price_tiers)
     if event_type in ("invoice.paid", "invoice.payment_failed"):
         return await _handle_invoice(event_id, event_type, obj, occurred_at)
+    if event_type == "charge.refunded":
+        return await _handle_charge_refunded(event_id, event_type, obj)
 
     logger.info("billing: ignoring unhandled event type %s", event_type)
     return "ignored"
@@ -556,7 +558,7 @@ async def _handle_checkout_completed(
     # possible way to misread a webhook.
     pack_id = (session.get("metadata") or {}).get(PACK_METADATA_KEY)
     if pack_id:
-        return await _handle_topup(event_id, event_type, user, pack_id)
+        return await _handle_topup(event_id, event_type, user, pack_id, session.get("payment_intent"))
 
     # Raised in review on PR #420. This handler stamped the watermark without reading it
     # back, which made it the one place the ordering guard did not protect — and the one
@@ -640,7 +642,9 @@ async def _grant_once(event_id: str, grant: Callable[[], Awaitable[object]]) -> 
     return True
 
 
-async def _handle_topup(event_id: str, event_type: str, user: User, pack_id: str) -> str:
+async def _handle_topup(
+    event_id: str, event_type: str, user: User, pack_id: str, payment_intent: str | None = None
+) -> str:
     """Credit a paid top-up pack (US-26.4 AC1).
 
     Ordering mirrors the subscription handlers: the grant lands **before** the ledger row,
@@ -661,11 +665,76 @@ async def _handle_topup(event_id: str, event_type: str, user: User, pack_id: str
 
     await _record_event(user, event_id, event_type)
 
-    if not await _grant_once(event_id, lambda: credits_service.grant_purchased_credits(user.id, pack["credits"])):
+    # With its PaymentIntent the pack is granted through its own record on the user, which a refund (even one that
+    # came first) reads in the same atomic update. A session without one (none are made that way) grants as before.
+    if payment_intent:
+        grant = lambda: credits_service.grant_topup(user.id, payment_intent, pack["credits"])  # noqa: E731
+    else:
+        grant = lambda: credits_service.grant_purchased_credits(user.id, pack["credits"])  # noqa: E731
+    if not await _grant_once(event_id, grant):
         return "duplicate"
 
     logger.info("billing: granted %s credits to %s (pack %s)", pack["credits"], user.id, pack_id)
     return "topped_up"
+
+
+async def _handle_charge_refunded(event_id: str, event_type: str, charge: dict[str, Any]) -> str:
+    """Take back a refunded pack's share of its credits, once, never below zero.
+
+    ``charge.refunded`` is sent for full and partial refunds, and its charge carries ``amount_refunded``, the total
+    refunded so far. All the credit bookkeeping is one atomic update of the user's record for that PaymentIntent (see
+    ``credits_service.refund_topup``), so redeliveries, late or overlapping partial refunds and a refund that beats
+    its checkout event all settle to the same balance. A charge that is not a pack (a subscription) leaves a record
+    that no grant ever reads.
+    """
+    payment_intent = charge.get("payment_intent")
+    amount, refunded = charge.get("amount"), charge.get("amount_refunded")
+    if (
+        not isinstance(payment_intent, str)
+        or not payment_intent.replace("_", "").isalnum()
+        or not isinstance(amount, int)
+        or amount <= 0
+        or not isinstance(refunded, int)
+        or refunded < 0
+    ):
+        logger.warning("billing: refund event %s has no PaymentIntent or usable amounts", event_id)
+        return "ignored"
+    user = await _user_for_customer(charge.get("customer"))
+    if user is None:
+        logger.warning("billing: refund for unknown customer %r", charge.get("customer"))
+        return "unknown_customer"
+
+    # One history row per refunded charge, showing the total refunded so far: an upsert that only raises the amount,
+    # so overlapping, late and retried deliveries all leave the same row. Written for any refund of a known customer's
+    # charge, subscription charges included; only a pack's credits are changed, below, and never the plan.
+    total = min(refunded, amount)
+    await BillingEvent.get_pymongo_collection().update_one(
+        {"stripe_event_id": f"refund_{payment_intent}"},
+        {
+            "$max": {"amount_cents": total},
+            # Dated at the first refund, so a retried or late delivery can't move it in the history.
+            "$setOnInsert": {
+                "created_at": datetime.now(timezone.utc),
+                "user_id": user.id,
+                "event_type": event_type,
+                "currency": charge.get("currency"),
+                "status": "refunded",
+                "description": "Refunded",
+                "credits_granted_at": None,
+            },
+        },
+        upsert=True,
+    )
+
+    applied = await credits_service.refund_topup(user.id, payment_intent, refunded, amount)
+    if applied is None:
+        return "unknown_customer"
+    newly_refunded, taken = applied
+    if newly_refunded == 0:
+        # Every real refund raises the total, so this is a redelivery or an older partial refund arriving late.
+        return "duplicate"
+    logger.info("billing: refund of %s (%s cents) took back %s credits from %s", payment_intent, total, taken, user.id)
+    return "refunded"
 
 
 async def _handle_subscription_change(
