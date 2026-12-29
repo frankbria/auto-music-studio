@@ -44,8 +44,26 @@ RUN uv venv && uv sync
 # the container is isolated, so overriding the externally-managed marker is safe here.
 RUN uv pip install --system --break-system-packages --no-cache runpod httpx boto3
 
-# Serverless handler (bridges RunPod events to the local ACE-Step API).
+# Stems and MIDI (extract.py, run by the handler as its own program): demucs separates, basic-pitch transcribes with
+# its ONNX model. They go into the same system Python, on the base image's torch: the constraints pin torch (and
+# torchaudio, when the base has it) to the versions already installed, so nothing here replaces the CUDA build.
+# basic-pitch asks for TensorFlow on Linux but runs without it; the override drops it, as pyproject.toml does (#597).
+# setuptools<82 keeps pkg_resources, which basic-pitch's resampy imports.
+RUN python -c "import importlib.metadata as m; [print(f'{p}=={m.version(p)}') for p in ('torch', 'torchaudio') if any(d.metadata['Name'] == p for d in m.distributions())]" > /tmp/extract-constraints.txt \
+    && echo "tensorflow; python_version < '3'" > /tmp/extract-overrides.txt \
+    && uv pip install --system --break-system-packages --no-cache \
+        --constraint /tmp/extract-constraints.txt --override /tmp/extract-overrides.txt \
+        demucs==4.0.1 basic-pitch==0.4.0 onnxruntime soundfile librosa mido "setuptools<82" \
+    && rm /tmp/extract-constraints.txt /tmp/extract-overrides.txt
+
+# The separation model's weights (htdemucs, about 80 MB) are built into the image, so a cold worker doesn't download
+# them on its first stems job.
+ENV TORCH_HOME=/app/models/torch
+RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs')"
+
+# Serverless handler (bridges RunPod events to the local ACE-Step API) and the stems / MIDI program.
 COPY handler.py /app/handler.py
+COPY extract.py /app/extract.py
 
 # Load model weights from the Network Volume cache, never from the image (§5.3). This is
 # the pod path; on serverless, handler.py uses /runpod-volume/models/.cache instead.
