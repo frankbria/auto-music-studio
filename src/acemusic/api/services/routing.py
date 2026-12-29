@@ -37,6 +37,8 @@ class ComputeTarget(str, Enum):
     REMOTE = "remote"
     #: ACE Music's hosted API (``services/ace_music.py``), chosen by model, never by routing preference.
     ACE = "ace"
+    #: Modal, the backup song engine (``modal_client``): a song from a listed QA account, never by routing preference.
+    MODAL = "modal"
 
 
 class ComputePreference(str, Enum):

@@ -22,14 +22,14 @@ WORKDIR /app
 # should be able to invalidate it.
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev --extra api --extra s3
+    uv sync --frozen --no-install-project --no-dev --extra api --extra s3 --extra modal
 
 COPY src ./src
 # --no-editable: an editable install points at /app/src, which would make the runtime
 # stage depend on source that its own COPY happens to place identically. Install the
 # package properly instead.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable --extra api --extra s3
+    uv sync --frozen --no-dev --no-editable --extra api --extra s3 --extra modal
 
 
 FROM python:3.12-slim AS runtime

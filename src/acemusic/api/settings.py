@@ -186,6 +186,22 @@ class ApiSettings(BaseSettings):
     ace_timeout: float = Field(default=1800.0, gt=0)
     ace_poll_interval: float = Field(default=5.0, gt=0)
 
+    # Modal, the backup song engine (``modal_client``, ``deploy/modal/ams_songs.py``). Built with the token from these
+    # settings only, never from the environment; the token is never logged. Songs go to Modal only for the users in
+    # ``modal_force_user_ids`` (QA's check) until the failover is built and switched on.
+    modal_token_id: SecretStr | None = None
+    modal_token_secret: SecretStr | None = None
+    modal_app: str = "ams-songs-backup"
+    modal_function: str = "generate"
+    #: How long one song may take on Modal, from the spawn; the call is cancelled after it. The function's own limit
+    #: is 900 s (``deploy/modal/ams_songs.py``), so this matches it.
+    modal_timeout: float = Field(default=900.0, gt=0)
+    modal_poll_interval: float = Field(default=5.0, gt=0)
+    #: The most songs a UTC day that go to Modal (the owner's budget is the backstop). Over it, a song isn't sent.
+    modal_daily_job_cap: int = Field(default=40, ge=0)
+    #: User ids whose songs go straight to Modal, skipping RunPod: QA's account for the go-live checks. Comma-separated.
+    modal_force_user_ids: str = ""
+
     runpod_api_key: str | None = None
     runpod_endpoint_id: str | None = None
     runpod_base_url: str = "https://api.runpod.ai/v2"
@@ -383,6 +399,21 @@ class ApiSettings(BaseSettings):
     def ace_ready(self) -> bool:
         """True only when ACE Music is switched on and has its key."""
         return bool(self.ace_enabled and self.ace_api_key and self.ace_api_key.get_secret_value())
+
+    @property
+    def modal_ready(self) -> bool:
+        """True only when Modal's token id and secret are both set."""
+        return bool(
+            self.modal_token_id
+            and self.modal_token_id.get_secret_value()
+            and self.modal_token_secret
+            and self.modal_token_secret.get_secret_value()
+        )
+
+    @property
+    def modal_force_user_set(self) -> frozenset[str]:
+        """``modal_force_user_ids`` as a set."""
+        return frozenset(user.strip() for user in self.modal_force_user_ids.split(",") if user.strip())
 
     @property
     def runpod_enabled(self) -> bool:
