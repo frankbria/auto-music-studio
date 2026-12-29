@@ -23,11 +23,7 @@ export function SongInfo() {
       <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted">
         {/* Keyed per track, so a failed load is retried whenever a track starts: a failure may be transient, or
             art may be added later. */}
-        {track ? (
-          <ClipArtwork key={track.id} clipId={track.id} fallback={glyph} />
-        ) : (
-          glyph
-        )}
+        {track ? <ClipArtwork key={track.id} clipId={track.id} /> : glyph}
       </div>
       <div className="min-w-0">
         <p className="truncate text-sm font-medium text-foreground">
