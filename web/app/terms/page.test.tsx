@@ -27,6 +27,20 @@ describe("legal pages (#805)", () => {
     expect(container).toHaveTextContent("the laws of [to be confirmed],")
   })
 
+  it("allows commercial use of output on every plan, without undoing the disclaimer", async () => {
+    const { container } = render(await TermsPage())
+
+    expect(container).toHaveTextContent(
+      "You may use Your Output commercially, for example in videos, podcasts, games or releases, on every plan, including Free."
+    )
+    expect(container).toHaveTextContent(
+      "we do not promise that any particular output is fit for commercial release"
+    )
+    expect(container).toHaveTextContent(
+      "ACCURATE, ORIGINAL OR FIT FOR COMMERCIAL RELEASE."
+    )
+  })
+
   it("fills in what the deployment sets", async () => {
     vi.stubEnv("LEGAL_OPERATOR_NAME", "Example Music LLC")
     vi.stubEnv("LEGAL_CONTACT_EMAIL", "legal@example.com")
@@ -42,6 +56,21 @@ describe("legal pages (#805)", () => {
     }))
       expect(link).toHaveAttribute("href", "mailto:legal@example.com")
     expect(container).not.toHaveTextContent("[to be confirmed]")
+  })
+
+  it("names the open-source music model and its licences", async () => {
+    const { container } = render(await TermsPage())
+
+    expect(container).toHaveTextContent(
+      "Songs are made by ACE-Step 1.5, an open-source music generation model"
+    )
+    expect(container).toHaveTextContent(
+      "released under the MIT License, Copyright (c) 2026 ACEStep"
+    )
+    expect(container).toHaveTextContent("released under the Apache License 2.0")
+    expect(container).toHaveTextContent(
+      "We did not train the model and cannot check that statement ourselves."
+    )
   })
 
   it.each([

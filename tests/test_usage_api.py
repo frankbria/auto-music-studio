@@ -52,7 +52,11 @@ def _auth_headers(user, settings: ApiSettings) -> dict[str, str]:
 
 async def _make_user(email: str, *, monthly: float = 0.0, purchased: float = 0.0):
     return await make_user(
-        email, credits_balance=monthly, purchased_credits=purchased, credits_reset_at=datetime.now(timezone.utc)
+        email,
+        credits_balance=monthly,
+        purchased_credits=purchased,
+        credits_reset_at=datetime.now(timezone.utc),
+        last_active_at=datetime.now(timezone.utc),
     )
 
 
