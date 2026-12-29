@@ -38,7 +38,7 @@ from .common import download_clip, load_clip, load_source_clip
 from .extraction import process_midi_job, process_stems_job
 
 
-async def _stem_children(clip_id: object) -> dict[str, Clip]:
+async def stem_children(clip_id: object) -> dict[str, Clip]:
     """The source's stem child clips, keyed by stem label (newest per label)."""
     children = (
         await Clip.find(
@@ -56,7 +56,7 @@ async def _stem_children(clip_id: object) -> dict[str, Clip]:
     return by_label
 
 
-def _midi_complete(clip: Clip) -> bool:
+def midi_complete(clip: Clip) -> bool:
     """True when ``clip.midi_paths`` holds all four MIDI labels (a usable cache)."""
     paths = clip.midi_paths or {}
     return all(label in paths for label in MIDI_OUTPUT_LABELS)
@@ -68,14 +68,14 @@ async def process_daw_export_job(job: Job, storage: StorageBackend) -> dict[str,
 
     # Stems: reuse a complete cached set, else run the stems worker (which
     # deletes any partial set and stores a fresh, complete one), then re-read.
-    stems = await _stem_children(source.id)
+    stems = await stem_children(source.id)
     if len(stems) < len(STEM_LABELS):
         await process_stems_job(job, storage)
-        stems = await _stem_children(source.id)
+        stems = await stem_children(source.id)
 
     # MIDI: reuse cached ``midi_paths``, else run the MIDI worker (which sets
     # ``midi_paths`` on its own freshly-loaded copy — reload to pick it up).
-    if not _midi_complete(source):
+    if not midi_complete(source):
         await process_midi_job(job, storage)
         source = await load_clip(str(source.id))
 
