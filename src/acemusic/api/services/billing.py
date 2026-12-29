@@ -29,7 +29,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 import stripe
-from pymongo import ReturnDocument
 
 from ..models import BillingEvent, User
 from ..settings import ApiSettings
@@ -664,14 +663,14 @@ async def _handle_topup(
         return "unknown_pack"
 
     await _record_event(user, event_id, event_type)
-    # What a later refund needs to find this pack and its credits. Set on every delivery, so a row recorded by a
-    # delivery that crashed before this line still gets it.
-    await BillingEvent.get_pymongo_collection().update_one(
-        {"stripe_event_id": event_id},
-        {"$set": {"stripe_payment_intent_id": payment_intent, "credits_purchased": pack["credits"]}},
-    )
 
-    if not await _grant_once(event_id, lambda: credits_service.grant_purchased_credits(user.id, pack["credits"])):
+    # With its PaymentIntent the pack is granted through its own record on the user, which a refund (even one that
+    # came first) reads in the same atomic update. A session without one (none are made that way) grants as before.
+    if payment_intent:
+        grant = lambda: credits_service.grant_topup(user.id, payment_intent, pack["credits"])  # noqa: E731
+    else:
+        grant = lambda: credits_service.grant_purchased_credits(user.id, pack["credits"])  # noqa: E731
+    if not await _grant_once(event_id, grant):
         return "duplicate"
 
     logger.info("billing: granted %s credits to %s (pack %s)", pack["credits"], user.id, pack_id)
@@ -679,67 +678,53 @@ async def _handle_topup(
 
 
 async def _handle_charge_refunded(event_id: str, event_type: str, charge: dict[str, Any]) -> str:
-    """Take back a refunded top-up's credits: its share of them, once, never below zero.
+    """Take back a refunded pack's share of its credits, once, never below zero.
 
     ``charge.refunded`` is sent for full and partial refunds, and its charge carries ``amount_refunded``, the total
-    refunded so far. The credits to take back are the pack's credits times that share. ``credits_reversed`` on the
-    top-up's row is the claim: a conditional update raises it to the new share, and only the difference is taken. A
-    redelivery, or an older event arriving after a newer one, finds the share already reached and takes nothing.
-
-    Refunds of subscription charges are left alone here: the subscription events decide the plan.
+    refunded so far. All the bookkeeping is one atomic update of the user's record for that PaymentIntent (see
+    ``credits_service.refund_topup``), so redeliveries, late or overlapping partial refunds and a refund that beats
+    its checkout event all settle to the same balance. A charge that is not a pack (a subscription) leaves a record
+    that no grant ever reads.
     """
     payment_intent = charge.get("payment_intent")
-    purchase = (
-        await BillingEvent.find_one(BillingEvent.stripe_payment_intent_id == payment_intent) if payment_intent else None
-    )
-    if purchase is None or not purchase.credits_purchased:
-        logger.info("billing: refund of charge %s is not a credit pack, ignoring", charge.get("id"))
-        return "not_a_topup"
-    user = await User.get(purchase.user_id)
+    amount, refunded = charge.get("amount"), charge.get("amount_refunded")
+    if (
+        not payment_intent
+        or not isinstance(amount, int)
+        or amount <= 0
+        or not isinstance(refunded, int)
+        or refunded < 0
+    ):
+        logger.warning("billing: refund event %s has no PaymentIntent or usable amounts", event_id)
+        return "ignored"
+    user = await _user_for_customer(charge.get("customer"))
     if user is None:
-        logger.warning("billing: refund for a top-up whose user %s is gone", purchase.user_id)
+        logger.warning("billing: refund for unknown customer %r", charge.get("customer"))
         return "unknown_customer"
 
-    amount, refunded = charge.get("amount"), charge.get("amount_refunded")
-    if not isinstance(amount, int) or amount <= 0 or not isinstance(refunded, int) or refunded < 0:
-        logger.warning("billing: refund event %s has no usable amounts", event_id)
-        return "ignored"
-    share = purchase.credits_purchased * min(refunded, amount) / amount
-
-    await _record_event(
+    applied = await credits_service.refund_topup(user.id, payment_intent, refunded, amount)
+    if applied is None:
+        return "unknown_customer"
+    newly_refunded, taken = applied
+    if newly_refunded == 0:
+        # Every real refund raises the total, so this is a redelivery or an older partial refund arriving late.
+        return "duplicate"
+    # The history row shows this refund's own amount, not the running total, so successive partial refunds add up.
+    recorded = await _record_event(
         user,
         event_id,
         event_type,
         {
-            "amount_paid": refunded,
+            "amount_paid": newly_refunded,
             "currency": charge.get("currency"),
             "status": "refunded",
-            "description": "Credit pack refund",
+            "description": "Refund",
         },
     )
-
-    collection = BillingEvent.get_pymongo_collection()
-    before = await collection.find_one_and_update(
-        {"_id": purchase.id, "credits_reversed": {"$not": {"$gte": share}}},
-        {"$set": {"credits_reversed": share}},
-        return_document=ReturnDocument.BEFORE,
+    logger.info(
+        "billing: refund of %s (%s cents) took back %s credits from %s", payment_intent, newly_refunded, taken, user.id
     )
-    if before is None:
-        return "duplicate"
-    previous = float(before.get("credits_reversed") or 0.0)
-    try:
-        taken = await credits_service.take_back_purchased_credits(user.id, share - previous)
-    except Exception:
-        # Release the claim so a redelivery can retry, unless a newer refund has moved it on since.
-        try:
-            await collection.update_one(
-                {"_id": purchase.id, "credits_reversed": share}, {"$set": {"credits_reversed": previous}}
-            )
-        except Exception:
-            logger.exception("billing: could not release the refund claim on %s", purchase.id)
-        raise
-    logger.info("billing: refund took back %s of %s credits from %s", taken, share - previous, user.id)
-    return "refunded"
+    return "refunded" if recorded else "duplicate"
 
 
 async def _handle_subscription_change(

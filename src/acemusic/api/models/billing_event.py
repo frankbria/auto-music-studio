@@ -51,14 +51,6 @@ class BillingEvent(Document):
     #: This flag lets a redelivery tell "already done" from "recorded but never
     #: completed" and finish the job. Null for events that grant nothing.
     credits_granted_at: datetime | None = None
-    #: A top-up's PaymentIntent (``pi_...``): how a later ``charge.refunded`` finds the pack it refunds. Null
-    #: for every other event, and for top-ups bought before refunds were handled.
-    stripe_payment_intent_id: str | None = None
-    #: The credits a top-up granted, so a refund can take back its share.
-    credits_purchased: float | None = None
-    #: How many of those credits refunds have taken back so far. Each ``charge.refunded`` carries the total
-    #: refunded to date, so this only ever rises to the share that total stands for.
-    credits_reversed: float = 0.0
     created_at: datetime = Field(default_factory=utcnow)
 
     class Settings:
@@ -68,6 +60,4 @@ class BillingEvent(Document):
             IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)]),
             # The idempotency guard. Unique, not merely indexed.
             IndexModel([("stripe_event_id", ASCENDING)], unique=True),
-            # A refund looks up the top-up it refunds. Sparse: most events have no PaymentIntent.
-            IndexModel([("stripe_payment_intent_id", ASCENDING)], sparse=True),
         ]

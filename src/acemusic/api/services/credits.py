@@ -11,6 +11,8 @@ import logging
 import math
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from functools import partial
+from typing import Any
 
 from beanie import PydanticObjectId
 from pymongo import DESCENDING, ReturnDocument
@@ -241,40 +243,123 @@ async def grant_purchased_credits(user_id: PydanticObjectId, amount: float) -> f
     return _total(doc)
 
 
-async def take_back_purchased_credits(user_id: PydanticObjectId, amount: float) -> float:
-    """Take up to ``amount`` from the purchased bucket for a refunded pack; return what was taken.
+# ---------------------------------------------------------------------------
+# Credit packs and their refunds
+# ---------------------------------------------------------------------------
+#
+# Each pack bought with a PaymentIntent keeps its state on the user document, under ``topups.<payment intent>``:
+# ``credits`` (granted, absent until the grant lands), ``refunded`` and ``amount`` (the charge's refunded total and
+# amount, in cents) and ``taken`` (credits taken back so far). The grant and every refund change that state in the
+# same atomic update as the purchased bucket, so they can arrive in either order, be redelivered, or race each
+# other, and the credits still come out right: no claim on another document can get out of step with the balance.
 
-    Only the purchased bucket: that is where the pack went, and spending empties the monthly bucket first, so
-    purchased credits that are gone were spent. Never below zero: credits already spent stay spent, and the
-    shortfall is logged. One atomic pipeline, like the spend path, so a song charged at the same moment cannot
-    leave the bucket negative.
+
+def _topup_field(payment_intent: str, name: str) -> str:
+    if not payment_intent.replace("_", "").isalnum():
+        raise ValueError("unexpected PaymentIntent id")
+    return f"topups.{payment_intent}.{name}"
+
+
+def _refunded_share(credits: Any, refunded: Any, amount: Any) -> dict:
+    """``credits`` times the refunded fraction of the charge, as an aggregation expression."""
+    amount = {"$max": [amount, 1]}
+    return {"$multiply": [credits, {"$divide": [{"$min": [refunded, amount]}, amount]}]}
+
+
+async def grant_topup(user_id: PydanticObjectId, payment_intent: str, credits: float) -> float | None:
+    """Grant a pack once per PaymentIntent, less any share a refund that came first has already claimed.
+
+    Returns the credits added, or None if this pack was granted before (or there is no such user).
     """
-    if amount <= 0:
-        return 0.0
+    if credits <= 0:
+        raise ValueError("credits must be positive")
+    field = partial(_topup_field, payment_intent)
+    share = _refunded_share(credits, {"$ifNull": [f"${field('refunded')}", 0]}, {"$ifNull": [f"${field('amount')}", 1]})
     before = await User.get_pymongo_collection().find_one_and_update(
-        {"_id": user_id},
-        [{"$set": {"purchased_credits": {"$max": [0.0, {"$subtract": [_PURCHASED, amount]}]}}}],
+        {"_id": user_id, field("credits"): {"$exists": False}},
+        [
+            {
+                "$set": {
+                    "purchased_credits": {"$add": [_PURCHASED, {"$subtract": [credits, share]}]},
+                    field("credits"): credits,
+                    field("taken"): share,
+                }
+            }
+        ],
         return_document=ReturnDocument.BEFORE,
     )
     if before is None:
-        return 0.0
+        return None
+    state = (before.get("topups") or {}).get(payment_intent) or {}
+    refunded, amount = state.get("refunded") or 0, max(state.get("amount") or 1, 1)
+    added = credits - credits * min(refunded, amount) / amount
+    if added < credits:
+        logger.info(
+            "Pack %s for %s was refunded before it landed: %s of %s credits granted",
+            payment_intent,
+            user_id,
+            added,
+            credits,
+        )
+    return added
+
+
+async def refund_topup(
+    user_id: PydanticObjectId, payment_intent: str, refunded: int, amount: int
+) -> tuple[int, float] | None:
+    """Apply a refund of a pack's charge: take back the pack's refunded share, never below zero.
+
+    ``refunded`` is the charge's refunded total so far, so this only ever raises the recorded total, and takes only
+    the difference between the new share and what was taken already. Credits already spent stay spent: what the
+    purchased bucket cannot cover is counted as taken and logged. A refund that comes before its pack is granted is
+    recorded, and the grant subtracts it. Returns ``(cents newly refunded, credits taken)``, or None for no user.
+    """
+    if amount <= 0 or refunded < 0:
+        raise ValueError("refund amounts must be positive")
+    field = partial(_topup_field, payment_intent)
+    prev_refunded = {"$ifNull": [f"${field('refunded')}", 0]}
+    new_refunded = {"$max": [prev_refunded, {"$min": [refunded, amount]}]}
+    taken = {"$ifNull": [f"${field('taken')}", 0]}
+    # An ungranted pack has no credits yet, so its share is 0 and nothing is taken.
+    target = _refunded_share({"$ifNull": [f"${field('credits')}", 0]}, new_refunded, amount)
+    delta = {"$max": [0, {"$subtract": [target, taken]}]}
+    before = await User.get_pymongo_collection().find_one_and_update(
+        {"_id": user_id},
+        [
+            {
+                "$set": {
+                    "purchased_credits": {"$max": [0.0, {"$subtract": [_PURCHASED, delta]}]},
+                    field("refunded"): new_refunded,
+                    field("amount"): amount,
+                    field("taken"): {"$add": [taken, delta]},
+                }
+            }
+        ],
+        return_document=ReturnDocument.BEFORE,
+    )
+    if before is None:
+        return None
+    state = (before.get("topups") or {}).get(payment_intent) or {}
+    prev, now = state.get("refunded") or 0, max(state.get("refunded") or 0, min(refunded, amount))
+    pack = state.get("credits") or 0.0
+    wanted = max(0.0, pack * now / amount - (state.get("taken") or 0.0))
     monthly, purchased = _before_buckets(before)
-    taken = min(purchased, amount)
-    if taken < amount:
-        logger.warning("Refund for %s: %s credits already spent, %s taken back", user_id, amount - taken, taken)
-    if taken > 0:
+    got = min(purchased, wanted)
+    if got < wanted:
+        logger.warning("Refund for %s: %s credits already spent, %s taken back", user_id, wanted - got, got)
+    if got > 0:
         try:
             await record_transaction(
                 user_id=user_id,
-                amount=-taken,
+                amount=-got,
                 action_type="topup_refund",
                 job_id="",
-                balance_after=monthly + purchased - taken,
-                purchased_amount=-taken,
+                balance_after=monthly + purchased - got,
+                purchased_amount=-got,
             )
-        except Exception:  # the credits are already taken back: failing here would let a redelivery take them twice
-            logger.exception("Refund took %s credits from %s but its ledger row failed", taken, user_id)
-    return taken
+        except Exception:  # the credits are already taken back; the ledger row is the only thing lost
+            logger.exception("Refund took %s credits from %s but its ledger row failed", got, user_id)
+    return now - prev, got
 
 
 async def grant_plan_allocation(user_id: PydanticObjectId, tier: str) -> float:
