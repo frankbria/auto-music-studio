@@ -69,6 +69,8 @@ CATEGORIES: dict[str, str] = {
     "artwork": "artwork",
     "monthly_reset": "grant",
     "plan_upgrade": "grant",
+    # A refunded pack's credits taken back: a balance movement like a grant, not usage.
+    "pack_refunded": "grant",
 }
 
 #: The one category that adds credit rather than consuming it, excluded from the charts.

@@ -76,6 +76,9 @@ class User(Document):
     # means the next monthly 50 never arrives (the balance is still above 50). Purchased
     # credits are never reset and are spent only after the monthly bucket is empty.
     purchased_credits: float = 0.0
+    # Each credit pack bought with a PaymentIntent, keyed by its id: what it granted and what refunds took back.
+    # Written only by services/credits.py (grant_topup, refund_topup), in the same atomic update as the balance.
+    topups: dict[str, dict] = Field(default_factory=dict)
     # US-26.2: when the monthly allocation was last applied. The reset is anchored to
     # ``created_at`` (the subscription anniversary) rather than the calendar month, so
     # nobody gains or loses a partial period by signing up on the 3rd. Null means it has
