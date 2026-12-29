@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Daily RunPod spending alert: file a queue row to the advisor when GPU spend passes its limits.
+
+Run once a day by cron, after the UTC day closes (23:15 on a UTC-7 machine is 06:15 UTC), on the machine that holds
+the keys file and OpenRig, from the user crontab:
+
+    15 23 * * * cd /path/to/auto-music-studio && /usr/bin/python3 scripts/runpod-spend-alert.py \
+        >> ~/.local/state/ams-spend-alert/run.log 2>&1
+
+It reads the account's spend per UTC day from RunPod's billing API (``GET /v2/billing``, which needs a key with the
+``billing:read`` scope) and files a row with ``rig queue create`` when:
+
+* yesterday's spend is over :data:`DAILY_LIMIT`;
+* the month so far reaches each of :data:`MONTH_LEVELS`;
+* from :data:`PROJECTION_FROM_DAY` complete days on, the month's projection is over :data:`PROJECTION_LIMIT`;
+* the run itself fails (no key, refused key, network or API error, an answer it can't read), so silence always means
+  "under the limits", never "broken".
+
+Each level alerts once a month and each failure once a day (a state file records what went out), and on Mondays a
+short summary row shows the check is alive. The key comes from ``RUNPOD_BILLING_API_KEY`` in the environment, or from
+that line in the keys file; it is never printed, logged or sent anywhere but RunPod. Standard library only, so the
+system Python runs it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import calendar
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+#: About 10 USD a month at this daily rate (the owner's monthly line, 29 Dec 2026).
+DAILY_LIMIT = 0.35
+#: The warning before the owner's line, and the line itself.
+MONTH_LEVELS = (7.50, 10.00)
+#: The month's projection (complete days' spend ÷ complete days × days in the month) alerts above this...
+PROJECTION_LIMIT = 10.00
+#: ...once this many days of the month are complete, so day 1's few requests can't raise a false alarm.
+PROJECTION_FROM_DAY = 5
+
+KEY_NAME = "RUNPOD_BILLING_API_KEY"
+DEFAULT_KEYS_FILE = Path.home() / ".config" / "auto-music-studio" / "runpod-setup.env"
+DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ams-spend-alert" / "state.json"
+DEFAULT_DESTINATION = "advisor-lead@kernel"
+BILLING_URL = "https://api.runpod.io/v2/billing"
+CONSOLE_URL = "https://console.runpod.io/user/billing"
+TIMEOUT_SECONDS = 30
+
+
+class SpendError(Exception):
+    """The run could not read this month's spend. The message never holds the key."""
+
+
+# ---------------------------------------------------------------------------
+# Reading the key and the spend
+# ---------------------------------------------------------------------------
+
+
+def load_key(keys_file: Path, environ: dict[str, str] | None = None) -> str:
+    """The billing key, from the environment or the keys file's ``RUNPOD_BILLING_API_KEY=`` line."""
+    environ = os.environ if environ is None else environ
+    if environ.get(KEY_NAME):
+        return environ[KEY_NAME]
+    try:
+        lines = keys_file.read_text().splitlines()
+    except OSError:
+        raise SpendError(f"{KEY_NAME} isn't set, and the keys file {keys_file} can't be read") from None
+    for line in lines:
+        name, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and name.strip() == KEY_NAME:
+            value = value.strip().strip("'\"")
+            if value:
+                return value
+    raise SpendError(f"{KEY_NAME} isn't in the keys file {keys_file}")
+
+
+Fetch = Callable[[str, str], bytes]
+
+
+def _http_get(url: str, key: str) -> bytes:
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            raise SpendError(
+                f"RunPod refused the billing key (HTTP 403): the key lacks the billing:read scope. "
+                f"Replace {KEY_NAME} in the keys file with a key that can read billing (a Read Only key should)"
+            ) from None
+        if exc.code == 401:
+            raise SpendError(
+                f"RunPod didn't accept the billing key (HTTP 401): {KEY_NAME} is wrong or has been revoked"
+            ) from None
+        raise SpendError(f"RunPod's billing API answered HTTP {exc.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise SpendError(f"couldn't reach RunPod's billing API: {reason}") from None
+
+
+def fetch_daily(key: str, start: date, end: date, fetch: Fetch = _http_get) -> dict[date, float]:
+    """Spend in USD per UTC day, ``start`` to ``end`` inclusive. Days with no record spent nothing."""
+    query = urllib.parse.urlencode(
+        {
+            "bucketSize": "day",
+            "startTime": f"{start.isoformat()}T00:00:00Z",
+            "endTime": f"{(end + timedelta(days=1)).isoformat()}T00:00:00Z",
+        }
+    )
+    raw = fetch(f"{BILLING_URL}?{query}", key)
+    try:
+        records = json.loads(raw)["records"]
+        daily: dict[date, float] = {}
+        for record in records:
+            day = datetime.fromisoformat(record["startTime"].replace("Z", "+00:00")).astimezone(timezone.utc).date()
+            daily[day] = daily.get(day, 0.0) + float(record["totalAmount"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SpendError(f"RunPod's billing answer wasn't in the expected shape ({type(exc).__name__})") from None
+    return daily
+
+
+# ---------------------------------------------------------------------------
+# Deciding what to send
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Figures:
+    today: date
+    yesterday: float
+    month_so_far: float
+    projection: float | None
+
+    def lines(self) -> list[str]:
+        out = [
+            f"- Yesterday ({(self.today - timedelta(days=1)).isoformat()}): {self.yesterday:.2f} USD "
+            f"(limit {DAILY_LIMIT:.2f})",
+            f"- {self.today.strftime('%B')} so far, today included: {self.month_so_far:.2f} USD "
+            f"(levels {' and '.join(f'{level:.2f}' for level in MONTH_LEVELS)})",
+        ]
+        if self.projection is not None:
+            out.append(f"- Projected for the month: {self.projection:.2f} USD (limit {PROJECTION_LIMIT:.2f})")
+        else:
+            out.append(f"- Projected for the month: from day {PROJECTION_FROM_DAY + 1} on")
+        return out
+
+
+def figures_for(daily: dict[date, float], today: date) -> Figures:
+    first = today.replace(day=1)
+    yesterday = today - timedelta(days=1)
+    month_so_far = sum(amount for day, amount in daily.items() if first <= day <= today)
+    complete_days = today.day - 1
+    projection = None
+    if complete_days >= PROJECTION_FROM_DAY:
+        complete = sum(amount for day, amount in daily.items() if first <= day < today)
+        projection = complete / complete_days * calendar.monthrange(today.year, today.month)[1]
+    return Figures(today, daily.get(yesterday, 0.0), month_so_far, projection)
+
+
+@dataclass
+class Alert:
+    key: str
+    summary: str
+    reason: str
+
+
+@dataclass
+class State:
+    month: str = ""
+    sent: list[str] = field(default_factory=list)
+
+    @classmethod
+    def load(cls, path: Path) -> State:
+        try:
+            data = json.loads(path.read_text())
+            return cls(month=str(data.get("month", "")), sent=[str(item) for item in data.get("sent", [])])
+        except (OSError, ValueError, AttributeError):
+            # A missing or damaged state file starts afresh: at worst a level alerts twice.
+            return cls()
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"month": self.month, "sent": self.sent}))
+
+    def for_month(self, today: date) -> State:
+        month = today.strftime("%Y-%m")
+        return self if self.month == month else State(month=month)
+
+
+def alerts_for(figures: Figures, state: State) -> list[Alert]:
+    """The alerts this run owes, leaving out any already sent this month (or, for the daily one, for that day)."""
+    yesterday = (figures.today - timedelta(days=1)).isoformat()
+    candidates: list[Alert] = []
+    if figures.yesterday > DAILY_LIMIT:
+        candidates.append(
+            Alert(
+                f"daily:{yesterday}",
+                f"RunPod spend yesterday {figures.yesterday:.2f} USD, over {DAILY_LIMIT:.2f}",
+                f"Yesterday's GPU spend passed the daily limit of {DAILY_LIMIT:.2f} USD "
+                "(about 10 USD a month at that rate).",
+            )
+        )
+    for level in MONTH_LEVELS:
+        if figures.month_so_far >= level:
+            candidates.append(
+                Alert(
+                    f"month:{level:.2f}",
+                    f"RunPod spend this month {figures.month_so_far:.2f} USD, reached {level:.2f}",
+                    f"This month's GPU spend reached {level:.2f} USD. The owner asked to hear before it passes "
+                    "about 10 USD a month.",
+                )
+            )
+    if figures.projection is not None and figures.projection > PROJECTION_LIMIT:
+        candidates.append(
+            Alert(
+                "projection",
+                f"RunPod spend on course for {figures.projection:.2f} USD this month",
+                f"At the rate of the month's complete days, GPU spend would reach {figures.projection:.2f} USD "
+                f"this month, over {PROJECTION_LIMIT:.2f}.",
+            )
+        )
+    return [alert for alert in candidates if alert.key not in state.sent]
+
+
+def alert_body(alert: Alert, figures: Figures) -> str:
+    return "\n".join(
+        [
+            f"# {alert.summary}",
+            "",
+            alert.reason,
+            "",
+            *figures.lines(),
+            "",
+            f"Figures are RunPod's own, read from its billing API for the account's whole spend; "
+            f"details in the RunPod console, Billing: {CONSOLE_URL}",
+            "",
+            "Sent by scripts/runpod-spend-alert.py (the daily spending alert).",
+        ]
+    )
+
+
+def summary_body(figures: Figures) -> str:
+    return "\n".join(
+        [
+            "# RunPod spend: weekly check, under the limits",
+            "",
+            "The daily spending alert ran and found nothing over its limits.",
+            "",
+            *figures.lines(),
+            "",
+            "Sent by scripts/runpod-spend-alert.py every Monday, so a silent week means it is still checking.",
+        ]
+    )
+
+
+def failure_body(error: SpendError) -> str:
+    return "\n".join(
+        [
+            "# RunPod spending alert couldn't check today's spend",
+            "",
+            f"What went wrong: {error}.",
+            "",
+            "Until this is fixed, nothing is watching GPU spend. Check the RunPod console, Billing: " + CONSOLE_URL,
+            "",
+            "Sent by scripts/runpod-spend-alert.py (the daily spending alert).",
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------
+# Filing rows
+# ---------------------------------------------------------------------------
+
+Runner = Callable[[list[str]], subprocess.CompletedProcess]
+
+
+def _run(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(command, capture_output=True, text=True, timeout=120)
+
+
+def find_rig(explicit: str | None) -> str:
+    """The ``rig`` command: as given, else on PATH, else where npm puts it (cron's PATH is bare)."""
+    if explicit:
+        return explicit
+    found = shutil.which("rig")
+    if found:
+        return found
+    fallback = Path.home() / ".npm-global" / "bin" / "rig"
+    return str(fallback)
+
+
+def file_row(rig: str, destination: str, summary: str, body: str, run: Runner = _run) -> None:
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+        handle.write(body)
+        body_path = handle.name
+    try:
+        result = run(
+            [rig, "queue", "create", "--destination", destination, "--summary", summary, "--body-file", body_path]
+        )
+    finally:
+        os.unlink(body_path)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or ["no output"]
+        raise RuntimeError(f"rig queue create failed ({result.returncode}): {detail[0]}")
+
+
+# ---------------------------------------------------------------------------
+# The run
+# ---------------------------------------------------------------------------
+
+
+def run(
+    *,
+    today: date,
+    keys_file: Path,
+    state_file: Path,
+    destination: str,
+    rig: str,
+    dry_run: bool,
+    environ: dict[str, str] | None = None,
+    fetch: Fetch = _http_get,
+    runner: Runner = _run,
+    out=sys.stdout,
+) -> int:
+    """One daily check. Returns 0 when it ran (alerting or not), 1 when it reported a failure, 2 when it couldn't."""
+    state = State.load(state_file).for_month(today)
+
+    def send(key: str, summary: str, body: str) -> None:
+        if dry_run:
+            print(f"[dry run] would file to {destination}: {summary}\n{body}\n", file=out)
+            return
+        file_row(rig, destination, summary, body, runner)
+        state.sent.append(key)
+        state.save(state_file)
+
+    try:
+        key = load_key(keys_file, environ)
+        start = min(today.replace(day=1), today - timedelta(days=1))
+        figures = figures_for(fetch_daily(key, start, today, fetch), today)
+    except SpendError as error:
+        failure_key = f"failure:{today.isoformat()}"
+        print(f"{today.isoformat()} spend check failed: {error}", file=out)
+        if failure_key in state.sent:
+            return 1
+        try:
+            send(failure_key, "RunPod spending alert couldn't check today's spend", failure_body(error))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(f"{today.isoformat()} and the failure row couldn't be filed: {exc}", file=sys.stderr)
+            return 2
+        return 1
+
+    print(
+        f"{today.isoformat()} yesterday {figures.yesterday:.2f} USD, month so far {figures.month_so_far:.2f} USD"
+        + (f", projected {figures.projection:.2f} USD" if figures.projection is not None else ""),
+        file=out,
+    )
+    try:
+        alerts = alerts_for(figures, state)
+        for alert in alerts:
+            send(alert.key, alert.summary, alert_body(alert, figures))
+        # A Monday that sent an alert has said its figures already; the summary is for the quiet weeks.
+        summary_key = f"summary:{today.isoformat()}"
+        if today.weekday() == 0 and not alerts and summary_key not in state.sent:
+            send(summary_key, "RunPod spend: weekly check, under the limits", summary_body(figures))
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"{today.isoformat()} an alert row couldn't be filed: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--keys-file", type=Path, default=DEFAULT_KEYS_FILE)
+    parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_FILE)
+    parser.add_argument("--destination", default=DEFAULT_DESTINATION, help="Who the rows go to.")
+    parser.add_argument("--rig", help="Path to the rig command (default: on PATH, else ~/.npm-global/bin/rig).")
+    parser.add_argument("--dry-run", action="store_true", help="Print the figures and the rows; file and save nothing.")
+    args = parser.parse_args(argv)
+    return run(
+        today=datetime.now(timezone.utc).date(),
+        keys_file=args.keys_file,
+        state_file=args.state_file,
+        destination=args.destination,
+        rig=find_rig(args.rig),
+        dry_run=args.dry_run,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())
