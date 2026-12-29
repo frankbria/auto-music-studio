@@ -145,6 +145,10 @@ def _shorten_title(text: str) -> str:
 _REFUSAL_STATUSES = frozenset({401, 402, 403, 429})
 
 
+class _MoveToModal(Exception):
+    """RunPod couldn't take a song (it refused it, or no worker could start) and the failover may move it."""
+
+
 def _submit_failure(job_id: object, exc: RunPodError) -> Exception:
     """What a failed RunPod submit fails the job with. A refusal says song making is temporarily unavailable; a 400
     or 422 is a request this app built wrongly, so it keeps the generic message and is logged loudly; a transport
@@ -305,6 +309,10 @@ class JobProcessor:
         modal_client_factory: Callable[[], ModalClient] | None = None,
         modal_timeout: float = 900.0,
         modal_poll_interval: float = 5.0,
+        modal_failover: bool = False,
+        modal_models: frozenset[str] = frozenset(),
+        modal_daily_job_cap: int = 40,
+        runpod_primary_model: str | None = None,
         voice_training_root: str = VOICE_TRAINING_ROOT,
         handlers: dict[str, JobHandler] | None = None,
     ) -> None:
@@ -323,6 +331,12 @@ class JobProcessor:
         self._modal_client_factory = modal_client_factory
         self._modal_timeout = modal_timeout
         self._modal_poll_interval = modal_poll_interval
+        # The failover: a song RunPod can't take moves to Modal instead of failing (``_may_fail_over``).
+        self._modal_failover = modal_failover
+        self._modal_models = modal_models
+        self._modal_daily_job_cap = modal_daily_job_cap
+        self._runpod_primary_model = runpod_primary_model
+        self._cap_logged_on: object = None
         self._poll_interval = poll_interval
         self._poll_timeout = poll_timeout
         self._ace_poll_interval = ace_poll_interval
@@ -747,6 +761,22 @@ class JobProcessor:
             return await self._handle_ace(job)
         if job.compute_target == modal_songs.COMPUTE_TARGET:
             return await self._handle_modal(job)
+        try:
+            return await self._handle_engine(job)
+        except _MoveToModal:
+            await job.set(
+                {
+                    Job.compute_target: modal_songs.COMPUTE_TARGET,
+                    Job.failover_from: job.compute_target,
+                    Job.failover_at: utcnow(),
+                }
+            )
+            logger.warning("Job %s moved to Modal: RunPod couldn't take it", job.id)
+            return await self._handle_modal(job)
+
+    async def _handle_engine(self, job: Job) -> dict[str, Any]:
+        """A song on our own engine: ACE-Step here, or RunPod. Raises :class:`_MoveToModal` when RunPod can't take
+        it and the failover may move it."""
         params = dict(job.input_params or {})
         # "remote" is the Job.compute_target literal the routing engine (US-11.1) writes.
         remote = job.compute_target == "remote"
@@ -778,6 +808,8 @@ class JobProcessor:
                     failure = _submit_failure(job.id, exc)
                     if failure is exc:
                         raise  # unchanged, so its own cause (the network error) still shows it was busy
+                    if isinstance(failure, ComputeRefusedError) and await self._may_fail_over(job, params):
+                        raise _MoveToModal() from exc  # nothing was accepted, so there is nothing to cancel
                     raise failure from exc
             else:
                 task_id = await asyncio.to_thread(submit_call)
@@ -785,6 +817,16 @@ class JobProcessor:
                 result = await self._poll_until_complete(
                     client, task_id, poll_interval=poll_interval, timeout=timeout, watch_queue=remote
                 )
+            except ComputeRefusedError:
+                # No worker could take it. Moved to Modal if the failover may move it and RunPod didn't take it in
+                # the meantime; otherwise cancelled and failed, refunded, as before.
+                if not (remote and await self._may_fail_over(job, params)):
+                    if remote:
+                        await self._cancel_remote(client, task_id)
+                    raise
+                result = await self._runpod_kept(client, task_id, poll_interval, timeout)
+                if result is None:
+                    raise _MoveToModal() from None
             except BaseException:
                 # Given up on (timeout, a status error, shutdown): the job may still be queued at RunPod. Cancel it,
                 # or it can start later, spend GPU time, and produce a song for a job already failed and refunded.
@@ -839,6 +881,59 @@ class JobProcessor:
         except BaseException:
             await self._rollback_clips(storage, stored)
             raise
+
+    async def _may_fail_over(self, job: Job, params: dict[str, Any]) -> bool:
+        """Whether a song RunPod can't take may move to Modal: the failover is on, it is a song (not a sound), its
+        model is one Modal has, and today's Modal songs are under the cap. Over the cap it fails as before, and that
+        is logged at error level once a day."""
+        if not self._modal_failover or self._modal_client_factory is None:
+            return False
+        if job.job_type != "generate" or (params.get("mode") or "song") != "song" or params.get("voice_model_id"):
+            return False
+        model = params.get("model") or self._runpod_primary_model
+        if model not in self._modal_models:
+            logger.warning("Job %s not moved to Modal: its model %s isn't loaded there", job.id, model)
+            return False
+        if await modal_songs.sent_today() >= self._modal_daily_job_cap:
+            today = utcnow().date()
+            if self._cap_logged_on != today:
+                self._cap_logged_on = today
+                logger.error(
+                    "Modal's daily cap (%d songs) is reached: songs RunPod can't take fail, refunded",
+                    self._modal_daily_job_cap,
+                )
+            return False
+        return True
+
+    async def _runpod_kept(
+        self, client: RunPodClient, task_id: str, poll_interval: float, timeout: float
+    ) -> dict[str, Any] | None:
+        """Hand a song RunPod couldn't take over to Modal without making it twice: None when RunPod has let it go
+        (cancelled while queued), or RunPod's result when a worker took it after all.
+
+        A task a worker is already running is kept and polled to the end (no queue watch); a queued one is cancelled,
+        then read once more, in case it finished in between."""
+        try:
+            latest = await asyncio.to_thread(client.query_result, task_id)
+        except RunPodError:
+            latest = {"status": "pending", "queued": True}
+        if latest.get("status") == "completed":
+            return latest
+        if latest.get("status") == "pending" and not latest.get("queued"):
+            logger.warning("RunPod job %s started as it was being moved: kept on RunPod", task_id)
+            try:
+                return await self._poll_until_complete(
+                    client, task_id, poll_interval=poll_interval, timeout=timeout, watch_queue=False
+                )
+            except BaseException:
+                await self._cancel_remote(client, task_id)
+                raise
+        await self._cancel_remote(client, task_id)
+        try:
+            after = await asyncio.to_thread(client.query_result, task_id)
+        except RunPodError:
+            return None
+        return after if after.get("status") == "completed" else None
 
     async def _handle_modal(self, job: Job) -> dict[str, Any]:
         """A song on Modal (tasks/modal_songs.py). Anything stored before a later failure is rolled back."""

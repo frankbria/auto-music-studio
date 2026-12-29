@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, time, timezone
 
+from beanie.operators import Or
 from fastapi import HTTPException, status
 
 from ..models import Job
@@ -28,9 +29,16 @@ def log_at_startup(settings: ApiSettings) -> None:
     """Say at start whether Modal is set up and for how many forced users, never its token."""
     forced = len(settings.modal_force_user_set)
     if not settings.modal_ready:
+        if settings.modal_failover_enabled:
+            logger.warning("Modal failover is switched on but Modal has no token: it is off")
         logger.info("Modal: off%s", " (forced users listed, but no token)" if forced else "")
         return
-    logger.info("Modal: ready, %d forced user(s), cap %d songs a day", forced, settings.modal_daily_job_cap)
+    logger.info(
+        "Modal: ready, failover %s, %d forced user(s), cap %d songs a day",
+        "on" if settings.modal_failover_on else "off",
+        forced,
+        settings.modal_daily_job_cap,
+    )
 
 
 def forced(settings: ApiSettings, user_id: object, *, mode: str, voice_model_id: object) -> bool:
@@ -39,9 +47,12 @@ def forced(settings: ApiSettings, user_id: object, *, mode: str, voice_model_id:
 
 
 async def sent_today() -> int:
-    """Songs sent to Modal since midnight UTC."""
+    """Songs sent to Modal since midnight UTC: made there from the start (forced), or moved there today."""
     midnight = datetime.combine(datetime.now(timezone.utc).date(), time.min, tzinfo=timezone.utc)
-    return await Job.find(Job.compute_target == COMPUTE_TARGET, Job.created_at >= midnight).count()
+    return await Job.find(
+        Job.compute_target == COMPUTE_TARGET,
+        Or(Job.created_at >= midnight, Job.failover_at >= midnight),
+    ).count()
 
 
 async def refuse_unless_available(settings: ApiSettings) -> None:

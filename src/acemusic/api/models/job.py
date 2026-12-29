@@ -48,6 +48,10 @@ class Job(Document):
     #: Modal's call id for a song made there, saved as soon as Modal accepts it, so a job requeued after a restart
     #: goes on reading that call instead of starting (and paying for) another.
     modal_call_id: str | None = None
+    #: Set when a song moved to Modal because RunPod couldn't take it: where it came from, and when. The daily cap
+    #: counts moves by ``failover_at``.
+    failover_from: str | None = None
+    failover_at: datetime | None = None
     #: The clip each ACE task's song is stored as (``{"task_id", "clip_id"}``), saved before the clip is, so a job
     #: requeued after a crash reuses that clip, or stores the song under the same id, instead of storing it twice.
     provider_clips: list[dict[str, str]] = Field(default_factory=list)

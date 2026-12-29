@@ -189,6 +189,17 @@ class ApiSettings(BaseSettings):
     # Modal, the backup song engine (``modal_client``, ``deploy/modal/ams_songs.py``). Built with the token from these
     # settings only, never from the environment; the token is never logged. Songs go to Modal only for the users in
     # ``modal_force_user_ids`` (QA's check) until the failover is built and switched on.
+    #: The automatic failover (tasks/processor.py): a song RunPod can't take goes to Modal instead of failing. Off
+    #: until QA's go-live checks pass; ignored without Modal's token.
+    modal_failover_enabled: bool = False
+    #: How long RunPod's queue may show no live worker (only throttled or unhealthy ones, or none) before a song moves
+    #: to Modal, or fails with the failover off. Workers pulling the image (initializing) or booting (running) are
+    #: live, so a cold start never counts. One number for both, the processor's ``runpod_queue_grace``.
+    modal_failover_after_seconds: float = Field(default=180.0, gt=0)
+    #: The models Modal's worker has loaded (deploy/modal/ams_songs.py: turbo). A song naming another model is not
+    #: moved, so it is never quietly made with a different one. A song naming none runs on RunPod's primary model,
+    #: and moves only if that one is here too. Comma-separated app names.
+    modal_models: str = "turbo"
     modal_token_id: SecretStr | None = None
     modal_token_secret: SecretStr | None = None
     modal_app: str = "ams-songs-backup"
@@ -409,6 +420,16 @@ class ApiSettings(BaseSettings):
             and self.modal_token_secret
             and self.modal_token_secret.get_secret_value()
         )
+
+    @property
+    def modal_failover_on(self) -> bool:
+        """True only when the failover is switched on and Modal has its token."""
+        return bool(self.modal_failover_enabled and self.modal_ready)
+
+    @property
+    def modal_model_set(self) -> frozenset[str]:
+        """``modal_models`` as a set of app model names."""
+        return frozenset(name.strip() for name in self.modal_models.split(",") if name.strip())
 
     @property
     def modal_force_user_set(self) -> frozenset[str]:
