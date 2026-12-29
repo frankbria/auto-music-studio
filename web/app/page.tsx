@@ -125,7 +125,7 @@ const faq = [
   },
   {
     q: "What does the Free plan include?",
-    a: "10 songs a month, each in 2 versions, with MP3 download and no card. Your free credits start with your first song and renew each month while you keep using your account.",
+    a: "10 songs a month, each in 2 versions, with MP3 download and no card. Your free credits start with your first creation and renew each month while you keep using your account.",
   },
   {
     q: "What makes the music?",
@@ -203,7 +203,8 @@ export default function HomePage() {
             </Button>
           </form>
           <p className="text-sm text-white/70">
-            Free to start, no card. 10 songs a month, 2 versions each.
+            Free to start, no card. 10 songs a month while you keep using it, 2
+            versions each.
           </p>
         </div>
       </section>

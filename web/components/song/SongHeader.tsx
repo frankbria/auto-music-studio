@@ -4,7 +4,6 @@ import { useState, type ReactNode } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   FavouriteIcon,
-  MusicNote01Icon,
   Share01Icon,
   ThumbsDownIcon,
 } from "@hugeicons/core-free-icons"
@@ -91,12 +90,7 @@ export function SongHeader({
         data-testid="song-hero-art"
         className="flex size-40 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-muted text-muted-foreground sm:size-52"
       >
-        <ClipArtwork
-          clipId={clip.id}
-          fallback={
-            <HugeiconsIcon icon={MusicNote01Icon} size={48} aria-hidden />
-          }
-        />
+        <ClipArtwork clipId={clip.id} />
       </div>
       <div className="flex min-w-0 flex-col gap-3">
         <div className="flex flex-col gap-1">
