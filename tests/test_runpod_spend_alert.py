@@ -264,3 +264,14 @@ class TestDryRun:
         assert not (tmp_path / "state.json").exists()
         assert "[dry run] would file to advisor-lead@kernel" in out.getvalue()
         assert KEY not in out.getvalue()
+
+
+class TestTestRow:
+    def test_files_one_row_marked_as_a_test(self) -> None:
+        rig = _Rig()
+        assert sa.send_test_row("rig", "advisor-lead@kernel", rig) == 0
+        assert [row["summary"] for row in rig.rows] == ["Test: the daily RunPod spending alert can reach you"]
+        assert "no action is needed" in rig.rows[0]["body"]
+
+    def test_says_so_when_the_row_cannot_be_filed(self) -> None:
+        assert sa.send_test_row("rig", "advisor-lead@kernel", _Rig(returncode=1)) == 2

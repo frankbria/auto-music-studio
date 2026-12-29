@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Daily RunPod spending alert: file a queue row to the advisor when GPU spend passes its limits.
 
-Run once a day by cron, after the UTC day closes (23:15 on a UTC-7 machine is 06:15 UTC), on the machine that holds
-the keys file and OpenRig, from the user crontab:
+Run once a day by cron, after the UTC day closes, on the machine that holds the keys file and OpenRig, from the user
+crontab. Cron runs it from a dedicated clone of main, updated only by an explicit ``git pull`` when this script
+changes, so the alert keeps working whatever branch the working checkout is on. ``-I`` keeps the environment and the
+user's site packages out; PATH and ``--rig`` are absolute, so cron's bare PATH can't stop a row going out. This
+machine runs on UTC-7 (no daylight saving) and Ubuntu's cron ignores CRON_TZ, so 23:15 local is 06:15 UTC:
 
-    15 23 * * * cd /path/to/auto-music-studio && /usr/bin/python3 scripts/runpod-spend-alert.py \
-        >> ~/.local/state/ams-spend-alert/run.log 2>&1
+    git clone https://github.com/frankbria/auto-music-studio ~/.local/share/ams-spend-alert/repo
+    15 23 * * * mkdir -p "$HOME/.local/state/ams-spend-alert" && cd "$HOME/.local/share/ams-spend-alert/repo" && PATH=/usr/bin:/bin /usr/bin/python3 -I scripts/runpod-spend-alert.py --rig /home/frankbria/.npm-global/bin/rig >> "$HOME/.local/state/ams-spend-alert/run.log" 2>&1
 
 It reads the account's spend per UTC day from RunPod's billing API (``GET /v2/billing``, which needs a key with the
 ``billing:read`` scope) and files a row with ``rig queue create`` when:
@@ -379,6 +382,27 @@ def run(
     return 0
 
 
+def send_test_row(rig: str, destination: str, run: Runner = _run) -> int:
+    """File one row marked as a test, so the go-live check proves rows reach the advisor from cron's environment."""
+    body = "\n".join(
+        [
+            "# Test: the daily RunPod spending alert can reach you",
+            "",
+            "This is a test row, filed on purpose to prove the alert's rows get through from cron's environment. "
+            "Nothing is wrong and no action is needed.",
+            "",
+            "Sent by scripts/runpod-spend-alert.py --test-row.",
+        ]
+    )
+    try:
+        file_row(rig, destination, "Test: the daily RunPod spending alert can reach you", body, run)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"the test row couldn't be filed: {exc}", file=sys.stderr)
+        return 2
+    print(f"test row filed to {destination}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--keys-file", type=Path, default=DEFAULT_KEYS_FILE)
@@ -386,13 +410,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--destination", default=DEFAULT_DESTINATION, help="Who the rows go to.")
     parser.add_argument("--rig", help="Path to the rig command (default: on PATH, else ~/.npm-global/bin/rig).")
     parser.add_argument("--dry-run", action="store_true", help="Print the figures and the rows; file and save nothing.")
+    parser.add_argument(
+        "--test-row",
+        action="store_true",
+        help="File one row marked as a test, to prove rows get through; nothing else.",
+    )
     args = parser.parse_args(argv)
+    rig = find_rig(args.rig)
+    if args.test_row:
+        return send_test_row(rig, args.destination)
     return run(
         today=datetime.now(timezone.utc).date(),
         keys_file=args.keys_file,
         state_file=args.state_file,
         destination=args.destination,
-        rig=find_rig(args.rig),
+        rig=rig,
         dry_run=args.dry_run,
     )
 
