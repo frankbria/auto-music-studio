@@ -563,6 +563,16 @@ class TestRefillNeedsUse:
         user = await self._due("dormant@example.com", last_active_at=datetime.now(timezone.utc) - timedelta(days=70))
         assert (await credits_service.apply_monthly_reset(user)).credits_balance == 0.0
 
+    async def test_an_account_still_waiting_for_its_first_free_credits_is_not(self, mongo_db):
+        # Used lately, on bought credits, while the daily ceiling held its grant back: the grant comes with its next
+        # creation, so a refill now would give it two allocations.
+        user = await self._due(
+            "waiting@example.com",
+            free_credits_pending=True,
+            last_active_at=datetime.now(timezone.utc) - timedelta(days=2),
+        )
+        assert (await credits_service.apply_monthly_reset(user)).credits_balance == 0.0
+
     async def test_an_older_account_is_judged_by_its_newest_job(self, mongo_db):
         user = await self._due("older@example.com")
         assert (await credits_service.apply_monthly_reset(user)).credits_balance == 0.0

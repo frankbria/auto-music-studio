@@ -656,11 +656,11 @@ async def charge_and_create(
             required=cost,
         )
     balance_after, from_purchased = deducted
-    await User.get_pymongo_collection().update_one(
-        {"_id": user_id}, {"$set": {"last_active_at": datetime.now(timezone.utc)}}
-    )
 
     try:
+        await User.get_pymongo_collection().update_one(
+            {"_id": user_id}, {"$set": {"last_active_at": datetime.now(timezone.utc)}}
+        )
         job = await create()
     except BaseException:
         # Not yet ledgered, so this reversal must not be either — see
@@ -881,11 +881,13 @@ async def apply_monthly_reset(user: User) -> User:
 
     # An account opened without the free credits (services/free_credits) isn't topped up to them either.
     allocation = tiers.monthly_allocation(user.subscription_tier) if free_credits.gets_free_allocation(user) else 0.0
-    # A free-plan account that hasn't been used in a while isn't topped up: dormant accounts hold nothing.
+    # A free-plan account that hasn't been used in a while isn't topped up: dormant accounts hold nothing. Nor is one
+    # whose first free credits are still to come (pending): those arrive with its first creation, under the daily
+    # ceiling, and a refill now would give it two allocations.
     if (
         allocation
         and tiers.normalise(user.subscription_tier) == tiers.FREE
-        and not await free_credits.recently_active(user, now)
+        and (user.free_credits_pending or not await free_credits.recently_active(user, now))
     ):
         allocation = 0.0
     # Stamp the period we are *entering*, not `now`: a reset read a week late still
