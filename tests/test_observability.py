@@ -190,6 +190,60 @@ class TestErrorTracking:
         assert "user" not in scrubbed
         assert scrubbed["tags"] == {"request_id": "r-1"}
 
+    def test_log_lines_reach_sentry_without_who_they_were_about(self, monkeypatch) -> None:
+        events: list[dict] = []
+        real_init = sentry_sdk.init
+        monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(**kw, transport=events.append))
+        observability.configure_error_tracking(_settings(sentry_dsn="https://key@o1.ingest.sentry.io/1"))
+        # Made at run time, for the same reason as above. A database id is 24 hex digits.
+        user_id, person, token = uuid.uuid4().hex[:24], uuid.uuid4().hex, uuid.uuid4().hex
+        log = logging.getLogger("acemusic.test.sentry")
+        try:
+            # A breadcrumb, then an error log line, as the default logging integration turns them into.
+            log.warning("fetched https://api.example.com/v1/x?token=%s for %s@example.com", token, person)
+            log.error("ledger row failed for %s", user_id, extra={"fields": {"user_id": user_id}})
+            sentry_sdk.flush()
+        finally:
+            real_init()
+
+        [event] = events
+        sent = json.dumps(event)
+        for private in (user_id, person, token):
+            assert private not in sent
+        assert "ledger row failed for" in sent  # the line itself still arrives
+        assert "extra" not in event
+        assert "params" not in event.get("logentry", {})
+
+    def test_the_scrub_redacts_log_messages_exceptions_and_breadcrumbs(self) -> None:
+        event = {
+            "logentry": {
+                "message": "ledger row failed for %s",
+                "params": ["0123456789abcdef01234567"],
+                "formatted": "ledger row failed for 0123456789abcdef01234567",
+            },
+            "exception": {"values": [{"type": "ValueError", "value": "no user someone@example.com"}]},
+            "extra": {"user_id": "0123456789abcdef01234567"},
+            "breadcrumbs": {
+                "values": [
+                    {"category": "httplib", "data": {"url": "https://x.test/a?token=t", "method": "GET", "body": "b"}},
+                    {"category": "acemusic", "message": "signed in someone@example.com", "level": "info"},
+                ]
+            },
+        }
+
+        scrubbed = observability.scrub_event(event)
+
+        assert scrubbed["logentry"] == {
+            "message": "ledger row failed for %s",
+            "formatted": "ledger row failed for [redacted]",
+        }
+        assert scrubbed["exception"]["values"][0]["value"] == "no user [redacted]"
+        assert "extra" not in scrubbed
+        assert scrubbed["breadcrumbs"]["values"] == [
+            {"category": "httplib", "data": {"url": "https://x.test/a", "method": "GET"}},
+            {"category": "acemusic", "level": "info", "message": "signed in [redacted]"},
+        ]
+
     def test_on_with_a_dsn_and_tags_events_with_the_request_id(self, monkeypatch) -> None:
         calls = []
         monkeypatch.setattr(sentry_sdk, "init", lambda **kw: calls.append(kw))
