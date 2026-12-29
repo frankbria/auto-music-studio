@@ -112,7 +112,7 @@ class TestSelfTest:
     def test_names_a_failed_delete_by_class_only(self) -> None:
         code, out, _ = _run(_Store(delete_error=PermissionError("denied")))
         assert code == 1
-        assert out.strip() == "FAILED at delete: PermissionError"
+        assert out.splitlines()[0] == "FAILED at delete: PermissionError"
 
     def test_a_delete_that_did_not_happen_is_caught(self) -> None:
         code, out, _ = _run(_Store(keep_on_delete=True))
@@ -135,3 +135,33 @@ class TestSelfTest:
             monkeypatch.delenv(f"ACEMUSIC_API_STAGING_{name}", raising=False)
         assert staging_selftest.main() == 2
         assert "staging isn't configured" in capsys.readouterr().out
+
+
+class TestNothingSecretAnywhere:
+    def test_a_refused_delete_leaks_nothing_to_stdout_stderr_or_logs(self, capsys, caplog) -> None:
+        import logging
+
+        store = _Store(delete_error=PermissionError("AccessDenied on runpod/sources/selftest-abc123/x.txt secretsig"))
+        with caplog.at_level(logging.DEBUG):
+            code, out, _ = _run(store)
+        captured = capsys.readouterr()
+        assert code == 1
+        assert out.splitlines() == [
+            "FAILED at delete: PermissionError",
+            "Also couldn't remove the test object (PermissionError); the bucket's 1-day expiry will.",
+        ]
+        everything = out + captured.out + captured.err + caplog.text
+        for secret in ("secretsig", "runpod/sources", "https://", "AccessDenied"):
+            assert secret not in everything
+
+    def test_an_unexpected_upload_error_prints_its_class_only(self, monkeypatch) -> None:
+        store = _Store()
+        stager = SourceStager(store, "selftest-bucket", "selftest-abc123")
+
+        def explode(path):
+            raise ValueError("odd text with runpod/sources/key and secretsig")
+
+        monkeypatch.setattr(stager, "stage", explode)
+        out = io.StringIO()
+        assert staging_selftest.run(stager, _fetcher(store), out=out) == 1
+        assert out.getvalue().strip() == "FAILED at upload and presign: ValueError"

@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from ..settings import ApiSettings
-from .source_staging import SourceStager
+from .source_staging import SourceStager, StagingError
 
 #: A recognisable payload, small enough to cost nothing.
 PAYLOAD = b"ace-music staging self-test\n"
@@ -55,17 +55,32 @@ def run(stager: SourceStager, fetch: Fetch = _fetch, out: Any = sys.stdout) -> i
             print(f"FAILED at {failure}", file=out)
             return 1
         finally:
-            stager.cleanup()  # whatever is left after a failure; never raises (the bucket's 1-day expiry backs it)
+            _remove_leftovers(stager, out)
     print("OK: staged, fetched over https, matched, deleted", file=out)
     return 0
+
+
+def _remove_leftovers(stager: SourceStager, out: Any) -> None:
+    """Delete whatever a failed run left staged. Not ``stager.cleanup()``: that logs the key and a traceback, and
+    this test prints nothing but step names and exception classes. The bucket's 1-day expiry backs up a refusal."""
+    for key in stager.keys:
+        try:
+            stager.delete(key)
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"Also couldn't remove the test object ({type(exc).__name__}); the bucket's 1-day expiry will.",
+                file=out,
+            )
 
 
 def _steps(stager: SourceStager, source: Path, fetch: Fetch) -> None:
     try:
         link = stager.stage(source)
-    except Exception as exc:  # noqa: BLE001 - every failure becomes one plain line
-        # StagingError's own text names only the cause's class, never a key or link.
-        raise _StepFailed("upload and presign", str(exc) or type(exc).__name__) from None
+    except StagingError as exc:
+        # Its own text names only the cause's class, never a key or link.
+        raise _StepFailed("upload and presign", str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - anything else: its class only, since its text could hold anything
+        raise _StepFailed("upload and presign", type(exc).__name__) from None
     if not link.startswith("https://"):
         raise _StepFailed("presign", "the link isn't https (check ACEMUSIC_API_STAGING_ENDPOINT_URL)")
     [key] = stager.keys
