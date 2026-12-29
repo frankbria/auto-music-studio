@@ -91,7 +91,7 @@ export const LOCKED_FEATURES: Record<string, LockedFeature> = {
   },
   ace_music: {
     name: "ACE Music",
-    benefit: "create with ACE Music v1.1 Preview",
+    benefit: "a paid plan to create with ACE Music v1.1 Preview",
   },
 }
 

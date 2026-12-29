@@ -240,6 +240,9 @@ class TestRoute:
         resp = await _post(settings, user)
         assert resp.status_code == 403
         assert resp.json()["detail"]["capability"] == "ace_music"
+        assert resp.json()["detail"]["message"].endswith(
+            "upgrade to a paid plan to create with ACE Music v1.1 Preview."
+        )
         assert await _balance(user) == 10.0
 
     @pytest.mark.parametrize(

@@ -70,7 +70,7 @@ _DESCRIPTIONS = {
     Capability.VIDEO_4K: ("4K video", "render videos in 4K"),
     Capability.LOSSLESS_EXPORT: ("Lossless export", "download WAV and FLAC as well as MP3"),
     Capability.XL_MODELS: ("The XL model family", "create with the largest, highest-quality models"),
-    Capability.ACE_MUSIC: ("ACE Music", "create with ACE Music v1.1 Preview"),
+    Capability.ACE_MUSIC: ("ACE Music", "a paid plan to create with ACE Music v1.1 Preview"),
 }
 
 #: Everything in :class:`Capability` is Pro-only — the free tier is deliberately defined

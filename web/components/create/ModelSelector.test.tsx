@@ -131,8 +131,10 @@ describe("ModelSelector", () => {
     await user.click(screen.getByTestId("model-selector-trigger"))
     await user.click(screen.getByTestId("model-option-ace-music-v1.1"))
 
-    expect(await screen.findByTestId("upgrade-modal")).toHaveTextContent(
-      "ACE Music is a Pro feature"
+    const modal = await screen.findByTestId("upgrade-modal")
+    expect(modal).toHaveTextContent("ACE Music is a Pro feature")
+    expect(modal).toHaveTextContent(
+      "Upgrade to a paid plan to create with ACE Music v1.1 Preview."
     )
     expect(setSelectedModel).not.toHaveBeenCalled()
   })
