@@ -66,8 +66,31 @@ describe("Sidebar navigation (US-15.3)", () => {
     ).toHaveAttribute("href", "/login?from=%2Fsearch%3Fq%3Djazz")
     expect(
       screen.getAllByRole("link").map((link) => link.getAttribute("aria-label"))
-    ).toEqual(["Home", "Explore", "Search", "Feed", "Pricing", "Sign in"])
+    ).toEqual([
+      "Auto Music Studio home",
+      "Home",
+      "Explore",
+      "Search",
+      "Feed",
+      "Pricing",
+      "Sign in",
+    ])
     window.history.replaceState(null, "", "/")
+  })
+
+  it("opens with the Sound peak mark, and its name once expanded", async () => {
+    const user = userEvent.setup()
+    renderSidebar()
+
+    const home = screen.getByRole("link", { name: "Auto Music Studio home" })
+    expect(home).toHaveAttribute("href", "/")
+    expect(home.querySelector("svg")).not.toBeNull()
+    expect(home).not.toHaveTextContent("Auto Music Studio")
+
+    await user.click(screen.getByRole("button", { name: "Expand sidebar" }))
+    expect(
+      screen.getByRole("link", { name: "Auto Music Studio home" })
+    ).toHaveTextContent("Auto Music Studio")
   })
 
   it("shows neither Pricing nor Sign in once signed in (#804, #808)", () => {

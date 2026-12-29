@@ -395,6 +395,39 @@ class TestCallback:
         assert users[0].name == "New"
         assert users[0].updated_at is not None
 
+    async def test_a_new_account_on_a_throwaway_address_is_refused_while_the_rules_are_on(self, settings, monkeypatch):
+        rules_on = settings.model_copy(update={"free_credit_rules_enabled": True})
+        async with _async_client(create_app(rules_on)) as client:
+            _fake_exchange(
+                monkeypatch,
+                OAuthUserInfo(
+                    provider="discord", oauth_id="d-t", email="temp@mailinator.com", name="T", email_verified=True
+                ),
+            )
+            resp = await client.post(
+                f"{API_V1_PREFIX}/auth/callback/discord",
+                json={"code": "auth-code", "state": _bind_state(client, "discord", rules_on)},
+            )
+        assert resp.status_code == 400
+        assert "permanent email address" in resp.json()["detail"]
+        assert await User.find_one(User.email == "temp@mailinator.com") is None
+
+    async def test_an_existing_identity_on_a_throwaway_address_still_signs_in(self, settings, monkeypatch):
+        await make_user("temp@mailinator.com", oauth_provider="discord", oauth_id="d-old")
+        rules_on = settings.model_copy(update={"free_credit_rules_enabled": True})
+        async with _async_client(create_app(rules_on)) as client:
+            _fake_exchange(
+                monkeypatch,
+                OAuthUserInfo(
+                    provider="discord", oauth_id="d-old", email="temp@mailinator.com", name="T", email_verified=True
+                ),
+            )
+            resp = await client.post(
+                f"{API_V1_PREFIX}/auth/callback/discord",
+                json={"code": "auth-code", "state": _bind_state(client, "discord", rules_on)},
+            )
+        assert resp.status_code == 200, resp.text
+
     async def test_unverified_email_returns_403(self, client, settings, monkeypatch):
         _fake_exchange(
             monkeypatch,

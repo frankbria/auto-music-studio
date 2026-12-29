@@ -54,6 +54,13 @@ class User(Document):
     #: Why this account was opened without the free monthly credits (``services/free_credits``), or None.
     #: While set, a free-plan account isn't topped up each month; a paid plan still gets its allocation.
     free_credits_withheld: str | None = None
+    #: Opened under the free-credit rules, and its free credits not yet granted: they come with its first billed request
+    #: (``services/credits.grant_pending_free_credits``).
+    free_credits_pending: bool = False
+    #: When that first request was refused its free credits because the day's site-wide ceiling was reached.
+    free_credits_deferred_at: datetime | None = None
+    #: The last billed request. A free-plan account is topped up each month only if this is within 60 days.
+    last_active_at: datetime | None = None
     #: Every OAuth identity that signs into this account (#111). Someone with the same
     #: address on Google and Discord used to be able to use only whichever they signed up
     #: with; a second provider reporting a verified, already-registered email now links

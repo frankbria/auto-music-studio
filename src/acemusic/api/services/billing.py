@@ -24,6 +24,7 @@ Like the other service modules this raises plain exceptions, never ``HTTPExcepti
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -461,11 +462,24 @@ async def _user_for_customer(customer_id: str | None) -> User | None:
     return await User.find_one(User.stripe_customer_id == customer_id)
 
 
+_PACK_LINE = re.compile(r"(\d+) Auto Music Studio credits")
+
+
+def _one_off_description(invoice: dict[str, Any]) -> str:
+    """A one-off invoice is a credit pack (US-26.4): name it from its line item, which carries the pack's product name."""
+    for line in (invoice.get("lines") or {}).get("data") or []:
+        match = _PACK_LINE.search(line.get("description") or "")
+        if match:
+            return f"Credit pack, {match.group(1)} credits"
+    return "Credit pack"
+
+
 async def _record_event(
     user: User,
     event_id: str,
     event_type: str,
     invoice: dict[str, Any] | None = None,
+    description: str | None = None,
 ) -> bool:
     """Append one billing-history row. False if this event was already recorded.
 
@@ -495,7 +509,7 @@ async def _record_event(
             ),
             currency=invoice.get("currency"),
             status=invoice.get("status"),
-            description=invoice.get("description") or event_type,
+            description=invoice.get("description") or description or event_type,
             invoice_url=invoice.get("hosted_invoice_url"),
         ).insert()
     except Exception as exc:  # duplicate key -> already handled
@@ -820,6 +834,22 @@ async def _handle_invoice(
     # invoices carry their own identity, so they get compared rather than timestamped.
     # An invoice with no ``subscription`` is a one-off charge (credit top-ups, US-26.4)
     # and is not about the subscription at all, so it passes through.
+    invoice_subscription = invoice_subscription_id(invoice)
+
+    # A one-off charge says nothing about the subscription. Credit top-ups (US-26.4, the
+    # next issue) are exactly this, and without the guard a paid top-up would clear a
+    # real ``past_due`` — telling a musician their failing card is fine — while a failed
+    # top-up would open a false one on a perfectly healthy subscription. Recorded either
+    # way: it is still a charge, and billing history is about charges.
+    # Raised in review on PR #420, before US-26.4 could walk into it. Checked before the ordering guard: a one-off
+    # touches no subscription state, so its order against subscription invoices doesn't matter, and it keeps its label.
+    if not invoice_subscription:
+        if not await _record_event(
+            user, event_id, event_type, invoice=invoice, description=_one_off_description(invoice)
+        ):
+            return "duplicate"
+        return "one_off"
+
     # Ordering guard, mirroring the subscription one. The correlation check below catches
     # a *different* subscription; this catches reordering **within** the current one — an
     # out-of-order ``payment_failed`` landing after a newer ``invoice.paid`` would
@@ -832,19 +862,6 @@ async def _handle_invoice(
         if not await _record_event(user, event_id, event_type, invoice=invoice):
             return "duplicate"
         return "stale"
-
-    invoice_subscription = invoice_subscription_id(invoice)
-
-    # A one-off charge says nothing about the subscription. Credit top-ups (US-26.4, the
-    # next issue) are exactly this, and without the guard a paid top-up would clear a
-    # real ``past_due`` — telling a musician their failing card is fine — while a failed
-    # top-up would open a false one on a perfectly healthy subscription. Recorded either
-    # way: it is still a charge, and billing history is about charges.
-    # Raised in review on PR #420, before US-26.4 could walk into it.
-    if not invoice_subscription:
-        if not await _record_event(user, event_id, event_type, invoice=invoice):
-            return "duplicate"
-        return "one_off"
 
     if invoice_subscription and user.stripe_subscription_id and invoice_subscription != user.stripe_subscription_id:
         logger.info(

@@ -27,6 +27,7 @@ import { useAuth } from "@/hooks/use-auth"
 import { useIsAdmin } from "@/hooks/use-is-admin"
 import { useSubscriptionTier } from "@/hooks/use-subscription-tier"
 import { cn } from "@/lib/utils"
+import { BrandLink } from "@/components/brand/BrandMark"
 import { Badge } from "@/components/ui/badge"
 import {
   DropdownMenu,
@@ -314,6 +315,8 @@ export function Sidebar() {
       }}
       className="z-40 hidden h-full shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto border-r border-border bg-sidebar px-2 py-4 transition-all duration-200 md:flex"
     >
+      <BrandLink compact={!expanded} className="px-2" />
+
       <button
         type="button"
         aria-label={expanded ? "Collapse sidebar" : "Expand sidebar"}

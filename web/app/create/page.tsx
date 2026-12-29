@@ -25,6 +25,8 @@ export default function CreatePage() {
   )
 }
 
+const MAX_CARRIED_PROMPT = 1000
+
 function CreatePageBody() {
   const { isLoading, isAuthenticated } = useRequireAuth()
   const router = useRouter()
@@ -39,6 +41,11 @@ function CreatePageBody() {
         name: searchParams?.get("inspirationName") ?? "Playlist",
       }
     : undefined
+
+  // The home page's prompt box sends visitors here with ?prompt=, through sign-in if needed.
+  const initialDescription =
+    searchParams?.get("prompt")?.trim().slice(0, MAX_CARRIED_PROMPT) ||
+    undefined
 
   // Bumped whenever a creation form finishes a generation, so the workspace panel
   // refetches and the new clips appear (US-16.7). Stable callback so it doesn't
@@ -79,6 +86,7 @@ function CreatePageBody() {
               <SimpleCreationForm
                 onGenerated={onGenerated}
                 initialInspiration={initialInspiration}
+                initialDescription={initialDescription}
               />
             </TabsContent>
             <TabsContent value="advanced">

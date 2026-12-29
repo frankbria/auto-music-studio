@@ -19,6 +19,12 @@ describe("proxy route protection", () => {
     expect(url.searchParams.get("from")).toBe("/create")
   })
 
+  it("keeps the query, so a prompt typed on the home page survives sign-in", () => {
+    const res = proxy(request("/create?prompt=rainy%20lo-fi", false))
+    const url = new URL(res.headers.get("location")!)
+    expect(url.searchParams.get("from")).toBe("/create?prompt=rainy%20lo-fi")
+  })
+
   it("lets an authenticated visitor through", () => {
     const res = proxy(request("/create", true))
     expect(res.headers.get("location")).toBeNull()
