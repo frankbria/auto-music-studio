@@ -20,10 +20,22 @@ from ..services import voice_models as voice_service
 from ..services.tiers import Capability
 from ..settings import ApiSettings
 
+# The formats a new song or sound can be made in. The music server writes the other formats in
+# VALID_FORMATS through a save step that fails after the GPU work, so until each is proven there,
+# only WAV is accepted. Downloads still convert a finished song to MP3 or FLAC on the song page.
+GENERATION_FORMATS = frozenset({"wav"})
+
+FORMAT_NOT_YET_MESSAGE = (
+    "New songs are made as WAV for now; other formats are coming. "
+    "To get an MP3, download the song as MP3 from its song page."
+)
+
 
 def validate_format(value: str | None) -> str | None:
     if value is not None and value not in VALID_FORMATS:
         raise ValueError(f"format must be one of {sorted(VALID_FORMATS)}")
+    if value is not None and value not in GENERATION_FORMATS:
+        raise ValueError(FORMAT_NOT_YET_MESSAGE)
     return value
 
 
