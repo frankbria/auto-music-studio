@@ -90,4 +90,15 @@ describe("legal pages (#805)", () => {
     expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(sections)
     expect(container.textContent).not.toMatch(/\{\{|\*\*|##|^_|^- /m)
   })
+  it("names Modal, what it receives, how long it keeps it, and no training", async () => {
+    const { container } = render(await PrivacyPage())
+    expect(container).toHaveTextContent(
+      "Modal (Modal Labs, Inc.), which makes songs for us when our usual graphics-card provider has none free"
+    )
+    expect(container).toHaveTextContent("never your name or email address")
+    expect(container).toHaveTextContent(
+      "Modal keeps the request and the song it makes for up to 7 days, then deletes them, and does not use them to train AI models"
+    )
+    expect(container).toHaveTextContent("Songs made on Modal are also kept by Modal for up to 7 days after they are made")
+  })
 })
