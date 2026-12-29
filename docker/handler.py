@@ -92,6 +92,20 @@ _VOLUME_CACHE_SUBDIR = "models/.cache"
 # Kept for callers and docs that predate the pod/serverless split.
 MODEL_CACHE = POD_MODEL_CACHE
 
+# The image builds the weights in (29 Dec 2026): ``ACESTEP_BAKED_MODELS`` (the image sets ``/app/models``) holds
+# ``checkpoints`` with every model file, checked at build time. While it is set the serverless worker uses only
+# those: HF_HOME becomes ``<baked>/.cache``, so ACE-Step's checkpoints folder links to ``<baked>/checkpoints``, no
+# network volume is needed, and one that is attached anyway is ignored. Missing files there fail the job; nothing is
+# ever downloaded. Set it to empty in the endpoint's settings to go back to the volume (the rollback, with the volume
+# reattached).
+BAKED_MODELS_ENV = "ACESTEP_BAKED_MODELS"
+
+
+def baked_models(env) -> str | None:
+    """The folder of weights built into the image, or None when the worker should use a network volume."""
+    return (env.get(BAKED_MODELS_ENV) or "").strip() or None
+
+
 # ACE-Step keeps its model files in ``<project>/checkpoints`` and has no setting to move them
 # (``acestep/api/startup_model_init.py``); HF_HOME doesn't cover them. So that folder is linked to
 # ``models/checkpoints`` on the volume, next to the cache, where ``scripts/runpod-setup.py`` downloads
@@ -164,6 +178,13 @@ def resolve_model_cache(env: dict[str, str]) -> str:
     exactly ``/workspace/models/.cache`` is treated as unset: on a serverless worker it
     is replaced by the ``/runpod-volume`` cache.
     """
+    baked = baked_models(env)
+    if baked:
+        if os.path.isdir(SERVERLESS_VOLUME_ROOT):
+            logger.info(
+                "Using the weights built into the image at %s; ignoring the volume at %s", baked, SERVERLESS_VOLUME_ROOT
+            )
+        return os.path.join(baked, ".cache")
     preset = env.get("HF_HOME")
     if preset and preset != POD_MODEL_CACHE:
         return preset
@@ -246,8 +267,10 @@ def require_model_volume(env) -> None:
     Without the volume, ``resolve_model_cache`` falls back to ``/workspace``, which on a serverless worker is container
     disk, so ACE-Step would download several GB again on every cold start, billed each time. An ``HF_HOME`` set to
     anything but the image default is an explicit choice and is trusted. This runs only in the serverless handler; a
-    pod runs the plain server and never comes here.
+    pod runs the plain server and never comes here. With the weights built into the image there's nothing to keep.
     """
+    if baked_models(env):
+        return
     preset = env.get("HF_HOME")
     if preset and preset != POD_MODEL_CACHE:
         return
@@ -336,6 +359,11 @@ def require_model_weights(checkpoints: str, env) -> None:
             "or set ACESTEP_INIT_LLM=false to run without one"
         )
     missing = [name for name in required_weight_files(env) if not _weights_present(checkpoints, name)]
+    if missing and baked_models(env):
+        raise HandlerError(
+            f"model weights missing from the image at {checkpoints}: {', '.join(missing)}; this image was built "
+            "without them (check docker/weights-manifest.json covers the models the endpoint is set to load)"
+        )
     if missing:
         raise HandlerError(
             f"model weights missing on the volume: {', '.join(missing)}; run scripts/runpod-setup.py to download them"
@@ -414,6 +442,10 @@ def _server_env() -> dict[str, str]:
     # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
     # weights come from the mount, not the image; an explicit override still wins.
     env["HF_HOME"] = resolve_model_cache(env)
+    if baked_models(env):
+        # Everything the server loads is in the image, checked before it starts: anything it would still fetch from
+        # Hugging Face must fail loudly instead of downloading at every cold start.
+        env["HF_HUB_OFFLINE"] = "1"
     # Load every model before the server listens. ACE-Step's default loads them on the first request instead,
     # inside its event loop, so the server stops answering for the whole load and the handler's polls time out
     # (25 Dec: a first song failed after 33 s). Loading first also makes the health check below mean "ready".
