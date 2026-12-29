@@ -150,6 +150,9 @@ class ApiSettings(BaseSettings):
     #: The editing tools switched on one by one, comma-separated (``extend,cover``): see ``services/editing_modes.py``.
     #: Unset or empty, every mode is off (unless ``editing_tools_enabled`` turns them all on for a co-located engine).
     editing_modes: str = ""
+    #: Stems and MIDI switched on one by one on the RunPod worker, comma-separated (``stems,midi``): see
+    #: ``services/extraction_modes.py``. Unset or empty, both stay off unless their libraries are on this host.
+    extraction_modes: str = ""
 
     # RunPod serverless remote routing (US-11.2). The credentials are optional: a
     # deployment without them runs local-only — ``runpod_enabled`` is False, so the
