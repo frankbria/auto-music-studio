@@ -13,6 +13,7 @@ import { decodeClipAudio, type ClipAudio } from "@/lib/audio-peaks"
 import { PROMPT_MAX_LENGTH, STYLE_MAX_LENGTH } from "@/lib/constants/generation"
 import { submitRepaint } from "@/lib/editing"
 import { COMING_SOON_LABEL, isSongActionComingSoon } from "@/lib/coming-soon"
+import { useEditingModes } from "@/lib/use-editing-modes"
 import type { EditOperation, Region } from "@/lib/waveform-edit"
 
 // Repaint panel for the waveform editor (US-18.5). Appears while a region is
@@ -123,6 +124,7 @@ export function RepaintPanel({
   const succeeded = edit.state.phase === "success"
   const busy = active || succeeded || applying
   // Repaint hands the engine a file on its own disk; until the API turns it on, the panel says so instead of charging.
+  useEditingModes()
   const repaintComingSoon = isSongActionComingSoon("repaint")
   const jobError = edit.state.phase === "error" ? edit.state.message : null
   const errorMsg = applyError ?? jobError

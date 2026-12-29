@@ -341,9 +341,10 @@ class TestShutdownDuringSubmit:
         asyncio.get_running_loop().call_later(0.2, runpod.release.set)
         with pytest.raises(asyncio.CancelledError):
             await task
-        # The task RunPod accepted is known and cancelled, and only then is its source removed.
+        # The task RunPod accepted is cancelled once, and its source removed: by the submit itself, which answered after
+        # the job stopped, and again by the job's clean-up (removing is idempotent).
         assert runpod.cancelled == ["rp-1"]
-        assert stager.cleaned == 1
+        assert stager.cleaned == 2
 
     async def test_a_submit_that_outlasts_the_grace_cancels_its_own_task(self, monkeypatch) -> None:
         from acemusic.api.tasks import processor as processor_module
@@ -362,6 +363,8 @@ class TestShutdownDuringSubmit:
         await asyncio.to_thread(runpod.returned.wait, 5)
         await asyncio.sleep(0.05)
         assert runpod.cancelled == ["rp-1"]
+        # The job's clean-up ran before this upload was recorded; the late submit removes it itself.
+        assert stager.cleaned == 2
 
     def test_no_new_submit_after_close(self) -> None:
         client = RemoteEditClient(_RunPod(), _Stager())

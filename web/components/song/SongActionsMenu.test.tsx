@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
 import { SongActionsMenu } from "@/components/song/SongActionsMenu"
-import { setComingSoonForTests } from "@/lib/coming-soon"
+import {
+  setComingSoonForTests,
+  setEditingModesForTests,
+} from "@/lib/coming-soon"
 
 function renderMenu(
   props: Partial<React.ComponentProps<typeof SongActionsMenu>> = {}
@@ -142,6 +145,38 @@ describe("SongActionsMenu", () => {
     const editor = screen.getByRole("menuitem", { name: /open in editor/i })
     expect(editor).not.toHaveAttribute("data-locked")
     expect(screen.getAllByText("Pro")).toHaveLength(4)
+  })
+
+  it("offers only the editing tools the API lists", async () => {
+    setComingSoonForTests(true)
+    setEditingModesForTests(["extend", "repaint"])
+    const { onAction } = renderMenu({ isFreeTier: false })
+    await openMenu()
+
+    for (const name of [
+      /^extend/i,
+      /^edit \(repaint\)/i,
+      /^replace section/i,
+    ]) {
+      expect(screen.getByRole("menuitem", { name })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    }
+    for (const name of [
+      /^remix/i,
+      /^cover/i,
+      /^mashup/i,
+      /^sample from song/i,
+      /^get full song/i,
+      /^add vocal/i,
+    ]) {
+      expect(screen.getByRole("menuitem", { name })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+    }
+    await userEvent.click(screen.getByRole("menuitem", { name: /^extend/i }))
+    expect(onAction).toHaveBeenCalledWith("extend")
   })
 
   it("marks the editing tools coming soon and won't start them", async () => {
