@@ -206,7 +206,9 @@ class RemoteEditClient:
             if late:
                 self._finished.add(task_id)  # cancelled here, so the job's clean-up doesn't cancel it again
         if late:
-            # The job stopped while this submit was in flight: nobody will watch the task, so it must not run.
+            # The job stopped while this submit was in flight: nobody will watch the task, so it must not run. Its
+            # clean-up may already have run, before this submit's upload was recorded, so remove the sources here too.
+            self.stager.cleanup()
             try:
                 self.runpod.cancel(task_id)
                 logger.info("Cancelled RunPod job %s, sent after its editing job had stopped", task_id)
