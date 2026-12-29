@@ -14,7 +14,18 @@ export const EDITING_TOOLS_COMING_SOON = true
  */
 export const XL_MODELS_COMING_SOON = true
 
+/**
+ * Stem separation, MIDI, cover art, the mastering services, distribution and video need a library or a provider key
+ * the live deployment doesn't have yet, and the API refuses them before charging (`services/availability.py`,
+ * `video_enabled`). While this is true, the plan lists mark them "coming soon" and the song menus show their actions
+ * as coming soon. Remaster, which runs on the API itself, is not one of them. Set this to false once they run live.
+ */
+export const PAID_EXTRAS_COMING_SOON = true
+
 export const COMING_SOON_LABEL = "Coming soon"
+
+/** " (coming soon)" while the paid extras are, for the plan lists. */
+export const PAID_EXTRA_SUFFIX = PAID_EXTRAS_COMING_SOON ? " (coming soon)" : ""
 
 const COMING_SOON_ACTIONS: ReadonlySet<SongActionId> = new Set<SongActionId>([
   "remix",
@@ -28,10 +39,20 @@ const COMING_SOON_ACTIONS: ReadonlySet<SongActionId> = new Set<SongActionId>([
   "replace-section",
 ])
 
+const PAID_EXTRA_ACTIONS: ReadonlySet<SongActionId> = new Set<SongActionId>([
+  "download-stems",
+  "send-mastering",
+  "create-video",
+])
+
 let comingSoon = EDITING_TOOLS_COMING_SOON
+let paidExtrasComingSoon = PAID_EXTRAS_COMING_SOON
 
 export function isSongActionComingSoon(id: SongActionId): boolean {
-  return comingSoon && COMING_SOON_ACTIONS.has(id)
+  return (
+    (comingSoon && COMING_SOON_ACTIONS.has(id)) ||
+    (paidExtrasComingSoon && PAID_EXTRA_ACTIONS.has(id))
+  )
 }
 
 export function areCustomVoicesComingSoon(): boolean {
@@ -44,4 +65,5 @@ export function areCustomVoicesComingSoon(): boolean {
  */
 export function setComingSoonForTests(value: boolean): void {
   comingSoon = value
+  paidExtrasComingSoon = value
 }
