@@ -33,7 +33,7 @@ describe("plan lists sell only what runs live", () => {
     expect(PRO_FEATURES).toContain("Lossless WAV and FLAC export")
     expect(LOCKED_FEATURES.mastering.benefit).not.toMatch(/coming soon/)
     expect(FREE_FEATURES[0]).toBe(
-      "Free credits start with your first song and renew each month while you keep using your account"
+      "Free credits start with your first creation and renew each month while you keep using your account"
     )
     expect(FREE_FEATURES).toContain(
       "Song generation, trimming and speed changes"

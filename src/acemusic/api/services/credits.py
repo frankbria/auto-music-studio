@@ -150,7 +150,7 @@ _PURCHASED = {"$ifNull": ["$purchased_credits", 0.0]}
 
 def new_account_balance(free_credits_withheld: str | None, *, pending: bool = False) -> dict[str, float]:
     """The monthly bucket a new account starts with: empty when it was opened without the free credits, or when they
-    come later, with its first song (``pending``).
+    come later, with its first billed creation (``pending``).
 
     Kept here, with every other write of the bucket; services/free_credits decides whether it is withheld.
     """

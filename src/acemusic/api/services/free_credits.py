@@ -58,10 +58,8 @@ _NOTICES = {
         "and this account was opened after that."
     ),
 }
-_PENDING_NOTICE = "Your free credits arrive when you make your first song."
-DEFERRED_NOTICE = (
-    "Free credits for new accounts ran out for today. Yours arrive tomorrow, with your first song after midnight UTC."
-)
+_PENDING_NOTICE = "Your free credits arrive when you first create something."
+DEFERRED_NOTICE = "Free credits for new accounts ran out for today. Yours arrive tomorrow, with the first thing you create after midnight UTC."
 
 #: Added only while credits and plans are on sale (:func:`sales_open`).
 _CAN_BUY = " You can still buy credits or a plan."
@@ -281,7 +279,7 @@ async def new_account_fields(email: str, rules: SignupRules | None) -> dict[str,
     reason = await withheld_reason(canonical, rules)
     from . import credits  # the balance is written only in credits.py
 
-    # Under the rules even an account that qualifies starts empty: its free credits come with its first song.
+    # Under the rules even an account that qualifies starts empty: its free credits come with its first billed creation.
     pending = rules is not None and reason is None
     fields: dict[str, object] = {"canonical_email": canonical, **credits.new_account_balance(reason, pending=pending)}
     if reason is not None:

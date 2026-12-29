@@ -42,13 +42,13 @@ describe("CreateActions cost (#811)", () => {
         balance: 0,
         tier: "free",
         upgrade_url: "/settings/billing",
-        notice: "Your free credits arrive when you make your first song.",
+        notice: "Your free credits arrive when you first create something.",
       },
     }
     render(<CreateActions>x</CreateActions>)
     expect(
       screen.getByText(
-        /Your free credits arrive when you make your first song./
+        /Your free credits arrive when you first create something./
       )
     ).toBeInTheDocument()
     expect(screen.queryByText(/0 left/)).toBeNull()

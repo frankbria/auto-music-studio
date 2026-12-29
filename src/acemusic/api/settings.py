@@ -80,7 +80,7 @@ class ApiSettings(BaseSettings):
     # or when its network has already opened 3 new accounts that day. See services/free_credits.py.
     free_credit_rules_enabled: bool = False
     # While the rules are on: at most this many new accounts a UTC day, site-wide, get their free credits; later ones get
-    # them with their first song the next day. 0 turns the ceiling off.
+    # them with the first thing they create the next day. 0 turns the ceiling off.
     free_credit_daily_cap: int = 200
 
     # SoundCloud OAuth 2.1 + PKCE for distribution account-linking (US-13.2).

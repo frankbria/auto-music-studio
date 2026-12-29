@@ -92,7 +92,7 @@ export const LOCKED_FEATURES: Record<string, LockedFeature> = {
 }
 
 export const FREE_FEATURES = [
-  "Free credits start with your first song and renew each month while you keep using your account",
+  "Free credits start with your first creation and renew each month while you keep using your account",
   "Song generation, trimming and speed changes",
   "MP3 export",
   `720p video with a watermark${PAID_EXTRA_SUFFIX}`,

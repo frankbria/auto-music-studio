@@ -418,7 +418,7 @@ class TestMonthlyTopUp:
 
 
 # ---------------------------------------------------------------------------
-# The free credits arrive with the first song, under a site-wide daily ceiling
+# The free credits arrive with the first billed creation, under a site-wide daily ceiling
 # ---------------------------------------------------------------------------
 
 
@@ -529,7 +529,7 @@ class TestPendingNotice:
     def test_a_pending_free_account_is_told_when_its_credits_come(self):
         user = User.model_construct(subscription_tier="free", free_credits_pending=True, free_credits_deferred_at=None)
         assert free_credits.notice(user, ApiSettings(_env_file=None)) == (
-            "Your free credits arrive when you make your first song."
+            "Your free credits arrive when you first create something."
         )
 
     def test_a_deferral_from_an_earlier_day_no_longer_says_tomorrow(self):
@@ -539,7 +539,7 @@ class TestPendingNotice:
             free_credits_deferred_at=datetime.now(timezone.utc) - timedelta(days=2),
         )
         assert free_credits.notice(user, ApiSettings(_env_file=None)) == (
-            "Your free credits arrive when you make your first song."
+            "Your free credits arrive when you first create something."
         )
 
 

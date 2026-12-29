@@ -16,6 +16,7 @@ import asyncio
 import pytest
 
 from acemusic.api.models import User
+from acemusic.api.models.common import utcnow
 from acemusic.api.services import credits as credits_service, tiers
 from tests.users import make_user
 
@@ -161,7 +162,9 @@ class TestMonthlyResetIgnoresPurchases:
     """AC3: purchased credits persist across monthly resets."""
 
     async def test_the_reset_does_not_touch_the_purchased_bucket(self) -> None:
-        user = await make_user("buckets-reset@example.com", credits_balance=0.0, purchased_credits=100.0)
+        user = await make_user(
+            "buckets-reset@example.com", credits_balance=0.0, purchased_credits=100.0, last_active_at=utcnow()
+        )
         user.credits_reset_at = credits_service.next_reset_due(
             user.created_at.replace(tzinfo=None) if user.created_at.tzinfo else user.created_at
         )
@@ -176,7 +179,9 @@ class TestMonthlyResetIgnoresPurchases:
         # The bug that forces the whole split: with one balance, `max(0, allocation -
         # balance)` grants nothing while purchased credits sit above the allocation, so
         # the musician silently loses a month.
-        user = await make_user("buckets-reset2@example.com", credits_balance=0.0, purchased_credits=500.0)
+        user = await make_user(
+            "buckets-reset2@example.com", credits_balance=0.0, purchased_credits=500.0, last_active_at=utcnow()
+        )
         await User.get_pymongo_collection().update_one({"_id": user.id}, {"$set": {"credits_reset_at": _long_ago()}})
 
         refreshed = await credits_service.apply_monthly_reset(await User.get(user.id))
