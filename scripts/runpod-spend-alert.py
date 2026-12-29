@@ -16,8 +16,15 @@ It reads the account's spend per UTC day from RunPod's billing API (``GET /v2/bi
 * yesterday's spend is over :data:`DAILY_LIMIT`;
 * the month so far reaches each of :data:`MONTH_LEVELS`;
 * from :data:`PROJECTION_FROM_DAY` complete days on, the month's projection is over :data:`PROJECTION_LIMIT`;
+* a complete day's spend is over the spike line: the higher of :data:`SPIKE_FLOOR` or :data:`SPIKE_MULTIPLE` times
+  the daily average of the :data:`SPIKE_WINDOW` days before it;
+* the balance (``GET /v2/billing/balance``) went up since the last run, which means an auto-pay top-up;
 * the run itself fails (no key, refused key, network or API error, an answer it can't read), so silence always means
   "under the limits", never "broken".
+
+A spike or a top-up is also emailed to the owner, in three lines, through the hub's relay bridge (a quiet update row
+to ``owner@external``, as the nightly checks do). The last balance is kept in ``balance.json`` beside the state file
+(mode 600; never the key).
 
 Each level alerts once a month and each failure once a day (a state file records what went out), and on Mondays a
 short summary row shows the check is alive. The key is the agents' RunPod key: the ``RUNPOD_API_KEY=`` line of
@@ -49,6 +56,12 @@ from pathlib import Path
 DAILY_LIMIT = 0.35
 #: The warning before the owner's line, and the line itself.
 MONTH_LEVELS = (7.50, 10.00)
+#: A day's spend this far over normal is a spike (advisor, 29 Dec 2026): over the higher of SPIKE_FLOOR USD or
+#: SPIKE_MULTIPLE times the daily average of the SPIKE_WINDOW days before it. Auto-pay is on (it adds 25 USD whenever
+#: the balance drops below 10), so there is no hard stop at zero and these alerts are the guard.
+SPIKE_FLOOR = 5.00
+SPIKE_MULTIPLE = 3
+SPIKE_WINDOW = 7
 #: The month's projection (spend so far, today included, plus the complete days' daily average for each day still to
 #: come) alerts above this...
 PROJECTION_LIMIT = 10.00
@@ -60,10 +73,16 @@ KEY_NAME = "RUNPOD_API_KEY"
 DEFAULT_KEYS_FILE = Path.home() / ".openrig" / "secrets" / "runpod-agents.env"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ams-spend-alert" / "state.json"
 DEFAULT_DESTINATION = "advisor-lead@kernel"
+#: The owner's email, through the hub's relay bridge: a quiet update row to this address is emailed to the owner, as the
+#: nightly checks do. The address itself lives only in the relay.
+OWNER_DESTINATION = "owner@external"
+#: The last balance read, kept beside the state file (mode 600; never the key), to notice an auto-pay top-up.
+BALANCE_FILE_NAME = "balance.json"
 #: Who the rows say they come from. Cron runs outside any seat, where ``rig queue create`` refuses a row with no source;
 #: inside a seat, the seat's own identity takes precedence over this.
 DEFAULT_SOURCE = "runpod-spend-alert@auto-music-studio"
 BILLING_URL = "https://api.runpod.io/v2/billing"
+BALANCE_URL = "https://api.runpod.io/v2/billing/balance"
 CONSOLE_URL = "https://console.runpod.io/user/billing"
 TIMEOUT_SECONDS = 30
 
@@ -139,6 +158,31 @@ def fetch_daily(key: str, start: date, end: date, fetch: Fetch = _http_get) -> d
     return daily
 
 
+def fetch_balance(key: str, fetch: Fetch = _http_get) -> float:
+    """The account's balance in USD (``GET /v2/billing/balance``, ``balanceAmount``)."""
+    raw = fetch(BALANCE_URL, key)
+    try:
+        return round(float(json.loads(raw)["balanceAmount"]), 2)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SpendError(f"RunPod's balance answer wasn't in the expected shape ({type(exc).__name__})") from None
+
+
+def load_balance(path: Path) -> float | None:
+    """The balance the last run read, or None on a first run (or a damaged file: it then just records again)."""
+    try:
+        return float(json.loads(path.read_text())["balance"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_balance(path: Path, balance: float, today: date) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump({"balance": balance, "read_on": today.isoformat()}, handle)
+    os.chmod(path, 0o600)
+
+
 # ---------------------------------------------------------------------------
 # Deciding what to send
 # ---------------------------------------------------------------------------
@@ -150,6 +194,7 @@ class Figures:
     yesterday: float
     month_so_far: float
     projection: float | None
+    balance: float | None = None
 
     def lines(self) -> list[str]:
         out = [
@@ -162,6 +207,8 @@ class Figures:
             out.append(f"- Projected for the month: {self.projection:.2f} USD (limit {PROJECTION_LIMIT:.2f})")
         else:
             out.append(f"- Projected for the month: from day {PROJECTION_FROM_DAY + 1} on")
+        if self.balance is not None:
+            out.append(f"- RunPod balance now: {self.balance:.2f} USD (auto-pay adds 25 below 10)")
         return out
 
 
@@ -186,6 +233,8 @@ class Alert:
     key: str
     summary: str
     reason: str
+    #: Also emailed to the owner (spikes and top-ups): the three lines of that email.
+    owner_lines: list[str] | None = None
 
 
 @dataclass
@@ -227,20 +276,48 @@ def _previous_month_first(today: date) -> date:
     return (today.replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
-def owed_days(daily: dict[date, float], today: date, state: State) -> list[tuple[date, float]]:
-    """Complete days over the daily limit not yet reported: every day after ``checked_through`` up to yesterday
+def _owed_after(today: date, state: State) -> date:
+    """Complete days after this one, up to yesterday, are still owed a check: every day after ``checked_through``
     (yesterday alone on a first run), so a day whose row couldn't be filed is reported on the next run."""
     yesterday = today - timedelta(days=1)
     try:
         after = date.fromisoformat(state.checked_through)
     except ValueError:
         after = yesterday - timedelta(days=1)
-    after = max(after, _previous_month_first(today) - timedelta(days=1))
+    return max(after, _previous_month_first(today) - timedelta(days=1))
+
+
+def owed_days(daily: dict[date, float], today: date, state: State) -> list[tuple[date, float]]:
+    """Complete days over the daily limit not yet reported."""
+    after, yesterday = _owed_after(today, state), today - timedelta(days=1)
     return [
         (day, round(amount, 2))
         for day, amount in sorted(daily.items())
         if after < day <= yesterday and round(amount, 2) > DAILY_LIMIT
     ]
+
+
+def spike_threshold(daily: dict[date, float], day: date) -> float:
+    """The higher of SPIKE_FLOOR and SPIKE_MULTIPLE times the daily average of the SPIKE_WINDOW days before ``day``
+    (days with no record spent nothing; the day itself is left out, so a spike can't raise its own bar)."""
+    window = sum(daily.get(day - timedelta(days=n), 0.0) for n in range(1, SPIKE_WINDOW + 1))
+    return round(max(SPIKE_FLOOR, SPIKE_MULTIPLE * window / SPIKE_WINDOW), 2)
+
+
+def spike_days(daily: dict[date, float], today: date, state: State) -> list[tuple[date, float, float]]:
+    """Owed complete days over their spike threshold: (day, spend, threshold)."""
+    after, yesterday = _owed_after(today, state), today - timedelta(days=1)
+    out = []
+    for day, amount in sorted(daily.items()):
+        if after < day <= yesterday:
+            threshold = spike_threshold(daily, day)
+            if round(amount, 2) > threshold:
+                out.append((day, round(amount, 2), threshold))
+    return out
+
+
+def _balance_text(balance: float | None) -> str:
+    return f"{balance:.2f} USD" if balance is not None else "not read"
 
 
 def _level_alerts(month: date, total: float, state: State, ended: bool) -> list[Alert]:
@@ -283,6 +360,25 @@ def alerts_for(figures: Figures, state: State, daily: dict[date, float]) -> list
                 f"GPU spend {when} passed the daily limit of {DAILY_LIMIT:.2f} USD (about 10 USD a month at that rate).",
             )
         )
+    for day, amount, threshold in spike_days(daily, today, state):
+        key = f"spike:{day.isoformat()}"
+        if key in state.sent and f"email:{key}" in state.sent:
+            continue
+        when = "yesterday" if day == yesterday else f"on {day.isoformat()}"
+        alerts.append(
+            Alert(
+                key,
+                f"RunPod spend spiked {when}: {amount:.2f} USD, over {threshold:.2f}",
+                f"GPU spend {when} was {amount:.2f} USD, over the spike line of {threshold:.2f} USD (the higher of "
+                f"{SPIKE_FLOOR:.2f} USD or {SPIKE_MULTIPLE} times the daily average of the {SPIKE_WINDOW} days "
+                "before). Auto-pay is on, so nothing stops spend at a zero balance.",
+                [
+                    f"RunPod GPU spend spiked {when}: {amount:.2f} USD, over the usual line of {threshold:.2f} USD.",
+                    f"Spend on {day.isoformat()} (UTC): {amount:.2f} USD.",
+                    f"RunPod balance now: {_balance_text(figures.balance)}.",
+                ],
+            )
+        )
     previous = _previous_month_first(today)
     previous_total = round(sum(amount for day, amount in daily.items() if previous <= day < today.replace(day=1)), 2)
     alerts += _level_alerts(previous, previous_total, state, ended=True)
@@ -298,6 +394,26 @@ def alerts_for(figures: Figures, state: State, daily: dict[date, float]) -> list
             )
         )
     return alerts
+
+
+def topup_alert(figures: Figures, last_balance: float | None) -> Alert | None:
+    """The balance went up since the last run: an auto-pay top-up (or a payment) was charged. None on a first run."""
+    if last_balance is None or figures.balance is None or figures.balance <= last_balance + 0.005:
+        return None
+    rise = figures.balance - last_balance
+    yesterday = (figures.today - timedelta(days=1)).isoformat()
+    return Alert(
+        f"topup:{figures.today.isoformat()}",
+        f"RunPod balance went up {rise:.2f} USD: an auto-pay top-up was probably charged",
+        f"The RunPod balance rose from {last_balance:.2f} to {figures.balance:.2f} USD since the last check. Auto-pay "
+        "adds 25 USD whenever the balance drops below 10, so a card charge has probably been made.",
+        [
+            f"RunPod balance went up from {last_balance:.2f} to {figures.balance:.2f} USD: an auto-pay top-up was "
+            "probably charged to the card.",
+            f"Spend on {yesterday} (UTC): {figures.yesterday:.2f} USD.",
+            f"RunPod balance now: {figures.balance:.2f} USD.",
+        ],
+    )
 
 
 def limits_passed(figures: Figures) -> list[str]:
@@ -422,6 +538,38 @@ def file_row(rig: str, destination: str, summary: str, body: str, run: Runner = 
         raise RuntimeError(f"rig queue create failed ({result.returncode}): {detail[0]}")
 
 
+def email_owner(rig: str, summary: str, lines: list[str], evidence: Path, run: Runner = _run) -> None:
+    """Email the owner through the hub's relay bridge, the way the nightly checks do: a quiet update row to
+    ``owner@external``, which the bridge emails. The address and any relay settings live only in the relay. The
+    email's three lines are kept in ``evidence`` (the state folder), which the row points to."""
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    evidence.write_text("\n".join(lines) + "\n")
+    result = run(
+        [
+            rig,
+            "queue",
+            "create",
+            "--source",
+            DEFAULT_SOURCE,
+            "--destination",
+            OWNER_DESTINATION,
+            "--human-intent",
+            "update",
+            "--tags",
+            "ops,runpod,spend-alert",
+            "--summary",
+            summary,
+            "--body-file",
+            str(evidence),
+            "--evidence-ref",
+            str(evidence),
+        ]
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or ["no output"]
+        raise RuntimeError(f"the owner's email row failed ({result.returncode}): {detail[0]}")
+
+
 # ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------
@@ -441,6 +589,7 @@ def _check(
 ) -> int:
     """One daily check. Returns 0 when it ran (alerting or not), 1 when it reported a failure, 2 when it couldn't."""
     state = State.load(state_file).pruned(today)
+    balance_file = state_file.parent / BALANCE_FILE_NAME
 
     def send(key: str, summary: str, body: str) -> None:
         if dry_run:
@@ -450,11 +599,20 @@ def _check(
         state.sent.append(key)
         state.save(state_file)
 
+    def send_owner(key: str, summary: str, lines: list[str]) -> None:
+        if dry_run:
+            print(f"[dry run] would email the owner: {summary}\n" + "\n".join(lines) + "\n", file=out)
+            return
+        email_owner(rig, summary, lines, state_file.parent / f"email-{key.replace(':', '-')}.md", runner)
+        state.sent.append(f"email:{key}")
+        state.save(state_file)
+
     try:
         key = load_key(keys_file)
         # From the first of last month: a level crossed on a month's last day is caught on the next month's first run.
         daily = fetch_daily(key, _previous_month_first(today), today, fetch)
         figures = figures_for(daily, today)
+        figures.balance = fetch_balance(key, fetch)
     except SpendError as error:
         failure_key = f"failure:{today.isoformat()}"
         print(f"{today.isoformat()} spend check failed: {error}", file=out)
@@ -469,9 +627,12 @@ def _check(
 
     print(
         f"{today.isoformat()} yesterday {figures.yesterday:.2f} USD, month so far {figures.month_so_far:.2f} USD"
-        + (f", projected {figures.projection:.2f} USD" if figures.projection is not None else ""),
+        + (f", projected {figures.projection:.2f} USD" if figures.projection is not None else "")
+        + f", spike line {spike_threshold(daily, today - timedelta(days=1)):.2f} USD"
+        + f", balance {figures.balance:.2f} USD",
         file=out,
     )
+    last_balance = load_balance(balance_file)
     try:
         if not state.checked_through and not dry_run:
             # A first run owes yesterday only. Recorded before anything is sent, so that if a row can't be filed the
@@ -479,9 +640,19 @@ def _check(
             state.checked_through = (today - timedelta(days=2)).isoformat()
             state.save(state_file)
         alerts = alerts_for(figures, state, daily)
+        top_up = topup_alert(figures, last_balance)
+        if top_up is not None and not (top_up.key in state.sent and f"email:{top_up.key}" in state.sent):
+            alerts.append(top_up)
         for alert in alerts:
-            send(alert.key, alert.summary, alert_body(alert, figures))
+            # A spike or top-up goes to the advisor and to the owner; each is recorded on its own, so a retry after one
+            # failed doesn't send the other twice.
+            if alert.key not in state.sent:
+                send(alert.key, alert.summary, alert_body(alert, figures))
+            if alert.owner_lines and f"email:{alert.key}" not in state.sent:
+                send_owner(alert.key, alert.summary, alert.owner_lines)
         if not dry_run:
+            # The first run only records the balance; later runs compare with it.
+            save_balance(balance_file, figures.balance, today)
             # Every day up to yesterday has now been reported: only from here is a day no longer owed.
             state.checked_through = (today - timedelta(days=1)).isoformat()
             state.save(state_file)
