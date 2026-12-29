@@ -1,0 +1,286 @@
+"""Editing jobs on RunPod: the source song is staged in the worker's bucket and removed however the job ends.
+
+Runs without services: the processor's iterative adapter is called directly with a stand-in RunPod client, a stand-in
+stager and a stand-in iterative handler that submits and polls the way ``tasks/iterative.py`` does.
+"""
+
+import asyncio
+
+import pytest
+from beanie import PydanticObjectId
+
+from acemusic.api.models import Job
+from acemusic.api.routers import iterative as iterative_router
+from acemusic.api.services import source_staging
+from acemusic.api.services.routing import ComputeTarget
+from acemusic.api.services.source_staging import SourceStager, StagingError
+from acemusic.api.settings import ApiSettings
+from acemusic.api.tasks.common import JobProcessingError
+from acemusic.api.tasks.processor import JobProcessor, RemoteEditClient
+
+# ---------------------------------------------------------------------------
+# Stand-ins
+# ---------------------------------------------------------------------------
+
+
+class _RunPod:
+    def __init__(self, statuses=("completed",)):
+        self.statuses = list(statuses)
+        self.submitted: list[dict] = []
+        self.cancelled: list[str] = []
+
+    def submit_task(self, **kwargs):
+        self.submitted.append(kwargs)
+        return f"rp-{len(self.submitted)}"
+
+    def query_result(self, task_id):
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        return {"status": status, "audio_urls": ["https://bucket.example/out.mp3"] if status == "completed" else []}
+
+    def download_audio(self, url):
+        return b"AUDIO"
+
+    def cancel(self, task_id):
+        self.cancelled.append(task_id)
+
+
+class _Stager:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.staged: list[str] = []
+        self.cleaned = 0
+
+    def stage(self, path):
+        if self.fail:
+            raise StagingError("Couldn't stage the source song for the GPU worker (ClientError)")
+        self.staged.append(str(path))
+        return f"https://bucket.example/runpod/sources/job/{len(self.staged)}.wav?X-Amz-Signature=s"
+
+    def cleanup(self):
+        self.cleaned += 1
+
+
+async def _editing_handler(job, *, storage, client, poll):
+    """Submits with a local source path and polls, as tasks/iterative.py's _submit_and_download does."""
+    task_id = await asyncio.to_thread(lambda: client.submit_task(task_type="repaint", src_audio_path="/tmp/src.wav"))
+    result = await poll(client, task_id)
+    if result.get("status") == "failed":
+        raise JobProcessingError("ACE-Step task failed")
+    return {"clip_ids": ["c1"]}
+
+
+def _processor(runpod, stager, *, timeout=5.0):
+    return JobProcessor(
+        concurrency=0,
+        client_factory=lambda: pytest.fail("a remote editing job must not use the local engine"),
+        runpod_client_factory=lambda: runpod,
+        source_stager_factory=lambda job_id: stager,
+        runpod_poll_interval=0.01,
+        runpod_timeout=timeout,
+        storage_factory=lambda: None,
+    )
+
+
+def _job(target="remote"):
+    return Job.model_construct(id=PydanticObjectId(), job_type="repaint", compute_target=target, input_params={})
+
+
+# ---------------------------------------------------------------------------
+# The source is removed on every path
+# ---------------------------------------------------------------------------
+
+
+class TestSourceRemovedHoweverTheJobEnds:
+    async def test_completed(self) -> None:
+        runpod, stager = _RunPod(), _Stager()
+        out = await _processor(runpod, stager)._run_iterative_handler(_editing_handler, _job())
+        assert out == {"clip_ids": ["c1"]}
+        assert stager.cleaned == 1
+        assert runpod.cancelled == []
+        # The worker got a link, never this host's path.
+        assert "src_audio_path" not in runpod.submitted[0]
+        assert runpod.submitted[0]["src_audio_url"].startswith("https://")
+
+    async def test_failed_at_runpod(self) -> None:
+        runpod, stager = _RunPod(statuses=("failed",)), _Stager()
+        with pytest.raises(JobProcessingError):
+            await _processor(runpod, stager)._run_iterative_handler(_editing_handler, _job())
+        assert stager.cleaned == 1
+        assert runpod.cancelled == []  # it ended at RunPod: nothing to cancel
+
+    async def test_timed_out(self) -> None:
+        runpod, stager = _RunPod(statuses=("in_progress",)), _Stager()
+        with pytest.raises(JobProcessingError, match="Timed out"):
+            await _processor(runpod, stager, timeout=0.05)._run_iterative_handler(_editing_handler, _job())
+        assert stager.cleaned == 1
+        assert runpod.cancelled == ["rp-1"]  # given up on, so cancelled at RunPod
+
+    async def test_cancelled_by_a_shutdown(self) -> None:
+        runpod, stager = _RunPod(statuses=("in_progress",)), _Stager()
+        task = asyncio.ensure_future(
+            _processor(runpod, stager, timeout=60)._run_iterative_handler(_editing_handler, _job())
+        )
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert stager.cleaned == 1
+        assert runpod.cancelled == ["rp-1"]
+
+    async def test_staging_itself_failed(self) -> None:
+        runpod, stager = _RunPod(), _Stager(fail=True)
+        with pytest.raises(StagingError):
+            await _processor(runpod, stager)._run_iterative_handler(_editing_handler, _job())
+        assert stager.cleaned == 1
+        assert runpod.submitted == []
+
+    async def test_a_job_the_sweeper_requeues_is_staged_afresh_and_cleaned_each_run(self) -> None:
+        # The sweeper never marks a job failed: it re-queues a stale one, and the next run starts over.
+        runpod = _RunPod(statuses=("in_progress",))
+        first, second = _Stager(), _Stager()
+        stagers = iter([first, second])
+        proc = _processor(runpod, None, timeout=60)
+        proc._source_stager_factory = lambda job_id: next(stagers)
+        job = _job()
+        task = asyncio.ensure_future(proc._run_iterative_handler(_editing_handler, job))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        runpod.statuses = ["completed"]
+        await proc._run_iterative_handler(_editing_handler, job)
+        assert (first.cleaned, second.cleaned) == (1, 1)
+        assert len(first.staged) == len(second.staged) == 1
+
+
+class TestRemoteSetup:
+    async def test_a_local_job_is_unchanged(self) -> None:
+        calls = []
+
+        async def handler(job, *, storage, client, poll):
+            calls.append(client)
+            return {}
+
+        local = object()
+        proc = JobProcessor(concurrency=0, client_factory=lambda: local, storage_factory=lambda: None)
+        await proc._run_iterative_handler(handler, _job(target="local"))
+        assert calls == [local]
+
+    async def test_remote_without_staging_fails_clearly(self) -> None:
+        proc = JobProcessor(
+            concurrency=0, client_factory=lambda: None, runpod_client_factory=_RunPod, storage_factory=lambda: None
+        )
+        with pytest.raises(JobProcessingError, match="source staging is not configured"):
+            await proc._run_iterative_handler(_editing_handler, _job())
+
+    def test_a_mashup_reference_becomes_a_reference_link(self) -> None:
+        runpod, stager = _RunPod(), _Stager()
+        RemoteEditClient(runpod, stager).submit_task(src_audio_path="/a.wav", ref_audio_path="/b.wav")
+        sent = runpod.submitted[0]
+        assert set(sent) == {"src_audio_url", "reference_audio_url"}
+        assert stager.staged == ["/a.wav", "/b.wav"]
+
+    def test_sets_no_voice(self) -> None:
+        assert RemoteEditClient(_RunPod(), _Stager()).base_url is None
+
+
+# ---------------------------------------------------------------------------
+# The stager
+# ---------------------------------------------------------------------------
+
+
+class _S3:
+    def __init__(self, fail_put=False, fail_delete=False):
+        self.fail_put, self.fail_delete = fail_put, fail_delete
+        self.put: list[str] = []
+        self.deleted: list[str] = []
+        self.expiry = None
+
+    def put_object(self, Bucket, Key, Body):
+        if self.fail_put:
+            raise RuntimeError("AccessDenied for https://x?X-Amz-Signature=secret")
+        self.put.append(Key)
+
+    def generate_presigned_url(self, op, Params, ExpiresIn):
+        self.expiry = ExpiresIn
+        return f"https://bucket.example/{Params['Key']}?X-Amz-Signature=s"
+
+    def delete_object(self, Bucket, Key):
+        if self.fail_delete:
+            raise RuntimeError("down")
+        self.deleted.append(Key)
+
+
+class TestSourceStager:
+    def test_stages_under_runpod_sources_with_an_hour_link(self, tmp_path) -> None:
+        src = tmp_path / "song.mp3"
+        src.write_bytes(b"x")
+        s3 = _S3()
+        stager = SourceStager(s3, "ams-runpod-audio", "job123")
+        link = stager.stage(src)
+        assert s3.put[0].startswith("runpod/sources/job123/") and s3.put[0].endswith(".mp3")
+        assert s3.expiry == source_staging.LINK_SECONDS == 3600
+        assert link.startswith("https://")
+        stager.cleanup()
+        assert s3.deleted == s3.put
+        assert stager.keys == []
+
+    def test_an_upload_failure_names_no_link_or_key(self, tmp_path) -> None:
+        src = tmp_path / "song.wav"
+        src.write_bytes(b"x")
+        with pytest.raises(StagingError) as exc:
+            SourceStager(_S3(fail_put=True), "b", "j").stage(src)
+        assert "secret" not in str(exc.value)
+
+    def test_cleanup_never_raises(self, tmp_path) -> None:
+        src = tmp_path / "song.wav"
+        src.write_bytes(b"x")
+        stager = SourceStager(_S3(fail_delete=True), "b", "j")
+        stager.stage(src)
+        stager.cleanup()  # logged; the bucket's 1-day expiry removes it
+
+
+# ---------------------------------------------------------------------------
+# Routing, before charging
+# ---------------------------------------------------------------------------
+
+
+def _settings(**staging) -> ApiSettings:
+    return ApiSettings(jwt_secret_key="x" * 32, **staging)
+
+
+STAGING = {
+    "staging_bucket": "ams-runpod-audio",
+    "staging_endpoint_url": "https://acct.r2.cloudflarestorage.com",
+    "staging_access_key_id": "id",
+    "staging_secret_access_key": "secret",
+}
+
+
+class TestRouting:
+    @pytest.fixture
+    def asked(self, monkeypatch):
+        seen = {}
+
+        async def resolve(**kwargs):
+            seen.update(kwargs)
+            return ComputeTarget.REMOTE
+
+        monkeypatch.setattr(iterative_router.routing_service, "resolve_compute_target", resolve)
+        return seen
+
+    def test_staging_needs_all_four_settings(self) -> None:
+        assert _settings(**STAGING).staging_enabled
+        assert not _settings(**{**STAGING, "staging_secret_access_key": None}).staging_enabled
+
+    async def test_without_staging_an_edit_is_pinned_local(self, asked) -> None:
+        await iterative_router._resolve_edit_target(_settings(), voice=False)
+        assert asked["request_target"] == "local"
+
+    async def test_with_staging_the_preference_decides(self, asked) -> None:
+        assert await iterative_router._resolve_edit_target(_settings(**STAGING), voice=False) == ComputeTarget.REMOTE
+        assert asked["request_target"] is None
+
+    async def test_a_custom_voice_stays_local(self, asked) -> None:
+        await iterative_router._resolve_edit_target(_settings(**STAGING), voice=True)
+        assert asked["request_target"] == "local"

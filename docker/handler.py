@@ -49,6 +49,7 @@ import mimetypes
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.parse
 
@@ -515,7 +516,9 @@ def handler(event: dict) -> dict:
         return _failure("ACE-Step API server failed to start")
 
     input_data = (event or {}).get("input") or {}
+    source_dir = None
     try:
+        input_data, source_dir = _fetch_source_audio(input_data)
         input_data = _write_lyrics_if_asked(input_data)
         task_id = _submit_task(input_data)
         return _poll_until_complete(task_id)
@@ -523,6 +526,57 @@ def handler(event: dict) -> dict:
         return _failure(str(exc))
     except httpx.HTTPError as exc:
         return _failure(f"ACE-Step request failed: {exc}")
+    finally:
+        if source_dir:
+            shutil.rmtree(source_dir, ignore_errors=True)
+
+
+# An editing job (extend, cover, repaint...) names its source song, and a mashup its second song, by a short-lived
+# presigned link the platform made: the API host's own paths mean nothing on this worker. Each link is downloaded
+# into the system temp folder (the engine accepts paths there) and replaced by the path the engine reads.
+_SOURCE_AUDIO_FIELDS = {"src_audio_url": "src_audio_path", "reference_audio_url": "reference_audio_path"}
+_SOURCE_AUDIO_MAX_BYTES = 200 * 1024 * 1024
+_SOURCE_AUDIO_TIMEOUT = 120.0
+
+
+def _fetch_source_audio(input_data: dict) -> tuple[dict, str | None]:
+    """Download any ``*_audio_url`` source into a temp folder; return the input with paths, and the folder to remove."""
+    wanted = {field: url for field, url in input_data.items() if field in _SOURCE_AUDIO_FIELDS and url}
+    if not wanted:
+        return input_data, None
+    task_input = {key: value for key, value in input_data.items() if key not in _SOURCE_AUDIO_FIELDS}
+    folder = tempfile.mkdtemp(prefix="source-audio-")
+    try:
+        for field, url in wanted.items():
+            task_input[_SOURCE_AUDIO_FIELDS[field]] = _download_source(str(url), folder, field)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return task_input, folder
+
+
+def _download_source(url: str, folder: str, field: str) -> str:
+    """Fetch one presigned source link to ``folder``. HTTPS only, no credentials sent, capped in size."""
+    if urllib.parse.urlsplit(url).scheme != "https":
+        raise HandlerError(f"The source audio link ({field}) must be an https link")
+    path = os.path.join(folder, f"{field.removesuffix('_url')}{_audio_ext(url)}")
+    size = 0
+    try:
+        with httpx.stream("GET", url, timeout=_SOURCE_AUDIO_TIMEOUT, follow_redirects=False) as response:
+            if response.status_code != 200:
+                raise HandlerError(f"Couldn't download the source audio ({field}): HTTP {response.status_code}")
+            with open(path, "wb") as out:
+                for chunk in response.iter_bytes():
+                    size += len(chunk)
+                    if size > _SOURCE_AUDIO_MAX_BYTES:
+                        raise HandlerError(f"The source audio ({field}) is larger than the worker accepts")
+                    out.write(chunk)
+    except httpx.HTTPError as exc:
+        # The link is presigned: its query string is a credential, so the error names the field, not the link.
+        raise HandlerError(f"Couldn't download the source audio ({field}): {type(exc).__name__}") from None
+    if size == 0:
+        raise HandlerError(f"The source audio ({field}) was empty")
+    return path
 
 
 # create_sample runs ACE-Step's language model in the request, so it answers only when the

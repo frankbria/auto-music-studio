@@ -23,6 +23,7 @@ Time parameters are human-readable strings ("60s", "1m30s", "5") parsed with
 :func:`acemusic.utils.parse_time_string`, matching the CLI commands.
 """
 
+import logging
 from enum import Enum
 from typing import Literal
 
@@ -34,16 +35,21 @@ from acemusic.constants import DURATION_MAX, LYRICS_MAX_LENGTH, PROMPT_MAX_LENGT
 from acemusic.song_structure import plan_sections
 from acemusic.utils import parse_time_string
 
-from ..auth.dependencies import CurrentUser, get_current_user
+from ..auth.dependencies import CurrentUser, get_current_user, get_settings
 from ..models import Clip
 from ..services import (
     clips as clip_service,
     credits as credits_service,
     iterative as iterative_service,
+    routing as routing_service,
     screening as screening_service,
     users as user_service,
 )
+from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError
+from ..settings import ApiSettings
 from ._validators import require_editing_tools, require_voice_model
+
+logger = logging.getLogger(__name__)
 
 # Advisory wall-clock estimates (seconds) returned to the client. Iterative
 # generations run one ACE-Step task each, so the base is the song estimate;
@@ -315,8 +321,30 @@ def _check_range(start_ms: int, end_ms: int, duration_ms: int, start: str, end: 
         raise _unprocessable(f"end ({end}) exceeds clip duration ({clip.duration:.1f}s).")
 
 
+async def _resolve_edit_target(settings: ApiSettings, *, voice: bool) -> ComputeTarget:
+    """Where an editing job runs, decided before charging (as ``POST /generate`` does), so a 503 costs nothing.
+
+    RunPod is a choice only when source staging is configured (the worker needs a link to the source song), and never
+    for a custom voice, whose adapter is a file on the local engine's host. Otherwise the job is pinned local.
+    """
+    pinned_local = voice or not settings.staging_enabled
+    try:
+        return await routing_service.resolve_compute_target(
+            request_target="local" if pinned_local else None,
+            preference=ComputePreference(settings.compute_preference),
+            local_url=settings.local_url,
+            settings=settings,
+        )
+    except ComputeUnavailableError as exc:
+        logger.warning("No engine for an editing job: target %s, preference %s", exc.target.value, exc.preference.value)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=routing_service.no_engine_detail(settings)
+        ) from exc
+
+
 async def _enqueue_generation(
     *,
+    settings: ApiSettings,
     user_id: str,
     job_type: str,
     sources: list[Clip],
@@ -341,6 +369,7 @@ async def _enqueue_generation(
     if moderation_flags:
         params = {**params, "moderation_flags": moderation_flags}
 
+    compute_target = await _resolve_edit_target(settings, voice=bool(params.get("voice_model_id")))
     job = await credits_service.charge_and_create(
         user_id=user.id,
         cost=cost,
@@ -350,6 +379,7 @@ async def _enqueue_generation(
             workspace_id=sources[0].workspace_id,
             job_type=job_type,
             params=params,
+            compute_target=compute_target,
         ),
     )
     return IterativeJobResponse(job_id=str(job.id), estimated_time_seconds=estimate_seconds)
@@ -389,6 +419,7 @@ async def extend_clip(
     clip_id: str,
     request: ExtendRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue an extension of ``clip_id`` by ``duration``; the original is preserved."""
     clip = await _owned_wav_clip(clip_id, current.user_id)
@@ -424,6 +455,7 @@ async def extend_clip(
         "voice_model_id": request.voice_model_id,
     }
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.EXTEND_JOB_TYPE,
         sources=[clip],
@@ -438,6 +470,7 @@ async def cover_clip(
     clip_id: str,
     request: CoverRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a cover (restyle) of ``clip_id``; the original is preserved."""
     clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
@@ -449,6 +482,7 @@ async def cover_clip(
         "voice_model_id": request.voice_model_id,
     }
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.COVER_JOB_TYPE,
         sources=[clip],
@@ -463,11 +497,13 @@ async def remix_clip(
     clip_id: str,
     request: RemixRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a remix (style transfer) of ``clip_id``; the original is preserved."""
     clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
     params = {"clip_id": str(clip.id), "style": request.style}
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.REMIX_JOB_TYPE,
         sources=[clip],
@@ -482,6 +518,7 @@ async def repaint_clip(
     clip_id: str,
     request: RepaintRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a repaint of ``clip_id``'s ``[start, end]`` range; the original is preserved."""
     clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
@@ -497,6 +534,7 @@ async def repaint_clip(
         "style": request.style,
     }
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.REPAINT_JOB_TYPE,
         sources=[clip],
@@ -511,6 +549,7 @@ async def sample_clip(
     clip_id: str,
     request: SampleRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a sample-and-build of ``clip_id``'s ``[start, end]`` range; original preserved."""
     clip = await _owned_wav_clip(clip_id, current.user_id)
@@ -535,6 +574,7 @@ async def sample_clip(
     # Sample produces ``num_clips`` outputs, so it costs that many generations.
     cost = credits_service.get_cost(iterative_service.SAMPLE_JOB_TYPE) * request.num_clips
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.SAMPLE_JOB_TYPE,
         sources=[clip],
@@ -549,6 +589,7 @@ async def add_vocal_clip(
     clip_id: str,
     request: AddVocalRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a vocal layering onto ``clip_id``; the original is preserved."""
     clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
@@ -560,6 +601,7 @@ async def add_vocal_clip(
         "voice_model_id": request.voice_model_id,
     }
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.ADD_VOCAL_JOB_TYPE,
         sources=[clip],
@@ -574,6 +616,7 @@ async def full_song(
     clip_id: str,
     request: FullSongRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a full-song assembly of ``clip_id``; the seed is preserved.
 
@@ -616,6 +659,7 @@ async def full_song(
     # One paid extend per section (mirrors sample's per-output pricing).
     cost = credits_service.get_cost(iterative_service.FULL_SONG_JOB_TYPE) * num_sections
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.FULL_SONG_JOB_TYPE,
         sources=[clip],
@@ -634,6 +678,7 @@ async def full_song(
 async def mashup_clips(
     request: MashupRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a mashup of 2+ owned clips into one; the originals are preserved.
 
@@ -649,6 +694,7 @@ async def mashup_clips(
         "style": request.style,
     }
     return await _enqueue_generation(
+        settings=settings,
         user_id=current.user_id,
         job_type=iterative_service.MASHUP_JOB_TYPE,
         sources=clips,

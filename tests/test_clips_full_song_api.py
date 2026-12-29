@@ -33,6 +33,17 @@ from tests.users import make_user
 CLIPS_URL = f"{API_V1_PREFIX}/clips"
 
 
+@pytest.fixture(autouse=True)
+def _local_engine_available(monkeypatch):
+    """Editing jobs are routed before charging (as POST /generate is); no engine runs in CI, so report local up."""
+    from acemusic.api.services import routing
+
+    async def _up(url, timeout=routing.LOCAL_AVAILABILITY_TIMEOUT):
+        return True
+
+    monkeypatch.setattr(routing, "check_local_availability", _up)
+
+
 def _url(clip_id) -> str:
     return f"{CLIPS_URL}/{clip_id}/full-song"
 
