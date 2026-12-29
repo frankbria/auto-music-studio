@@ -284,3 +284,25 @@ class TestRouting:
     async def test_a_custom_voice_stays_local(self, asked) -> None:
         await iterative_router._resolve_edit_target(_settings(**STAGING), voice=True)
         assert asked["request_target"] == "local"
+
+
+class TestLinkHost:
+    def test_links_are_path_style_on_the_endpoint_host(self, monkeypatch) -> None:
+        # The worker fetches only from the endpoint's own host, so the bucket must not move into the hostname.
+        import sys
+        import types
+
+        made = {}
+        boto3 = types.SimpleNamespace(
+            client=lambda service, **kwargs: made.update(service=service, **kwargs) or object()
+        )
+        config_mod = types.ModuleType("botocore.config")
+        config_mod.Config = lambda **kwargs: kwargs
+        monkeypatch.setitem(sys.modules, "boto3", boto3)
+        monkeypatch.setitem(sys.modules, "botocore", types.ModuleType("botocore"))
+        monkeypatch.setitem(sys.modules, "botocore.config", config_mod)
+
+        SourceStager.from_settings(_settings(**STAGING), "job1")
+        assert made["config"] == {"s3": {"addressing_style": "path"}}
+        assert made["endpoint_url"] == STAGING["staging_endpoint_url"]
+        assert made["region_name"] == "auto"
