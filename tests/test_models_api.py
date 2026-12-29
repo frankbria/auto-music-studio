@@ -39,13 +39,16 @@ class TestListModels:
         resp = await client.get(f"{API_V1_PREFIX}/models")
         body = resp.json()
         keys = {m["key"] for m in body["models"]}
-        assert keys == set(MODELS.keys())
+        # Our engine's models, plus ACE Music, which runs at ACE (services/ace_music.py).
+        assert keys == set(MODELS.keys()) | {"ace-music-v1.1"}
 
     async def test_each_model_has_display_and_technical_metadata(self, client):
         resp = await client.get(f"{API_V1_PREFIX}/models")
         for m in resp.json()["models"]:
             for field in ("key", "display_name", "category", "description", "pro_only", "vram", "steps", "dit_size"):
                 assert field in m, f"{m['key']} missing {field}"
+            if m["key"] == "ace-music-v1.1":
+                continue
             # Technical fields mirror the constants registry exactly.
             assert m["description"] == MODELS[m["key"]]["description"]
             assert m["vram"] == MODELS[m["key"]]["vram"]
@@ -67,7 +70,8 @@ async def _availability(settings: ApiSettings) -> dict[str, bool]:
     async with _async_client(create_app(settings)) as ac:
         resp = await ac.get(f"{API_V1_PREFIX}/models")
     assert resp.status_code == 200
-    return {m["key"]: m["available"] for m in resp.json()["models"]}
+    # ACE Music's availability is its own switch (tests/test_ace_music.py), not our engine's.
+    return {m["key"]: m["available"] for m in resp.json()["models"] if m["key"] != "ace-music-v1.1"}
 
 
 class TestAvailability:

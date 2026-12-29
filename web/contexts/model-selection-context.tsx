@@ -135,6 +135,16 @@ export function ModelSelectionProvider({ children }: { children: ReactNode }) {
 }
 
 /** Access the model selection context. Throws if used outside the provider. */
+/**
+ * What one creation with the selected model costs, when the model has its own price (ACE Music); null otherwise, or
+ * outside a provider, where the standard price applies.
+ */
+export function useSelectedModelCredits(): number | null {
+  const ctx = useContext(ModelSelectionContext)
+  const model = ctx?.models.find((m) => m.key === ctx.selectedModel)
+  return model?.credits ?? null
+}
+
 export function useModelSelection(): ModelSelectionValue {
   const ctx = useContext(ModelSelectionContext)
   if (!ctx)

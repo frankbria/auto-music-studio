@@ -30,6 +30,7 @@ from typing import Any
 from beanie import PydanticObjectId
 from pymongo import ASCENDING, DESCENDING, ReturnDocument
 
+from acemusic.ace_music_client import AceMusicClient
 from acemusic.client import AceStepClient
 from acemusic.config import load_config
 from acemusic.image_client import ImageGenerationClient
@@ -42,8 +43,9 @@ from acemusic.video_client import VideoGenerationService
 from .. import database
 from ..models import Clip, Job, JobStatus
 from ..models.common import utcnow
-from ..services import credits as credits_service
+from ..services import ace_music, credits as credits_service
 from ..services.source_staging import SourceStager
+from .ace_music import run_ace_job
 from .artwork import ARTWORK_JOB_HANDLERS
 from .common import ComputeRefusedError, JobProcessingError, failure_message
 from .daw_export import DAW_EXPORT_JOB_HANDLERS
@@ -270,11 +272,23 @@ class JobProcessor:
         image_client_factory: Callable[[], ImageGenerationClient | None] | None = None,
         video_client_factory: Callable[[], VideoGenerationService | None] | None = None,
         storage_factory: Callable[[], StorageBackend] | None = None,
+        ace_music_client_factory: Callable[[], AceMusicClient] | None = None,
+        ace_music_concurrency: int = 1,
+        ace_music_timeout: float = 1800.0,
+        ace_music_poll_interval: float = 5.0,
         voice_training_root: str = VOICE_TRAINING_ROOT,
         handlers: dict[str, JobHandler] | None = None,
     ) -> None:
         self._concurrency = concurrency
         self._semaphore = asyncio.Semaphore(concurrency)
+        # ACE Music (services/ace_music.py) runs on its own lane: its own claim loop and slots, so an ACE song waiting
+        # at ACE (one at a time on a small top-up, no cancel) never holds a slot the other jobs share. None when ACE
+        # Music is switched off: its jobs are then never claimed (and none are made, as the route refuses them).
+        self._ace_client_factory = ace_music_client_factory
+        self._ace_concurrency = ace_music_concurrency
+        self._ace_semaphore = asyncio.Semaphore(ace_music_concurrency)
+        self._ace_timeout = ace_music_timeout
+        self._ace_music_poll_interval = ace_music_poll_interval
         self._poll_interval = poll_interval
         self._poll_timeout = poll_timeout
         self._ace_poll_interval = ace_poll_interval
@@ -374,6 +388,7 @@ class JobProcessor:
             self._handlers.update(handlers)
         self._running = False
         self._worker_task: asyncio.Task[None] | None = None
+        self._ace_worker_task: asyncio.Task[None] | None = None
         self._sweeper_task: asyncio.Task[None] | None = None
         self._active: set[asyncio.Task[None]] = set()
 
@@ -386,20 +401,22 @@ class JobProcessor:
         self._running = True
         await self._requeue_stale_jobs()
         self._worker_task = asyncio.create_task(self._run_worker())
+        if self._ace_client_factory is not None:
+            self._ace_worker_task = asyncio.create_task(self._run_worker(ace=True))
         self._sweeper_task = asyncio.create_task(self._sweep_periodically())
         logger.info("Job processor started (concurrency=%d)", self._concurrency)
 
     async def stop(self) -> None:
         """Stop polling and cancel any in-flight jobs, awaiting their unwind."""
         self._running = False
-        for task in (self._worker_task, self._sweeper_task):
+        for task in (self._worker_task, self._ace_worker_task, self._sweeper_task):
             if task is not None:
                 task.cancel()
                 try:
                     await task
                 except asyncio.CancelledError:
                     pass
-        self._worker_task = self._sweeper_task = None
+        self._worker_task = self._ace_worker_task = self._sweeper_task = None
         active = list(self._active)
         for task in active:
             task.cancel()
@@ -410,8 +427,9 @@ class JobProcessor:
 
     # -- worker loop -------------------------------------------------------
 
-    async def _run_worker(self) -> None:
-        """Continuously claim and dispatch jobs, bounded by the semaphore."""
+    async def _run_worker(self, ace: bool = False) -> None:
+        """Continuously claim and dispatch jobs, bounded by the semaphore: the shared one, or ACE Music's lane."""
+        semaphore = self._ace_semaphore if ace else self._semaphore
         while self._running:
             # Acquire a slot *before* claiming: the claim flips status to
             # processing, so over-claiming would strand jobs with no worker.
@@ -420,29 +438,29 @@ class JobProcessor:
             # the try below is synchronous, so the permit is never held across an
             # unguarded suspension point; the finally then releases it on every
             # path that doesn't hand it to a job task.
-            await self._semaphore.acquire()
+            await semaphore.acquire()
             slot_held = True
             try:
                 if not self._running:
                     break
                 try:
-                    job = await self._claim_next_job()
+                    job = await self._claim_next_job(ace=ace)
                 except Exception:  # pragma: no cover - defensive: keep the loop alive
                     logger.exception("Failed to claim next job")
                     job = None
                 if job is None:
                     # Release before the idle backoff so a freed slot stays usable.
-                    self._semaphore.release()
+                    semaphore.release()
                     slot_held = False
                     await asyncio.sleep(self._poll_interval)
                     continue
-                task = asyncio.create_task(self._process_and_release(job))
+                task = asyncio.create_task(self._process_and_release(job, semaphore))
                 self._active.add(task)
                 task.add_done_callback(self._active.discard)
                 slot_held = False  # ownership of the permit passes to the job task
             finally:
                 if slot_held:
-                    self._semaphore.release()
+                    semaphore.release()
 
     async def _sweep_periodically(self) -> None:
         """Re-run the stale-job sweep every ``sweep_interval`` while the processor is up (#502)."""
@@ -453,15 +471,15 @@ class JobProcessor:
             except Exception:  # keep sweeping: one failed pass must not end recovery for the process's lifetime
                 logger.exception("Periodic stale-job sweep failed")
 
-    async def _process_and_release(self, job: Job) -> None:
+    async def _process_and_release(self, job: Job, semaphore: asyncio.Semaphore | None = None) -> None:
         try:
             await self._process_job(job)
         finally:
-            self._semaphore.release()
+            (semaphore or self._semaphore).release()
 
     # -- job discovery -----------------------------------------------------
 
-    async def _claim_next_job(self) -> Job | None:
+    async def _claim_next_job(self, ace: bool = False) -> Job | None:
         """Atomically claim the next queued job, or return None if there are none.
 
         Enterprise accounts' jobs go first (#695), then the oldest. A job queued before #695 has no ``priority``,
@@ -471,9 +489,20 @@ class JobProcessor:
         racing for the same job are serialised by MongoDB — exactly one wins.
         """
         collection = database.get_database()[Job.Settings.name]
+        if ace:
+            # ACE's slots are counted from the jobs collection too, so another API process's ACE song counts. Two
+            # processes racing past this check both send; ACE answers the second with 429, which only waits.
+            running = await collection.count_documents(
+                {"status": JobStatus.PROCESSING.value, "compute_target": ace_music.COMPUTE_TARGET}
+            )
+            if running >= self._ace_concurrency:
+                return None
+            lane: dict[str, Any] = {"compute_target": ace_music.COMPUTE_TARGET}
+        else:
+            lane = {"compute_target": {"$ne": ace_music.COMPUTE_TARGET}}
         now = utcnow()
         doc = await collection.find_one_and_update(
-            {"status": JobStatus.QUEUED.value, "job_type": {"$in": list(self._handlers)}},
+            {"status": JobStatus.QUEUED.value, "job_type": {"$in": list(self._handlers)}, **lane},
             {"$set": {"status": JobStatus.PROCESSING.value, "started_at": now, "heartbeat_at": now}},
             sort=[("priority", DESCENDING), ("created_at", ASCENDING)],
             return_document=ReturnDocument.AFTER,
@@ -653,6 +682,8 @@ class JobProcessor:
         ``query_result`` / ``download_audio``) and the normalised result shape, so
         only the client and the poll cadence/timeout differ between them.
         """
+        if job.compute_target == ace_music.COMPUTE_TARGET:
+            return await self._handle_ace(job)
         params = dict(job.input_params or {})
         # "remote" is the Job.compute_target literal the routing engine (US-11.1) writes.
         remote = job.compute_target == "remote"
@@ -707,6 +738,33 @@ class JobProcessor:
 
         clip_ids = await self._store_clips(job, params, client, audio_urls)
         return {"clip_ids": clip_ids, **({"runpod": timing} if timing else {})}
+
+    async def _handle_ace(self, job: Job) -> dict[str, Any]:
+        """An ACE Music request (tasks/ace_music.py): its songs are stored like any other, all or none."""
+        if self._ace_client_factory is None:
+            raise JobProcessingError("Job routed to ACE Music but ACE Music is not configured")
+        client = self._ace_client_factory()
+        params = dict(job.input_params or {})
+        storage = self._storage_factory()
+        stored: list[tuple[Clip, str]] = []
+
+        async def store_clip(data: bytes, fmt: str, sha256: str) -> Clip:
+            clip_id = PydanticObjectId()
+            path = f"{job.user_id}/{job.workspace_id}/clips/{clip_id}.{fmt}"
+            await asyncio.to_thread(storage.upload, path, data)
+            clip = self._build_clip(job, params, clip_id, path, fmt, self._measured_duration(data))
+            clip.content_sha256 = sha256
+            await clip.insert()
+            stored.append((clip, path))
+            return clip
+
+        try:
+            return await run_ace_job(
+                job, client, store_clip, poll_interval=self._ace_music_poll_interval, timeout=self._ace_timeout
+            )
+        except BaseException:
+            await self._rollback_clips(storage, stored)
+            raise
 
     @classmethod
     async def _cancel_submitted(cls, client: RunPodClient, submit: asyncio.Future) -> None:

@@ -1,0 +1,483 @@
+"""ACE Music v1.1 Preview as a paid model: the client, the switch, the route, the worker lane and the job handler.
+
+Nothing here calls ACE: the client runs on an ``httpx.MockTransport`` and the processor on a fake client whose answers
+follow ACE's documented shapes (acemusic.ai/api-docs). The tests marked ``integration`` use the local MongoDB.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+
+import httpx
+import pytest
+from beanie import PydanticObjectId
+
+from acemusic.ace_music_client import AceMusicClient, AceMusicError, audio_format, song_links
+from acemusic.api.auth.tokens import create_access_token
+from acemusic.api.main import API_V1_PREFIX, create_app
+from acemusic.api.models import Clip, CreditTransaction, Job, JobStatus, User, Workspace
+from acemusic.api.services import ace_music, credits as credits_service, voice_models as voice_service
+from acemusic.api.services.tiers import FREE, PRO
+from acemusic.api.settings import ApiSettings
+from acemusic.api.tasks.common import JobProcessingError
+from acemusic.api.tasks.processor import JobProcessor
+from tests.users import make_user
+
+KEY = "test-ace-key-not-real"
+WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 40
+MP3 = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 40
+
+
+# ---------------------------------------------------------------------------
+# The client, on recorded answers
+# ---------------------------------------------------------------------------
+
+
+def _client(handler) -> AceMusicClient:
+    return AceMusicClient(KEY, transport=httpx.MockTransport(handler))
+
+
+def _error(status: int, type_: str, *, code=None, retryable=False, retry_after=None) -> httpx.Response:
+    error = {"type": type_, "message": "m", "retryable": retryable}
+    if code:
+        error["code"] = code
+    if retry_after is not None:
+        error["retry_after_sec"] = retry_after
+    return httpx.Response(status, json={"error": error})
+
+
+class TestClient:
+    def test_submit_sends_one_song_task_with_the_key_and_idempotency_key(self):
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers["Authorization"]
+            seen["key"] = request.headers["Idempotency-Key"]
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(202, json={"status": "queued", "task_id": "t_" + "a" * 32})
+
+        task_id = _client(handler).submit({"model": "acemusic1.1-preview", "caption": "c"}, idempotency_key="job-1-0")
+        assert task_id == "t_" + "a" * 32
+        assert seen["url"] == "https://api.acemusic.ai/v1/tasks"
+        assert seen["auth"] == f"Bearer {KEY}"
+        assert seen["key"] == "job-1-0"
+        assert seen["body"] == {
+            "capability": "song_generate",
+            "params": {"model": "acemusic1.1-preview", "caption": "c"},
+        }
+
+    def test_a_429_says_wait(self):
+        with pytest.raises(AceMusicError) as exc:
+            _client(lambda r: _error(429, "rate_limited", retry_after=12)).submit({}, idempotency_key="k")
+        assert exc.value.rate_limited and exc.value.retry_after == 12.0
+        assert not exc.value.account_problem
+
+    @pytest.mark.parametrize(
+        ("status", "type_", "code"),
+        [
+            (402, "insufficient_credit", None),
+            (403, "forbidden", "model_not_enabled"),
+            (403, "forbidden", "key_revoked"),
+        ],
+    )
+    def test_account_problems_are_marked(self, status, type_, code):
+        with pytest.raises(AceMusicError) as exc:
+            _client(lambda r: _error(status, type_, code=code)).submit({}, idempotency_key="k")
+        assert exc.value.account_problem and not exc.value.retryable
+        assert exc.value.code == code
+
+    def test_a_non_json_error_still_names_its_status(self):
+        with pytest.raises(AceMusicError) as exc:
+            _client(lambda r: httpx.Response(413, text="too large")).submit({}, idempotency_key="k")
+        assert exc.value.status == 413
+
+    def test_the_key_never_appears_in_an_error_or_repr(self):
+        client = _client(lambda r: _error(403, "forbidden", code="key_disabled"))
+        with pytest.raises(AceMusicError) as exc:
+            client.get_task("t_x")
+        assert KEY not in str(exc.value) and KEY not in repr(exc.value) and KEY not in repr(client)
+
+    def test_a_download_sends_no_key(self):
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["auth"] = request.headers.get("Authorization")
+            return httpx.Response(200, content=WAV)
+
+        assert _client(handler).download("https://api.acemusic.ai/v1/dl/tok") == WAV
+        assert seen["auth"] is None
+
+    def test_song_links_and_formats(self):
+        task = {"result": {"songs": [{"audio_url": "a", "wav_url": "w", "flac_url": None, "duration_sec": 151.2}]}}
+        assert song_links(task) == {"mp3": "a", "wav": "w", "flac": None}
+        assert song_links({"result": None}) == {"mp3": None, "wav": None, "flac": None}
+        assert (audio_format(WAV, "mp3"), audio_format(MP3, "wav"), audio_format(b"fLaC....", "mp3")) == (
+            "wav",
+            "mp3",
+            "flac",
+        )
+
+
+class TestParams:
+    def test_what_is_sent(self):
+        sent = ace_music.params({"prompt": "Sunny pop", "style": "upbeat", "lyrics": "la la", "duration": 61.6})
+        assert sent == {
+            "model": "acemusic1.1-preview",
+            "caption": "Sunny pop\n\nStyle: upbeat",
+            "lyrics": "la la",
+            "duration_sec": 62,
+            "formats": ["mp3", "wav"],
+        }
+
+    def test_instrumental_sends_no_lyrics(self):
+        sent = ace_music.params({"prompt": "p", "lyrics": "la", "instrumental": True, "format": "mp3"})
+        assert sent["instrumental"] is True and "lyrics" not in sent and "formats" not in sent
+
+
+class TestCheckRequest:
+    """The route's own 30-240 s check comes first; this backs it for ACE's limits."""
+
+    @pytest.mark.parametrize("duration", [20, 241, 360])
+    def test_lengths_ace_or_we_cannot_make(self, duration):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as exc:
+            ace_music.check_request(mode="song", prompt="p", style=None, lyrics=None, duration=duration)
+        assert exc.value.detail == ace_music.DURATION_DETAIL
+
+    def test_lyrics_over_ace_limit(self):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as exc:
+            ace_music.check_request(mode="song", prompt="p", style=None, lyrics="l" * 5001, duration=60)
+        assert exc.value.detail == ace_music.LENGTH_DETAIL
+
+    def test_a_fine_request_passes(self):
+        ace_music.check_request(mode="song", prompt="p", style="s", lyrics="l" * 5000, duration=30)
+
+
+class TestSettings:
+    def test_off_by_default(self):
+        settings = ApiSettings(_env_file=None)
+        assert not settings.ace_ready and settings.ace_versions == 1 and settings.ace_concurrency == 1
+
+    def test_the_production_key_name_is_read(self, monkeypatch):
+        monkeypatch.setenv("ACE_API_KEY", KEY)
+        monkeypatch.setenv("ACEMUSIC_API_ACE_ENABLED", "true")
+        settings = ApiSettings(_env_file=None)
+        assert settings.ace_ready
+        assert KEY not in repr(settings)
+
+    def test_switched_on_without_a_key_stays_off(self):
+        assert not ApiSettings(_env_file=None, ace_enabled=True).ace_ready
+
+    def test_the_price_is_three_credits(self):
+        assert credits_service.ace_request_cost() == 3.0
+
+
+# ---------------------------------------------------------------------------
+# The route (MongoDB)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def settings(mongo_db, mongo_settings) -> ApiSettings:
+    return mongo_settings.model_copy(
+        update={
+            "jwt_secret_key": "test-secret-key-at-least-32-bytes-long-xx",
+            "job_processor_enabled": False,
+            "ace_enabled": True,
+            "ace_api_key": ApiSettings(_env_file=None, ace_api_key=KEY).ace_api_key,
+        }
+    )
+
+
+async def _post(settings, user, **body):
+    token = create_access_token(
+        user_id=str(user.id), email=user.email, subscription_tier=user.subscription_tier, settings=settings
+    )
+    transport = httpx.ASGITransport(app=create_app(settings))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        return await ac.post(
+            f"{API_V1_PREFIX}/generate",
+            json={"prompt": "Sunny pop", "model": ace_music.MODEL_KEY, **body},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+
+async def _balance(user) -> float:
+    return (await User.get(user.id)).credits_balance
+
+
+@pytest.mark.integration
+class TestRoute:
+    async def test_switched_on_it_charges_three_and_goes_to_the_ace_lane(self, settings):
+        user = await make_user("ace-ok@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings, user, duration=60)
+        assert resp.status_code == 202, resp.text
+        job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+        assert job.compute_target == "ace"
+        assert job.input_params["ace_versions"] == 1
+        assert await _balance(user) == 7.0
+        rows = await CreditTransaction.find(CreditTransaction.job_id == str(job.id)).to_list()
+        assert [(r.action_type, r.amount) for r in rows] == [("ace_song", -3.0)]
+
+    async def test_switched_off_it_is_refused_free(self, settings):
+        user = await make_user("ace-off@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings.model_copy(update={"ace_enabled": False}), user)
+        assert resp.status_code == 503
+        assert (
+            resp.json()["detail"]
+            == f"The {ace_music.MODEL_KEY} model isn't available right now. You haven't been charged."
+        )
+        assert await _balance(user) == 10.0
+
+    async def test_a_free_plan_is_refused_free(self, settings):
+        user = await make_user("ace-free@example.com", tier=FREE, credits_balance=10.0)
+        resp = await _post(settings, user)
+        assert resp.status_code == 403
+        assert resp.json()["detail"]["capability"] == "ace_music"
+        assert await _balance(user) == 10.0
+
+    @pytest.mark.parametrize(
+        ("body", "detail"),
+        [
+            ({"prompt": "p" * 1500, "style": "s" * 600}, ace_music.LENGTH_DETAIL),
+            ({"mode": "sound", "sound_type": "loop"}, ace_music.DURATION_DETAIL),
+        ],
+    )
+    async def test_what_ace_would_refuse_is_refused_free(self, settings, body, detail):
+        user = await make_user(f"ace-bad-{len(json.dumps(body))}@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings, user, **body)
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"] == detail
+        assert await _balance(user) == 10.0
+
+    async def test_past_the_queue_cap_it_is_refused_free(self, settings):
+        user = await make_user("ace-busy@example.com", tier=PRO, credits_balance=50.0)
+        for _ in range(settings.ace_concurrency + settings.ace_queue_cap):
+            assert (await _post(settings, user)).status_code == 202
+        before = await _balance(user)
+        resp = await _post(settings, user)
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == ace_music.BUSY_DETAIL
+        assert await _balance(user) == before
+
+    async def test_the_model_menu_shows_it(self, settings):
+        transport = httpx.ASGITransport(app=create_app(settings))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            on = (await ac.get(f"{API_V1_PREFIX}/models")).json()["models"]
+        entry = next(m for m in on if m["key"] == ace_music.MODEL_KEY)
+        assert entry["available"] and entry["pro_only"] and entry["capability"] == "ace_music"
+        assert entry["credits"] == 3.0
+        transport = httpx.ASGITransport(app=create_app(settings.model_copy(update={"ace_enabled": False})))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            off = (await ac.get(f"{API_V1_PREFIX}/models")).json()["models"]
+        assert not next(m for m in off if m["key"] == ace_music.MODEL_KEY)["available"]
+
+
+# ---------------------------------------------------------------------------
+# The worker lane and the handler (MongoDB)
+# ---------------------------------------------------------------------------
+
+
+class _FakeAce:
+    """Follows ACE's documented answers: 202 with a task id, then queued → succeeded with the song's links."""
+
+    def __init__(self, *, refuse_first=0, outcome="succeeded", error=None, data=WAV):
+        self.refuse_first = refuse_first
+        self.outcome = outcome
+        self.error = error
+        self.data = data
+        self.submits: list[tuple[dict, str]] = []
+        self.polls = 0
+
+    def submit(self, params, *, idempotency_key):
+        if self.error is not None:
+            raise self.error
+        self.submits.append((params, idempotency_key))
+        if len(self.submits) <= self.refuse_first:
+            raise AceMusicError(status=429, type="rate_limited", retryable=False, retry_after=0.01)
+        return f"t_{len(self.submits)}"
+
+    def get_task(self, task_id):
+        self.polls += 1
+        if self.polls == 1:
+            return {"task_id": task_id, "status": "queued", "result": None}
+        if self.outcome == "failed":
+            return {"status": "failed", "error": {"type": "upstream_error", "message": "boom", "retryable": True}}
+        if self.outcome == "running":
+            return {"status": "running", "result": None}
+        return {
+            "status": "succeeded",
+            "result": {
+                "songs": [
+                    {"audio_url": "https://api.acemusic.ai/v1/dl/m", "wav_url": "https://api.acemusic.ai/v1/dl/w"}
+                ]
+            },
+        }
+
+    def download(self, url):
+        assert url.endswith("/w"), "the stored format (wav) is the one downloaded"
+        return self.data
+
+
+@pytest.fixture
+def storage(monkeypatch, tmp_path):
+    from acemusic.storage import get_storage_backend
+
+    monkeypatch.setenv("ACEMUSIC_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("ACEMUSIC_STORAGE_LOCAL_ROOT", str(tmp_path / "storage"))
+    return get_storage_backend()
+
+
+def _processor(ace, storage, **overrides) -> JobProcessor:
+    kwargs = dict(
+        concurrency=0,
+        client_factory=lambda: pytest.fail("an ACE Music job must not use our engine"),
+        storage_factory=lambda: storage,
+        ace_music_client_factory=lambda: ace,
+        ace_music_poll_interval=0.01,
+        ace_music_timeout=5.0,
+    )
+    kwargs.update(overrides)
+    return JobProcessor(**kwargs)
+
+
+async def _ace_job(email, *, status=JobStatus.QUEUED, versions=1, cost=3.0) -> tuple[User, Job]:
+    user = await make_user(email, tier=PRO, credits_balance=10.0)
+    workspace = Workspace(name="WS", user_id=user.id)
+    await workspace.insert()
+    job = await credits_service.charge_and_create(
+        user_id=user.id,
+        cost=cost,
+        action_type="ace_song",
+        create=lambda: Job(
+            user_id=user.id,
+            workspace_id=workspace.id,
+            job_type="generate",
+            compute_target="ace",
+            input_params={
+                "prompt": "Sunny pop",
+                "model": ace_music.MODEL_KEY,
+                "format": "wav",
+                "ace_versions": versions,
+            },
+        ).insert(),
+    )
+    if status is not JobStatus.QUEUED:
+        await job.set({Job.status: status})
+    return user, job
+
+
+@pytest.mark.integration
+class TestLane:
+    async def test_the_shared_lane_never_claims_an_ace_job(self, mongo_db, storage):
+        await _ace_job("lane-shared@example.com")
+        assert await _processor(_FakeAce(), storage)._claim_next_job() is None
+
+    async def test_the_ace_lane_claims_it(self, mongo_db, storage):
+        _, job = await _ace_job("lane-ace@example.com")
+        claimed = await _processor(_FakeAce(), storage)._claim_next_job(ace=True)
+        assert claimed.id == job.id and claimed.status == JobStatus.PROCESSING
+
+    async def test_one_ace_song_at_a_time(self, mongo_db, storage):
+        await _ace_job("lane-busy-1@example.com", status=JobStatus.PROCESSING)
+        await _ace_job("lane-busy-2@example.com")
+        assert await _processor(_FakeAce(), storage)._claim_next_job(ace=True) is None
+
+    async def test_the_ace_lane_never_claims_other_jobs(self, mongo_db, storage):
+        user = await make_user("lane-other@example.com", tier=PRO)
+        await Job(user_id=user.id, workspace_id=PydanticObjectId(), job_type="generate", input_params={}).insert()
+        assert await _processor(_FakeAce(), storage)._claim_next_job(ace=True) is None
+
+
+@pytest.mark.integration
+class TestHandler:
+    async def test_a_song_is_made_stored_and_marked_as_ace_music(self, mongo_db, storage):
+        _, job = await _ace_job("ace-made@example.com")
+        ace = _FakeAce()
+        out = await _processor(ace, storage)._handle_generate(job)
+        assert len(out["clip_ids"]) == 1
+        clip = await Clip.get(PydanticObjectId(out["clip_ids"][0]))
+        assert clip.model == ace_music.MODEL_KEY and clip.format == "wav"
+        assert clip.content_sha256 == hashlib.sha256(WAV).hexdigest()
+        assert storage.download(clip.file_path) == WAV
+        assert ace.submits[0][1] == f"job-{job.id}-0"
+        assert (await Job.get(job.id)).provider_task_ids == ["t_1"]
+        # ACE's links are never kept.
+        assert "acemusic.ai" not in json.dumps(out) and "acemusic.ai" not in clip.model_dump_json()
+
+    async def test_a_429_waits_and_resends_with_the_same_key(self, mongo_db, storage):
+        _, job = await _ace_job("ace-429@example.com")
+        ace = _FakeAce(refuse_first=2)
+        await _processor(ace, storage)._handle_generate(job)
+        assert [key for _, key in ace.submits] == [f"job-{job.id}-0"] * 3
+
+    async def test_a_requeued_job_resumes_its_task_without_resubmitting(self, mongo_db, storage):
+        _, job = await _ace_job("ace-resume@example.com")
+        await job.set({Job.provider_task_ids: ["t_earlier"]})
+        ace = _FakeAce()
+        await _processor(ace, storage)._handle_generate(job)
+        assert ace.submits == []
+
+    async def test_versions_come_from_the_job(self, mongo_db, storage):
+        _, job = await _ace_job("ace-two@example.com", versions=2)
+        ace = _FakeAce()
+        out = await _processor(ace, storage)._handle_generate(job)
+        assert len(out["clip_ids"]) == 2
+        assert [key for _, key in ace.submits] == [f"job-{job.id}-0", f"job-{job.id}-1"]
+
+    async def test_a_failed_song_is_refunded_in_full_once_and_leaves_nothing(self, mongo_db, storage):
+        user, job = await _ace_job("ace-failed@example.com")
+        processor = _processor(_FakeAce(outcome="failed"), storage)
+        await processor._process_job(job)
+        assert (await Job.get(job.id)).status == JobStatus.FAILED
+        assert await Clip.find(Clip.user_id == user.id).count() == 0
+        await credits_service.refund_failed_job(await Job.get(job.id))  # a second refund pays nothing
+        assert await _balance(user) == 10.0
+
+    async def test_a_timeout_is_refunded_and_logged_for_collection(self, mongo_db, storage, caplog):
+        user, job = await _ace_job("ace-timeout@example.com")
+        await _processor(_FakeAce(outcome="running"), storage, ace_music_timeout=0.05)._process_job(job)
+        assert (await Job.get(job.id)).status == JobStatus.FAILED
+        assert await _balance(user) == 10.0
+        assert "may still finish at ACE" in caplog.text
+
+    async def test_an_account_problem_alerts_and_refunds(self, mongo_db, storage, caplog):
+        caplog.set_level(logging.ERROR)
+        user, job = await _ace_job("ace-402@example.com")
+        ace = _FakeAce(error=AceMusicError(status=402, type="insufficient_credit"))
+        await _processor(ace, storage)._process_job(job)
+        assert "ACE Music account problem" in caplog.text and "402" in caplog.text
+        assert KEY not in caplog.text
+        assert await _balance(user) == 10.0
+
+    async def test_without_the_client_it_fails_clearly(self, mongo_db, storage):
+        _, job = await _ace_job("ace-noclient@example.com")
+        with pytest.raises(JobProcessingError, match="not configured"):
+            await _processor(None, storage, ace_music_client_factory=None)._handle_generate(job)
+
+
+# ---------------------------------------------------------------------------
+# Voice training refuses an ACE Music song (MongoDB)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+async def test_voice_training_refuses_an_exact_copy_of_an_ace_song(mongo_db):
+    user = await make_user("ace-voice@example.com", tier=PRO)
+    await Clip(
+        user_id=user.id,
+        workspace_id=PydanticObjectId(),
+        file_path="x.wav",
+        format="wav",
+        model=ace_music.MODEL_KEY,
+        content_sha256=hashlib.sha256(WAV).hexdigest(),
+    ).insert()
+    with pytest.raises(voice_service.VoiceModelError, match="made with ACE Music"):
+        await voice_service.refuse_ace_music_songs([("a.wav", b"other"), ("b.wav", WAV)])
+    await voice_service.refuse_ace_music_songs([("a.wav", b"other")])  # anything else passes

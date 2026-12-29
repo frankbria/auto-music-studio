@@ -47,6 +47,7 @@ from acemusic.engine_request import DEFAULT_SONG_SECONDS
 from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_tier_capability
 from ..models import PRESET_PARAM_FIELDS, Preset
 from ..services import (
+    ace_music,
     credits as credits_service,
     generation as generation_service,
     presets as preset_service,
@@ -137,7 +138,8 @@ class GenerationRequest(BaseModel):
     @field_validator("model")
     @classmethod
     def _check_model(cls, value: str | None) -> str | None:
-        return validate_model(value)
+        # ACE Music is a song model for new songs only, so only this request takes it, not the editing routes.
+        return value if value == ace_music.MODEL_KEY else validate_model(value)
 
     @field_validator("time_signature")
     @classmethod
@@ -183,6 +185,39 @@ def estimate_seconds(request: GenerationRequest) -> int:
     # A song with no length is made at the engine default (engine_request.DEFAULT_SONG_SECONDS).
     duration = request.duration if request.duration is not None else DEFAULT_SONG_SECONDS
     return _SONG_BASE_SECONDS + int(duration)
+
+
+async def _create_ace_generation(request, user, settings: ApiSettings, moderation_flags) -> "GenerationResponse":
+    """An ACE Music request: checked in full, then charged and queued for the ACE lane.
+
+    Refused before the charge when the model is switched off, the plan doesn't include it, it names a custom voice (a
+    voice is an adapter on our own engine), ACE would refuse it, or too many ACE requests are already waiting.
+    """
+    if not settings.ace_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"The {request.model} model isn't available right now. You haven't been charged.",
+        )
+    await require_tier_capability(user.id, Capability.ACE_MUSIC)
+    if request.voice_model_id is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=ace_music.VOICE_DETAIL)
+    ace_music.check_request(
+        mode=request.mode, prompt=request.prompt, style=request.style, lyrics=request.lyrics, duration=request.duration
+    )
+    await ace_music.refuse_when_busy(settings)
+    job = await credits_service.charge_and_create(
+        user_id=user.id,
+        cost=credits_service.ace_request_cost(),
+        action_type="ace_song",
+        create=lambda: generation_service.create_generation_job(
+            user_id=user.id,
+            params=request.model_dump(exclude_none=True, exclude={"preset_id", "compute_target"})
+            | {"ace_versions": settings.ace_versions}
+            | ({"moderation_flags": moderation_flags} if moderation_flags else {}),
+            compute_target=ComputeTarget.ACE,
+        ),
+    )
+    return GenerationResponse(job_id=str(job.id), estimated_time_seconds=estimate_seconds(request))
 
 
 def _apply_preset(request: GenerationRequest, preset: Preset) -> GenerationRequest:
@@ -241,6 +276,8 @@ async def create_generation(
     if request.voice_model_id is not None:
         refuse_unless_editing_tools(settings)
     await require_voice_model(request.voice_model_id, str(user.id))
+    if request.model == ace_music.MODEL_KEY:
+        return await _create_ace_generation(request, user, settings, moderation_flags)
     # US-11.1: pick the compute target BEFORE charging credits, so an unavailable
     # backend yields a clean 503 without ever touching the balance.
     try:
