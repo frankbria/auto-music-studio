@@ -366,12 +366,12 @@ class JobProcessor:
         for job_type, storage_handler in {
             **EDIT_JOB_HANDLERS,
             **EXPORT_JOB_HANDLERS,
-            **DAW_EXPORT_JOB_HANDLERS,
             **STUDIO_JOB_HANDLERS,
         }.items():
             self._handlers[job_type] = partial(self._run_storage_handler, storage_handler)
-        # Stems and MIDI run here or on the RunPod worker (``job.compute_target``), so they get their own wrapper.
-        for job_type, extraction_handler in EXTRACTION_JOB_HANDLERS.items():
+        # Stems and MIDI, and the DAW pack built from them, run here or on the RunPod worker (``job.compute_target``),
+        # so they get their own wrapper.
+        for job_type, extraction_handler in {**EXTRACTION_JOB_HANDLERS, **DAW_EXPORT_JOB_HANDLERS}.items():
             self._handlers[job_type] = partial(self._run_extraction_handler, extraction_handler)
         # Iterative generation handlers (US-10.3) are generative: they need the
         # ACE-Step client and the poll loop in addition to storage, so they are

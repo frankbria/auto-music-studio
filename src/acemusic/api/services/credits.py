@@ -91,9 +91,21 @@ _VOICE_TRAINING_COSTS = {"lora": 75.0, "lokr": 5.0}
 # would wrongly suggest otherwise.
 STEMS_COST = 1.0
 MIDI_COST = 1.0
-# The DAW pack holds a song's stems and MIDI, so it costs what those two do on their own (owner, 29 Dec 2026).
+# The DAW pack holds a song's stems and MIDI, so it costs what those two do on their own (owner, 29 Dec 2026), less
+# whichever of them the song already has: see daw_pack_cost.
 DAW_EXPORT_COST = STEMS_COST + MIDI_COST
 REMASTER_COST = 0.5
+
+
+def daw_pack_cost(*, has_stems: bool, has_midi: bool) -> float:
+    """What a DAW pack costs for a song that already has its stems (``has_stems``) or MIDI (``has_midi``).
+
+    The one place the DAW pack's price is decided. Owner, 29 Dec 2026 (the bundle rule): 2 credits, less 1 for each of
+    the song's stems and MIDI already bought, so one song's stems, MIDI and pack never total more than 2. A song with
+    both costs nothing to pack. (The alternative the owner turned down, always 2, would be ``return DAW_EXPORT_COST``.)
+    """
+    return DAW_EXPORT_COST - STEMS_COST * has_stems - MIDI_COST * has_midi
+
 
 # #693: four cover-art options in one OpenAI image request (about $0.05 at gpt-image-2.5-flare medium), priced
 # with margin over the worst-case revenue per credit (Enterprise annual, about $0.032).
