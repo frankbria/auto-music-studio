@@ -2,11 +2,12 @@
 
 Off unless ``ACEMUSIC_API_FREE_CREDIT_RULES_ENABLED`` is on. While on:
 
-* Email sign-in refuses throwaway domains (``data/disposable_email_domains.txt``) and their subdomains.
+* Every sign-in path (email, Google, Discord) refuses a new account on a throwaway domain
+  (``data/disposable_email_domains.txt``) or its subdomains.
 * A new account starts without the free monthly credits, and isn't topped up to them each
   month, when its address read canonically (:func:`canonical_email`) already has an account,
-  or when its network has already opened :data:`NEW_ACCOUNTS_PER_IP_PER_DAY` new accounts
-  that UTC day. It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
+  when its network (an IPv4 address, or an IPv6 /64) has already opened :data:`NEW_ACCOUNTS_PER_IP_PER_DAY`
+  new accounts that UTC day, or when the address is on an email relay service (:data:`RELAY_DOMAINS`). It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
 
 Signing in to an existing account is never affected. Every new account stores its canonical
 address whether or not the rules are on, so turning them on later also sees accounts opened before.
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -44,10 +46,14 @@ from . import tiers
 logger = logging.getLogger(__name__)
 
 NEW_ACCOUNTS_PER_IP_PER_DAY = 3
+#: A free-plan account is topped up each month only if it made a billed request this recently.
+ACTIVE_WINDOW = timedelta(days=60)
 
 #: Why a new account was opened without the free credits (stored on ``User.free_credits_withheld``).
 ADDRESS_HAS_ACCOUNT = "address_has_account"
 NETWORK_LIMIT = "network_limit"
+#: Opened on an email relay address (SimpleLogin, Firefox Relay and the like), which gives unlimited addresses.
+RELAY_ADDRESS = "relay_address"
 
 _NOTICES = {
     ADDRESS_HAS_ACCOUNT: "Free credits go to one account per email address, and this address already has one.",
@@ -55,19 +61,25 @@ _NOTICES = {
         f"Free credits go to at most {NEW_ACCOUNTS_PER_IP_PER_DAY} new accounts per network each day, "
         "and this account was opened after that."
     ),
+    RELAY_ADDRESS: "Free credits don't go to accounts on email relay addresses.",
 }
+_PENDING_NOTICE = "Your free credits arrive when you first create something."
+DEFERRED_NOTICE = "Free credits for new accounts ran out for today. Yours arrive tomorrow, with the first thing you create after midnight UTC."
+
 #: Added only while credits and plans are on sale (:func:`sales_open`).
 _CAN_BUY = " You can still buy credits or a plan."
 
 _GMAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+#: Yahoo's disposable addresses are ``base-keyword@``; a Yahoo username itself can't contain a hyphen.
+_YAHOO_DOMAINS = {"yahoo.com", "ymail.com", "rocketmail.com"}
 _DOMAIN_LIST = Path(__file__).resolve().parent.parent / "data" / "disposable_email_domains.txt"
 
 
 def canonical_email(email: str) -> str:
     """The form two addresses share when they reach the same inbox.
 
-    Lower case, with a ``+tag`` removed; for Gmail, dots removed and googlemail.com read as
-    gmail.com. Only used to tell whether an address already has an account: the account
+    Lower case, with a ``+tag`` removed; for Yahoo, a ``-keyword`` removed; for Gmail, dots removed and
+    googlemail.com read as gmail.com. Only used to tell whether an address already has an account: the account
     keeps, and signs in with, the address as it was given.
     """
     email = email.strip().lower()
@@ -75,6 +87,8 @@ def canonical_email(email: str) -> str:
     if not at or not local:
         return email
     local = local.split("+", 1)[0]
+    if domain in _YAHOO_DOMAINS or domain.startswith("yahoo."):
+        local = local.split("-", 1)[0]
     if domain in _GMAIL_DOMAINS:
         local, domain = local.replace(".", ""), "gmail.com"
     return f"{local}@{domain}" if local else email
@@ -84,6 +98,42 @@ def canonical_email(email: str) -> str:
 def _throwaway_domains() -> frozenset[str]:
     lines = _DOMAIN_LIST.read_text(encoding="utf-8").splitlines()
     return frozenset(line.strip() for line in lines if line.strip() and not line.startswith("#"))
+
+
+#: Email relay services: each gives its user unlimited addresses that all reach one inbox. Such an address can sign up
+#: and buy, but gets no free credits.
+RELAY_DOMAINS = frozenset(
+    {
+        "simplelogin.com",
+        "simplelogin.co",
+        "simplelogin.fr",
+        "aleeas.com",
+        "slmails.com",
+        "slmail.me",
+        "silomails.com",
+        "passinbox.com",
+        "passmail.net",
+        "passmail.com",
+        "passfwd.com",
+        "mozmail.com",
+        "duck.com",
+        "anonaddy.com",
+        "anonaddy.me",
+        "addy.io",
+        "33mail.com",
+        "privaterelay.appleid.com",
+    }
+)
+
+
+def _under(domain: str, listed: frozenset[str]) -> bool:
+    parts = domain.split(".")
+    return any(".".join(parts[i:]) in listed for i in range(len(parts) - 1))
+
+
+def is_relay(email: str) -> bool:
+    """True when the address's domain, or a domain it is under, is an email relay service."""
+    return _under(email.strip().lower().rpartition("@")[2], RELAY_DOMAINS)
 
 
 def is_throwaway(email: str) -> bool:
@@ -96,6 +146,7 @@ def is_throwaway(email: str) -> bool:
 
 #: Keeps these keys apart from every other HMAC made with the same secret (the sign-in codes use their own label).
 _NETWORK_HMAC_DOMAIN = b"acemusic-signup-network\x00"
+
 #: How long after the UTC day ends its documents stay before the TTL index deletes them.
 _EXPIRY_GRACE = timedelta(hours=1)
 
@@ -125,13 +176,25 @@ def network_key(ip: str, day: str, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
+def network_of(ip: str) -> str:
+    """What counts as one network: an IPv4 address, or an IPv6 address's /64 (one home or server usually has a whole
+    /64, so counting single IPv6 addresses would let one network open unlimited accounts)."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, ipaddress.IPv6Address):
+        return str(ipaddress.IPv6Network(f"{address}/64", strict=False))
+    return ip
+
+
 def network_slot(ip: str, secret: str, now: datetime | None = None) -> NetworkSlot:
     """The slot ``ip`` is counted in on the UTC day of ``now``; worked out once per request, so a sign-in that
     runs past midnight counts and gives back the same day's slot."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     return NetworkSlot(
-        key=network_key(ip, day_start.strftime("%Y-%m-%d"), secret),
+        key=network_key(network_of(ip), day_start.strftime("%Y-%m-%d"), secret),
         expire_at=day_start + timedelta(days=1) + _EXPIRY_GRACE,
     )
 
@@ -162,6 +225,70 @@ async def release_network_slot(rules: SignupRules | None) -> None:
         )
     except Exception:  # noqa: BLE001 - see the docstring
         logger.warning("Free-credit rules: could not give back a network slot after a lost sign-up race")
+
+
+_daily_cap = 0
+
+
+def configure(settings: ApiSettings) -> None:
+    """Read the site-wide daily ceiling on free grants (``ACEMUSIC_API_FREE_CREDIT_DAILY_CAP``) at app start."""
+    global _daily_cap
+    _daily_cap = settings.free_credit_daily_cap
+
+
+def _grants_slot(now: datetime) -> NetworkSlot:
+    """The day's site-wide count of free grants. Keyed by the date alone: it holds nothing about anyone."""
+    day_start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return NetworkSlot(key=f"free-grants:{day_start:%Y-%m-%d}", expire_at=day_start + timedelta(days=1) + _EXPIRY_GRACE)
+
+
+async def take_daily_grant(now: datetime | None = None) -> NetworkSlot | None:
+    """Count one free grant against today's ceiling. The slot it used, or None when the ceiling is reached.
+
+    With the ceiling off, nothing is counted and a slot-less grant is allowed (returns a slot that isn't stored).
+    """
+    now = now or datetime.now(timezone.utc)
+    slot = _grants_slot(now)
+    if _daily_cap <= 0:
+        return slot
+    if await count_new_account(slot) > _daily_cap:
+        await _give_back(slot)
+        return None
+    return slot
+
+
+async def give_back_daily_grant(slot: NetworkSlot) -> None:
+    """Return a grant slot that ended up unused (another request granted the credits first)."""
+    if _daily_cap > 0:
+        await _give_back(slot)
+
+
+async def _give_back(slot: NetworkSlot) -> None:
+    try:
+        await SignupNetworkCount.get_pymongo_collection().update_one(
+            {"key": slot.key, "count": {"$gt": 0}}, {"$inc": {"count": -1}}
+        )
+    except Exception:  # noqa: BLE001 - a count left one too high only tightens the day's ceiling
+        logger.warning("Free-credit rules: could not give back a daily grant slot")
+
+
+async def recently_active(user: User, now: datetime) -> bool:
+    """Whether ``user`` made a billed request within :data:`ACTIVE_WINDOW`.
+
+    Accounts from before ``last_active_at`` was kept are judged by their newest job.
+    """
+    since = now - ACTIVE_WINDOW
+    last = user.last_active_at
+    if last is None:
+        from ..models.job import Job
+
+        newest = await Job.find(Job.user_id == user.id).sort("-created_at").limit(1).to_list()
+        last = newest[0].created_at if newest else None
+    if last is None:
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return last >= since
 
 
 def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
@@ -201,6 +328,8 @@ async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | No
         return ADDRESS_HAS_ACCOUNT
     if not within_network_limit:
         return NETWORK_LIMIT
+    if is_relay(canonical):
+        return RELAY_ADDRESS
     return None
 
 
@@ -210,9 +339,13 @@ async def new_account_fields(email: str, rules: SignupRules | None) -> dict[str,
     reason = await withheld_reason(canonical, rules)
     from . import credits  # the balance is written only in credits.py
 
-    fields: dict[str, object] = {"canonical_email": canonical, **credits.new_account_balance(reason)}
+    # Under the rules even an account that qualifies starts empty: its free credits come with its first billed creation.
+    pending = rules is not None and reason is None
+    fields: dict[str, object] = {"canonical_email": canonical, **credits.new_account_balance(reason, pending=pending)}
     if reason is not None:
         fields["free_credits_withheld"] = reason
+    if pending:
+        fields["free_credits_pending"] = True
     return fields
 
 
@@ -231,6 +364,13 @@ def notice(user: User, settings: ApiSettings) -> str | None:
 
     It says the account can still buy credits or a plan only while that is true (:func:`sales_open`).
     """
+    if user.free_credits_pending and tiers.normalise(user.subscription_tier) == tiers.FREE:
+        deferred = user.free_credits_deferred_at
+        if deferred is not None:
+            deferred = deferred if deferred.tzinfo else deferred.replace(tzinfo=timezone.utc)
+            if deferred.date() == datetime.now(timezone.utc).date():
+                return DEFERRED_NOTICE
+        return _PENDING_NOTICE
     if gets_free_allocation(user):
         return None
     reason = _NOTICES.get(user.free_credits_withheld or "")

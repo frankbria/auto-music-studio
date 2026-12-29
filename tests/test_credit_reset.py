@@ -50,7 +50,13 @@ class TestApplyMonthlyReset:
     async def _user(self, label: str, *, tier: str, balance: float, created: datetime, last_reset=None) -> User:
         email = f"{label}-{PydanticObjectId()}@example.com"
         return await make_user(
-            email, tier=tier, credits_balance=balance, created_at=created, credits_reset_at=last_reset
+            email,
+            tier=tier,
+            credits_balance=balance,
+            created_at=created,
+            credits_reset_at=last_reset,
+            # Used lately: a Free account is refilled only then (services/free_credits.recently_active).
+            last_active_at=datetime.now(timezone.utc) - timedelta(days=1),
         )
 
     async def test_a_due_free_account_is_topped_up_to_its_allocation(self, mongo_db) -> None:
@@ -156,6 +162,7 @@ class TestBackfillDoesNotPayLater:
             credits_balance=balance,
             created_at=datetime.now(timezone.utc) - timedelta(days=200),
             credits_reset_at=None,
+            last_active_at=datetime.now(timezone.utc) - timedelta(days=1),
         )
 
     async def test_a_long_lived_account_is_not_paid_on_the_second_read(self, mongo_db) -> None:

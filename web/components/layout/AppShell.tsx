@@ -1,5 +1,7 @@
 import type { ReactNode } from "react"
 
+import { BrandLink } from "@/components/brand/BrandMark"
+
 import { MobileNav } from "./MobileNav"
 import { RightPanel } from "./RightPanel"
 import { Sidebar } from "./Sidebar"
@@ -33,13 +35,21 @@ export function AppShell({
         Skip to content
       </a>
       <Sidebar />
-      <main
-        id="main-content"
-        tabIndex={-1}
-        className="min-w-0 flex-1 overflow-y-auto bg-background outline-none"
-      >
-        {children}
-      </main>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header
+          data-testid="mobile-brand-bar"
+          className="flex h-12 shrink-0 items-center border-b border-border bg-sidebar px-4 md:hidden"
+        >
+          <BrandLink />
+        </header>
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="min-h-0 flex-1 overflow-y-auto bg-background outline-none"
+        >
+          {children}
+        </main>
+      </div>
       <MobileNav />
       {rightPanel ? <RightPanel>{rightPanel}</RightPanel> : null}
     </div>
