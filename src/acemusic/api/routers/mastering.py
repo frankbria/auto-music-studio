@@ -21,9 +21,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from acemusic.storage import get_storage_backend
 
-from ..auth.dependencies import CurrentUser, get_current_user, require_capability
+from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_capability
 from ..models import BatchClipEntry, BatchJob, Clip, Job, JobStatus, User
 from ..services import (
+    availability,
     clips as clip_service,
     credits as credits_service,
     mastering as mastering_service,
@@ -31,6 +32,8 @@ from ..services import (
 )
 from ..services.common import coerce_object_id
 from ..services.tiers import Capability
+from ..settings import ApiSettings
+from ._validators import refuse_unless_available
 
 # Custom LUFS targets share the remaster bounds: anything above -5 or below -70
 # is a client error, not a master (see editing.RemasterRequest).
@@ -106,6 +109,7 @@ async def create_mastering_job(
     # the handler the resolved CurrentUser. FastAPI dedupes by callable per
     # request, so get_current_user runs once (mirrors the iterative router).
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> MasteringJobResponse:
     """Validate the clip, charge credits, and enqueue a queued mastering job.
 
@@ -123,6 +127,9 @@ async def create_mastering_job(
 
     # Resolved before the charge, so a bad profile or a service they may not use costs nothing.
     allowed = _allowed_services_for(user, request.service)
+    refuse_unless_available(
+        availability.mastering_available(settings, request.service), availability.MASTERING_COMING_SOON_DETAIL
+    )
     params = {
         "clip_id": str(clip.id),
         "profile": request.profile,
@@ -227,6 +234,7 @@ class BatchStatusResponse(BaseModel):
 async def create_mastering_batch(
     request: BatchMasteringRequest,
     current: CurrentUser = Depends(get_current_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> BatchMasteringResponse:
     """Charge credits and queue one mastering job per owned clip.
 
@@ -240,6 +248,9 @@ async def create_mastering_batch(
 
     target_lufs = mastering_service.resolve_target_lufs(request.profile, request.target_lufs)
     allowed = _allowed_services_for(user, request.service)
+    refuse_unless_available(
+        availability.mastering_available(settings, request.service), availability.MASTERING_COMING_SOON_DETAIL
+    )
     batch = await mastering_service.create_mastering_batch(
         user_id=current.user_id,
         clip_ids=request.clip_ids,
