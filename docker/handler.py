@@ -47,6 +47,7 @@ import logging
 import math
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -616,12 +617,49 @@ def handler(event: dict) -> dict:
     A stems or MIDI job (``"worker_task": "stems" | "midi"``) runs :func:`run_extraction` instead and never starts
     the ACE-Step server.
     """
-    out = _handle(event)
+    try:
+        out = _handle(event)
+    except Exception as exc:  # noqa: BLE001 - else RunPod's SDK logs the exception's text and traceback on its log
+        out = _failure(f"Worker error ({type(exc).__name__}): {exc}")
     if out.get("status") == "failed":
-        # One line on the worker's own log per failed job: our job id and the reason, which names what failed and
-        # never the request's prompt, style or lyrics. The engine's own output stays in its file (server_output_path).
-        logger.error("Job %s failed on the worker: %s", (event or {}).get("id"), out.get("error"))
+        # One line on the worker's own log per failed job: our job id and a fixed reason. That log is RunPod's or
+        # Modal's, so it never carries the engine's own error text, which a future engine could fill with a lyric.
+        # The full text goes back to our API (Job.error_detail) and stays in the engine's file (server_output_path).
+        logger.error("Job %s failed on the worker: %s", (event or {}).get("id"), log_reason(out.get("error")))
     return out
+
+
+# The fixed reasons the worker's log may show, by the start of the failure text this module writes. Anything else,
+# above all an engine's own error, is "engine error" (or "out of GPU memory" when it says so).
+_LOG_REASONS = (
+    (("ACE-Step API server failed to start", "ACESTEP_API_KEY"), "start-up"),
+    (("ACE-Step generation timed out",), "timeout"),
+    (("ACE-Step finished without an audio file",), "no audio"),
+    (
+        (
+            "Failed to deliver",
+            "Serverless audio delivery requires",
+            "ACEMUSIC_S3_BUCKET is set",
+            "Stems and MIDI need ACEMUSIC_S3_BUCKET",
+        ),
+        "delivery",
+    ),
+    (("The source audio", "Couldn't download the source audio"), "source audio download"),
+    (("Worker error (",), "worker error"),
+    (("Unknown worker task", "bpm must", "stem_urls must", "A stems job needs", "A midi job needs"), "bad request"),
+)
+_OUT_OF_MEMORY = re.compile(r"\bOOM\b|out of memory", re.IGNORECASE)
+
+
+def log_reason(error: object) -> str:
+    """The fixed reason the worker's log shows for a failure: never any of the failure's own text."""
+    text = str(error or "")
+    for prefixes, reason in _LOG_REASONS:
+        if text.startswith(prefixes):
+            return reason
+    if _OUT_OF_MEMORY.search(text):
+        return "out of GPU memory"
+    return "engine error"
 
 
 def _handle(event: dict) -> dict:
@@ -1124,7 +1162,14 @@ def _failure(message: str) -> dict:
     return {"status": "failed", "error": message, "audio_urls": []}
 
 
+def quiet_runpod_logs(env) -> None:
+    """Keep RunPod's SDK at INFO unless the endpoint asks for more: at its default, DEBUG, it logs every handler
+    output, a failure's full text included, on RunPod's log. Read once, when ``runpod`` is imported."""
+    env.setdefault("RUNPOD_LOG_LEVEL", "INFO")
+
+
 if __name__ == "__main__":  # pragma: no cover - exercised only inside the container
+    quiet_runpod_logs(os.environ)
     import runpod
 
     runpod.serverless.start({"handler": handler})

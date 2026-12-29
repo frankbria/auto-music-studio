@@ -669,8 +669,8 @@ class TestWriteLyrics:
 
 
 class TestHandlerFailurePaths:
-    def test_a_failed_job_logs_one_line_with_its_id_and_reason(self, handler_mod, caplog):
-        post = MagicMock(side_effect=[_release("t"), _query(2, error="OOM on GPU")])
+    def test_a_failed_job_logs_one_line_with_its_id_and_a_fixed_reason(self, handler_mod, caplog):
+        post = MagicMock(side_effect=[_release("t"), _query(2, error="CUDA OOM on GPU")])
         with (
             patch.object(handler_mod, "start_api_server", return_value=True),
             patch.object(handler_mod.httpx, "post", post),
@@ -680,8 +680,60 @@ class TestHandlerFailurePaths:
             out = handler_mod.handler({"input": {"prompt": "kept out"}, "id": "job-oom"})
         assert out["status"] == "failed"
         errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-        assert errors == ["Job job-oom failed on the worker: OOM on GPU"]
+        assert errors == ["Job job-oom failed on the worker: out of GPU memory"]
         assert "kept out" not in caplog.text
+
+    def test_an_engine_error_quoting_a_lyric_reaches_the_api_but_not_the_worker_log(self, handler_mod, caplog):
+        lyric = "marmotviolin lyric line"
+        post = MagicMock(side_effect=[_release("t"), _query(2, error=f"bad token in '{lyric}'")])
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+            caplog.at_level(logging.DEBUG),
+        ):
+            out = handler_mod.handler({"input": {"lyrics": lyric}, "id": "job-lyric"})
+        assert lyric in out["error"]  # what our API stores as Job.error_detail
+        assert lyric not in caplog.text
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert errors == ["Job job-lyric failed on the worker: engine error"]
+
+    def test_an_unexpected_exception_fails_the_job_and_logs_only_its_kind(self, handler_mod, caplog):
+        lyric = "marmotviolin lyric line"
+        with (
+            patch.object(handler_mod, "_handle", side_effect=KeyError(lyric)),
+            caplog.at_level(logging.DEBUG),
+        ):
+            out = handler_mod.handler({"input": {"lyrics": lyric}, "id": "job-bug"})
+        assert out["status"] == "failed" and "KeyError" in out["error"] and lyric in out["error"]
+        assert lyric not in caplog.text
+        assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+            "Job job-bug failed on the worker: worker error"
+        ]
+
+    def test_runpods_sdk_is_kept_at_info_unless_the_endpoint_asks(self, handler_mod):
+        env: dict[str, str] = {}
+        handler_mod.quiet_runpod_logs(env)
+        assert env == {"RUNPOD_LOG_LEVEL": "INFO"}
+        asked = {"RUNPOD_LOG_LEVEL": "DEBUG"}
+        handler_mod.quiet_runpod_logs(asked)
+        assert asked == {"RUNPOD_LOG_LEVEL": "DEBUG"}
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            ("ACE-Step API server failed to start: the server process exited with code 1", "start-up"),
+            ("ACE-Step generation timed out", "timeout"),
+            ("ACE-Step finished without an audio file: saving the audio failed (see x)", "no audio"),
+            ("Failed to deliver audio to S3: AccessDenied for some-key", "delivery"),
+            ("Couldn't download the source audio (src_audio_url): HTTP 403", "source audio download"),
+            ("CUDA out of memory while decoding", "out of GPU memory"),
+            ("anything the engine says, 'a lyric' included", "engine error"),
+            (None, "engine error"),
+        ],
+    )
+    def test_each_failure_kind_has_one_fixed_reason(self, handler_mod, error, reason):
+        assert handler_mod.log_reason(error) == reason
 
     def test_failed_status_surfaces_error(self, handler_mod):
         post = MagicMock(side_effect=[_release("t"), _query(2, error="OOM on GPU")])
