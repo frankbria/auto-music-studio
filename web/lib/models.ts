@@ -10,6 +10,10 @@ export type ModelInfo = {
   category: string
   description: string
   pro_only: boolean
+  /** The plan capability a locked model needs (xl_models, ace_music), for the upgrade prompt. */
+  capability?: string | null
+  /** What one request with this model costs, when it differs from the standard song price (ACE Music). */
+  credits?: number | null
   /**
    * Whether the engine can run it. Where RunPod is the preferred engine, only the models it has loaded are
    * (`ACEMUSIC_API_RUNPOD_MODELS`); the rest show as coming soon. Absent from an older API, which means yes.

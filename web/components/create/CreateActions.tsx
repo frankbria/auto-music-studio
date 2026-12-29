@@ -4,20 +4,24 @@ import type { ReactNode } from "react"
 import Link from "next/link"
 
 import { useCredits } from "@/contexts/credits-context"
+import { useSelectedModelCredits } from "@/contexts/model-selection-context"
 import { GENERATION_COST, creditShortfall, formatCredits } from "@/lib/credits"
 
 /** What pressing Create spends and what is left, once the balance is known (#811). */
 function CreateCost() {
   const { state } = useCredits()
+  // A model with its own price (ACE Music) costs that; every other creation costs the standard price.
+  const cost = useSelectedModelCredits() ?? GENERATION_COST
   if (state.phase !== "ready") return null
-  const shortfall = creditShortfall(GENERATION_COST, state)
+  const shortfall = creditShortfall(cost, state)
   // A new account's free credits come with its first creation, so "0 left" would mislead: say what happens instead.
   const notice = shortfall ? state.balance.notice : null
   return (
     <p className="text-sm text-muted-foreground tabular-nums">
       {notice ?? (
         <>
-          {GENERATION_COST} credit, {formatCredits(state.balance.balance)} left
+          {cost} {cost === 1 ? "credit" : "credits"},{" "}
+          {formatCredits(state.balance.balance)} left
         </>
       )}
       {shortfall && (

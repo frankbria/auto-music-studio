@@ -45,7 +45,7 @@ from acemusic.constants import (
 from ..auth.dependencies import CurrentUser, get_current_user, require_existing_user
 from ..models import PRESET_PARAM_FIELDS, Preset
 from ..services import presets as preset_service
-from ._validators import validate_format, validate_model, validate_time_signature
+from ._validators import validate_format, validate_song_model, validate_time_signature
 
 PRESET_NAME_MAX_LENGTH = 100
 
@@ -98,7 +98,7 @@ class _PresetParams(BaseModel):
     @field_validator("model")
     @classmethod
     def _check_model(cls, value: str | None) -> str | None:
-        return validate_model(value)
+        return validate_song_model(value)
 
     @field_validator("time_signature")
     @classmethod
