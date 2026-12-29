@@ -11,6 +11,7 @@ from ..settings import ApiSettings
 
 STEMS_COMING_SOON_DETAIL = "Stem separation is coming soon. You haven't been charged."
 MIDI_COMING_SOON_DETAIL = "MIDI extraction is coming soon. You haven't been charged."
+DAW_EXPORT_COMING_SOON_DETAIL = "Export to DAW is coming soon. You haven't been charged."
 ARTWORK_COMING_SOON_DETAIL = "Cover art generation is coming soon. You haven't been charged."
 MASTERING_COMING_SOON_DETAIL = (
     "Mastering through a mastering service is coming soon. You haven't been charged. "
