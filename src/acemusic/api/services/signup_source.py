@@ -13,8 +13,9 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from ..models import BillingEvent, Job, SignupSource, User
+from ..models import BillingEvent, Job, JobStatus, SignupSource, User
 from ..models.common import utcnow
+from .generation import GENERATE_JOB_TYPE
 
 _VALUE = re.compile(r"^[a-z0-9._-]{1,64}$")
 #: The report's label for accounts that arrived with no named source.
@@ -43,7 +44,7 @@ class SourceRow(BaseModel):
     campaign: str | None
     #: Accounts opened in the window from this source.
     signups: int
-    #: Of those, how many have made at least one song.
+    #: Of those, how many have had at least one song come out (a completed song generation).
     made_a_song: int
     #: Of those, how many have paid for anything (a plan or a credit pack).
     paid: int
@@ -58,16 +59,25 @@ async def report(days: int) -> list[SourceRow]:
         .to_list(None)
     )
     ids = [u["_id"] for u in users]
-    made = set(await Job.get_pymongo_collection().distinct("user_id", {"user_id": {"$in": ids}})) if ids else set()
-    paid = (
-        set(
+    made: set = set()
+    paid: set = set()
+    if ids:
+        # A song that came out: a completed song generation, not one queued or failed, nor another kind of job.
+        made = set(
+            await Job.get_pymongo_collection().distinct(
+                "user_id", {"user_id": {"$in": ids}, "job_type": GENERATE_JOB_TYPE, "status": JobStatus.COMPLETED.value}
+            )
+        )
+        # Paid for anything: a paid invoice (a plan) or a credit pack, which is kept on the account per payment.
+        paid = set(
             await BillingEvent.get_pymongo_collection().distinct(
                 "user_id", {"user_id": {"$in": ids}, "status": "paid", "amount_cents": {"$gt": 0}}
             )
+        ) | set(
+            await User.get_pymongo_collection().distinct(
+                "_id", {"_id": {"$in": ids}, "topups": {"$exists": True, "$nin": [None, {}]}}
+            )
         )
-        if ids
-        else set()
-    )
 
     rows: dict[tuple[str, str | None, str | None], list[int]] = {}
     for u in users:

@@ -8,7 +8,7 @@ from beanie import PydanticObjectId
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
-from acemusic.api.models import BillingEvent, Job, SignupSource, User
+from acemusic.api.models import BillingEvent, Job, JobStatus, SignupSource, User
 from acemusic.api.models.common import utcnow
 from acemusic.api.services import signup_source
 from acemusic.api.settings import ApiSettings
@@ -55,8 +55,8 @@ def _auth(user, settings) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _job(user: User) -> None:
-    await Job(user_id=user.id, workspace_id=PydanticObjectId(), job_type="generate").insert()
+async def _job(user: User, *, job_type: str = "generate", status: JobStatus = JobStatus.COMPLETED) -> None:
+    await Job(user_id=user.id, workspace_id=PydanticObjectId(), job_type=job_type, status=status).insert()
 
 
 async def _paid(user: User, cents: int = 900) -> None:
@@ -75,8 +75,9 @@ class TestReport:
         yt = SignupSource(source="youtube", medium="paid", campaign="launch-dec")
         a = await make_user("a@example.com", signup_source=yt)
         b = await make_user("b@example.com", signup_source=yt)
-        await make_user("c@example.com", signup_source=yt)
+        c = await make_user("c@example.com", signup_source=yt)
         d = await make_user("d@example.com")
+        e = await make_user("e@example.com", topups={"pi_1": {"credits": 50.0}})
         admin = await make_user("admin@example.com", is_admin=True)
         await _job(a)
         await _job(a)
@@ -84,13 +85,21 @@ class TestReport:
         await _paid(a)
         await _job(d)
         await _paid(d, cents=0)
+        # No song came out of these: one failed, one still queued, and artwork isn't a song.
+        await _job(c, status=JobStatus.FAILED)
+        await _job(c, status=JobStatus.QUEUED)
+        await _job(c, job_type="artwork")
+        await _job(e, status=JobStatus.FAILED)
 
         resp = await client.get(REPORT, headers=_auth(admin, settings))
 
         assert resp.status_code == 200
         assert resp.json() == {
             "days": 30,
+            # Equal sign-ups sort by source name.
             "rows": [
+                # e bought a credit pack and nothing else: it counts as paid.
+                {"source": "direct", "medium": None, "campaign": None, "signups": 3, "made_a_song": 1, "paid": 1},
                 {
                     "source": "youtube",
                     "medium": "paid",
@@ -99,7 +108,6 @@ class TestReport:
                     "made_a_song": 2,
                     "paid": 1,
                 },
-                {"source": "direct", "medium": None, "campaign": None, "signups": 2, "made_a_song": 1, "paid": 0},
             ],
         }
 
