@@ -45,8 +45,9 @@ function hasControlCharacter(value: string): boolean {
 /**
  * Clamp a post-login redirect target to a same-site absolute path. Rejects
  * external (`//host`, `/\host`), absolute, and protocol URLs so a crafted
- * `?from=` can't turn the login into an open redirect. In the browser the
- * result is also resolved against this origin and refused if it lands anywhere else.
+ * `?from=` can't turn the login into an open redirect. The result is also resolved
+ * against this site and returned in its resolved form, refused unless that is still
+ * a plain path on this site.
  */
 export function safeInternalPath(
   raw: string | null,
@@ -60,10 +61,22 @@ export function safeInternalPath(
     raw[1] === "\\"
   )
     return fallback
-  if (typeof window === "undefined") return raw
-  const url = new URL(raw, window.location.origin)
-  if (url.origin !== window.location.origin) return fallback
-  return url.pathname + url.search + url.hash
+  const origin =
+    typeof window === "undefined"
+      ? "http://localhost.invalid"
+      : window.location.origin
+  let url: URL
+  try {
+    url = new URL(raw, origin)
+  } catch {
+    return fallback
+  }
+  if (url.origin !== origin) return fallback
+  const path = url.pathname + url.search + url.hash
+  // The resolved path must itself read as a path on this site.
+  if (path[0] !== "/" || path[1] === "/" || path[1] === "\\") return fallback
+  if (new URL(path, origin).origin !== origin) return fallback
+  return path
 }
 
 /**

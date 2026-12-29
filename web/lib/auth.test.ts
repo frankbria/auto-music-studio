@@ -109,6 +109,15 @@ describe("safeInternalPath", () => {
     expect(safeInternalPath("/\r/other.test")).toBe("/create")
   })
 
+  it("returns the resolved form, and rejects one that no longer reads as a path on this site", () => {
+    expect(safeInternalPath("/create/../library")).toBe("/library")
+    expect(safeInternalPath("/./create")).toBe("/create")
+    expect(safeInternalPath("/.//other.test")).toBe("/create")
+    expect(safeInternalPath("/x/..//other.test")).toBe("/create")
+    expect(safeInternalPath("/%2e//other.test")).toBe("/create")
+    expect(safeInternalPath("/./\\other.test")).toBe("/create")
+  })
+
   it("keeps the query of a same-site path", () => {
     expect(safeInternalPath("/create?prompt=hi")).toBe("/create?prompt=hi")
   })
