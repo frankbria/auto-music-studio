@@ -107,10 +107,14 @@ UPGRADE_URL = "/settings/billing"
 HISTORY_LIMIT = 50
 
 
-def ace_request_cost() -> float:
-    """What one ACE Music request costs: the one place its price is set (owner, 29 Dec 2026: 3 credits, for one song
-    per request, ``ace_versions``). ACE charges us about 0.15 USD a song."""
-    return 3.0
+#: What one ACE Music song costs (owner, 29 Dec 2026: 3 credits). ACE charges us about 0.15 USD a song.
+ACE_SONG_COST = 3.0
+
+
+def ace_request_cost(versions: int) -> float:
+    """What one ACE Music request costs: the one place its price is set. A request makes ``versions`` songs
+    (``ace_versions``, decided at one), and each is charged, so raising the setting can never give songs away."""
+    return ACE_SONG_COST * max(1, int(versions))
 
 
 def get_cost(mode: str) -> float:

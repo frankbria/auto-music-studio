@@ -4,7 +4,7 @@
   (:attr:`ApiSettings.ace_ready`). Off, the model shows as coming soon and a request for it is refused before any
   charge.
 * **Who:** paid plans only (:attr:`Capability.ACE_MUSIC`).
-* **Price:** :func:`credits.ace_request_cost` for one request, which makes ``ace_versions`` songs.
+* **Price:** :func:`credits.ace_request_cost`: 3 credits for each of the ``ace_versions`` songs a request makes.
 * **Checks before the charge:** :func:`check_request` (ACE's own limits, so ACE never refuses what we charged
   for) and :func:`refuse_when_busy` (ACE runs one song at a time on a small top-up, so past ``ace_queue_cap``
   requests waiting, new ones are refused rather than charged and left in a long line).

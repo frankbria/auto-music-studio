@@ -170,7 +170,7 @@ class ApiSettings(BaseSettings):
         default=None, validation_alias=AliasChoices("ACE_API_KEY", "ACEMUSIC_API_ACE_API_KEY", "ace_api_key")
     )
     ace_base_url: str = "https://api.acemusic.ai/v1"
-    #: Songs per ACE request, each one ACE task (owner, 29 Dec 2026: one). The price is ``credits.ace_request_cost``.
+    #: Songs per ACE request, each one ACE task (owner, 29 Dec 2026: one). Each song is charged (``credits.ace_request_cost``).
     ace_versions: int = Field(default=1, ge=1, le=4)
     #: ACE tasks at once: what the account's top-up allows (1 at 10 USD). ACE jobs run on their own worker lane,
     #: with this many slots, so they never hold the shared ones.

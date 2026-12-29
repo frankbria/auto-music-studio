@@ -175,7 +175,8 @@ class TestSettings:
         assert not ApiSettings(_env_file=None, ace_enabled=True).ace_ready
 
     def test_the_price_is_three_credits(self):
-        assert credits_service.ace_request_cost() == 3.0
+        assert credits_service.ace_request_cost(1) == 3.0
+        assert credits_service.ace_request_cost(2) == 6.0
 
 
 # ---------------------------------------------------------------------------
@@ -224,6 +225,19 @@ class TestRoute:
         assert await _balance(user) == 7.0
         rows = await CreditTransaction.find(CreditTransaction.job_id == str(job.id)).to_list()
         assert [(r.action_type, r.amount) for r in rows] == [("ace_song", -3.0)]
+
+    async def test_two_versions_charge_for_two_songs(self, settings):
+        user = await make_user("ace-two-charge@example.com", tier=PRO, credits_balance=10.0)
+        two = settings.model_copy(update={"ace_versions": 2})
+        resp = await _post(two, user, duration=60)
+        assert resp.status_code == 202, resp.text
+        job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+        assert job.input_params["ace_versions"] == 2
+        assert await _balance(user) == 4.0
+        transport = httpx.ASGITransport(app=create_app(two))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            models = (await ac.get(f"{API_V1_PREFIX}/models")).json()["models"]
+        assert next(m for m in models if m["key"] == ace_music.MODEL_KEY)["credits"] == 6.0
 
     async def test_switched_off_it_is_refused_free(self, settings):
         user = await make_user("ace-off@example.com", tier=PRO, credits_balance=10.0)

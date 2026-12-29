@@ -207,7 +207,7 @@ async def _create_ace_generation(request, user, settings: ApiSettings, moderatio
     await ace_music.refuse_when_busy(settings)
     job = await credits_service.charge_and_create(
         user_id=user.id,
-        cost=credits_service.ace_request_cost(),
+        cost=credits_service.ace_request_cost(settings.ace_versions),
         action_type="ace_song",
         create=lambda: generation_service.create_generation_job(
             user_id=user.id,

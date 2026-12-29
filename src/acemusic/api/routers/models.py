@@ -100,7 +100,6 @@ def _build_models() -> list[ModelInfo]:
             description=ace_music.DESCRIPTION,
             pro_only=True,
             capability=Capability.ACE_MUSIC.value,
-            credits=credits_service.ace_request_cost(),
             vram="hosted",
             steps="hosted",
             dit_size="hosted",
@@ -135,6 +134,10 @@ def list_models(settings: ApiSettings = Depends(get_settings)) -> ModelsListResp
             return settings.ace_ready
         return limit is None or model.key in limit
 
-    return ModelsListResponse(
-        models=[model.model_copy(update={"available": available(model)}) for model in _MODELS_LIST]
-    )
+    def update(model: ModelInfo) -> dict:
+        if model.key == ace_music.MODEL_KEY:
+            # Its price follows the number of songs a request makes.
+            return {"available": available(model), "credits": credits_service.ace_request_cost(settings.ace_versions)}
+        return {"available": available(model)}
+
+    return ModelsListResponse(models=[model.model_copy(update=update(model)) for model in _MODELS_LIST])
