@@ -46,6 +46,11 @@ describe("usableModelKey", () => {
     expect(usableModelKey(UNLIMITED, "xl-base", false)).toBe("base")
   })
 
+  it("falls back to the default when the saved model is no longer listed (ACE Music hidden while off)", () => {
+    expect(usableModelKey(UNLIMITED, "ace-music-v1.1", true)).toBe("base")
+    expect(usableModelKey(TURBO_ONLY, "ace-music-v1.1", false)).toBe("turbo")
+  })
+
   it("keeps the selection while the list hasn't loaded", () => {
     expect(usableModelKey([], "base", false)).toBe("base")
   })
