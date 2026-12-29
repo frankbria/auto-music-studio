@@ -19,8 +19,11 @@ def _async_client(app) -> httpx.AsyncClient:
 
 @pytest.fixture
 def app():
-    # No Mongo needed; minimal settings with a valid-length JWT secret.
-    settings = ApiSettings(jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx")
+    # No Mongo needed; minimal settings with a valid-length JWT secret. Not the developer's .env, and ACE Music off as
+    # in production's default, whatever the environment says, so its listing never depends on the machine.
+    settings = ApiSettings(
+        _env_file=None, jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx", ace_enabled=False
+    )
     return create_app(settings)
 
 
@@ -62,7 +65,7 @@ class TestAceMusicListing:
         assert all(m["credits"] is None for m in models)
 
     async def test_switched_on_without_its_key_it_is_not_listed(self):
-        models = await self._models(ace_enabled=True)
+        models = await self._models(ace_enabled=True, ace_api_key=None)
         assert "ace-music-v1.1" not in {m["key"] for m in models}
 
     async def test_switched_on_it_is_listed_available_with_its_price(self):
@@ -111,16 +114,20 @@ class TestAvailability:
 
     @pytest.mark.parametrize("preference", ["local_first", "local_only"])
     async def test_every_model_available_without_a_runpod_preference(self, preference):
-        settings = ApiSettings(**self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo")
+        settings = ApiSettings(
+            _env_file=None, **self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo"
+        )
         assert set((await _availability(settings)).values()) == {True}
 
     async def test_every_model_available_when_runpod_is_not_configured(self):
-        settings = ApiSettings(**self._BASE, compute_preference="remote_only", runpod_models="turbo")
+        settings = ApiSettings(_env_file=None, **self._BASE, compute_preference="remote_only", runpod_models="turbo")
         assert set((await _availability(settings)).values()) == {True}
 
     @pytest.mark.parametrize("preference", ["remote_only", "remote_first"])
     async def test_only_loaded_models_available_where_runpod_is_preferred(self, preference):
-        settings = ApiSettings(**self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo")
+        settings = ApiSettings(
+            _env_file=None, **self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo"
+        )
         available = await _availability(settings)
         assert [key for key, ok in available.items() if ok] == ["turbo"]
 
