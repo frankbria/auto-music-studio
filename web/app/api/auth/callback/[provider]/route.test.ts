@@ -73,7 +73,7 @@ describe("callback route", () => {
     )
   })
 
-  it("forwards the free-credit mark and sets it for as long as the backend says", async () => {
+  it("forwards the free-credit mark and never shortens it", async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -91,7 +91,8 @@ describe("callback route", () => {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          cookie: "ams_free_claimed=1",
+          // A fresh mark with ten days left, from a newer account; this older one has an hour left.
+          cookie: `ams_free_claimed=${Math.floor(Date.now() / 1000) + 10 * 86400}`,
         },
         body: JSON.stringify({ code: "c", state: "s" }),
       }
@@ -102,8 +103,8 @@ describe("callback route", () => {
     expect((init.headers as Record<string, string>).cookie).toBe(
       "ams_free_claimed=1"
     )
-    expect(res.headers.get("set-cookie") ?? "").toMatch(
-      /ams_free_claimed=1; Path=\/api\/auth; Expires=[^;]+; Max-Age=3600; HttpOnly/
+    expect(res.headers.get("set-cookie") ?? "").not.toContain(
+      "ams_free_claimed"
     )
   })
 

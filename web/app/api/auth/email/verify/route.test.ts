@@ -44,10 +44,14 @@ describe("email verify route", () => {
       expires_in: 900,
       free_credits_browser_mark: 86400,
     })
+    // A mark with a minute left: the backend sees it, and the new, longer one replaces it.
+    const soon = Math.floor(Date.now() / 1000) + 60
     const res = await POST(
       request(
         { email: "a@example.com", code: "1" },
-        { cookie: `${EMAIL_CHALLENGE_COOKIE}=nonce-1; ams_free_claimed=1` }
+        {
+          cookie: `${EMAIL_CHALLENGE_COOKIE}=nonce-1; ams_free_claimed=${soon}`,
+        }
       )
     )
 
@@ -57,7 +61,7 @@ describe("email verify route", () => {
     )
     const setCookie = res.headers.get("set-cookie") ?? ""
     expect(setCookie).toMatch(
-      /ams_free_claimed=1; Path=\/api\/auth; Expires=[^;]+; Max-Age=86400; HttpOnly/
+      /ams_free_claimed=\d+; Path=\/api\/auth; Expires=[^;]+; Max-Age=86400; HttpOnly/
     )
     expect(await res.json()).toEqual({ access_token: "a", expires_in: 900 })
   })

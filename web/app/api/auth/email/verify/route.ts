@@ -87,7 +87,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     body.access_token,
     accessCookieOptions(body.expires_in)
   )
-  markFreeClaimed(out, body.free_credits_browser_mark)
+  markFreeClaimed(request, out, body.free_credits_browser_mark)
   // The code is spent: drop the challenge.
   out.cookies.set(EMAIL_CHALLENGE_COOKIE, "", {
     ...cookieOptions(0),

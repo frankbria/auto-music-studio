@@ -28,25 +28,46 @@ export function cookieOptions(maxAge: number) {
 
 /**
  * Marks a browser in which an account with the free credits was opened lately, so a second new account there gets
- * none (abuse prevention; the backend's `free_credits.BROWSER_COOKIE`). Holds only its presence and is used for
- * nothing else. Scoped to the sign-in handlers, the only routes that read it.
+ * none (abuse prevention; the backend's `free_credits.BROWSER_COOKIE`). Its value is only when it runs out (Unix
+ * seconds), so a later sign-in can tell whether it would lengthen the mark or shorten it; it is used for nothing
+ * else. Scoped to the sign-in handlers, the only routes that read it.
  */
 export const FREE_CLAIMED_COOKIE = "ams_free_claimed"
 const FREE_CLAIMED_PATH = "/api/auth"
 
-/** The mark as a cookie pair for the backend, or "" when this browser has none. */
+/** When this browser's mark runs out, in Unix seconds, or null when it has none (or an unreadable one). */
+function freeClaimedUntil(request: NextRequest): number | null {
+  const value = request.cookies.get(FREE_CLAIMED_COOKIE)?.value
+  if (!value || !/^\d+$/.test(value)) return null
+  return Number(value)
+}
+
+/** The mark as a cookie pair for the backend, or "" when this browser has none that is still running. */
 export function freeClaimedCookie(request: NextRequest): string {
-  return request.cookies.get(FREE_CLAIMED_COOKIE)?.value === "1"
+  const until = freeClaimedUntil(request)
+  return until !== null && until > Date.now() / 1000
     ? `${FREE_CLAIMED_COOKIE}=1`
     : ""
 }
 
-/** Set the mark for as long as the backend says (`free_credits_browser_mark`, seconds); nothing when it says none. */
-export function markFreeClaimed(response: NextResponse, seconds: unknown) {
+/**
+ * Set the mark for as long as the backend says (`free_credits_browser_mark`, seconds); nothing when it says none.
+ * Never shortens a mark already there: signing in to an older account, with less of its 30 days left, leaves a
+ * longer mark from a newer one as it is.
+ */
+export function markFreeClaimed(
+  request: NextRequest,
+  response: NextResponse,
+  seconds: unknown
+) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0)
     return
-  response.cookies.set(FREE_CLAIMED_COOKIE, "1", {
-    ...cookieOptions(Math.floor(seconds)),
+  const maxAge = Math.floor(seconds)
+  const until = Math.floor(Date.now() / 1000) + maxAge
+  const current = freeClaimedUntil(request)
+  if (current !== null && current >= until) return
+  response.cookies.set(FREE_CLAIMED_COOKIE, String(until), {
+    ...cookieOptions(maxAge),
     path: FREE_CLAIMED_PATH,
   })
 }

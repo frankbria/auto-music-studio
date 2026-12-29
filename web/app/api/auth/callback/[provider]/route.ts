@@ -80,7 +80,7 @@ export async function POST(
     body.access_token,
     accessCookieOptions(body.expires_in)
   )
-  markFreeClaimed(out, body.free_credits_browser_mark)
+  markFreeClaimed(request, out, body.free_credits_browser_mark)
   clearStateCookies(request, out)
   return out
 }

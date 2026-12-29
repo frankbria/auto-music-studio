@@ -60,7 +60,8 @@ BROWSER_LIMIT = "browser_limit"
 
 #: A first-party cookie, set by the web app after a sign-in to an account that got the free credits in the last
 #: :data:`BROWSER_WINDOW`, that marks the browser for the rest of that window. A new account opened in a marked
-#: browser gets no free credits. It holds nothing but its presence and is used for nothing else.
+#: browser gets no free credits. The browser's copy holds only when it runs out (so a later sign-in never shortens
+#: it); the web app forwards it here as ``=1`` while it runs, and it is used for nothing else.
 BROWSER_COOKIE = "ams_free_claimed"
 BROWSER_WINDOW = timedelta(days=30)
 
