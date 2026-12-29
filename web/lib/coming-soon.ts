@@ -69,7 +69,13 @@ let paidExtrasComingSoon = PAID_EXTRAS_COMING_SOON
 // only once the API says it runs.
 const NO_MODES: ReadonlySet<string> = new Set()
 let enabledModes: ReadonlySet<string> = NO_MODES
-let modesRequested = false
+let modesLoading = false
+// When the list may next be fetched: a good list is kept a minute, so a mode switched on or off reaches an open app
+// the next time a menu mounts; a failed read is retried after 10 seconds instead of keeping every tool off until a
+// reload.
+let nextModesLoadAt = 0
+const MODES_FRESH_MS = 60_000
+const MODES_RETRY_MS = 10_000
 const listeners = new Set<() => void>()
 
 function setEnabledModes(modes: ReadonlySet<string>): void {
@@ -77,19 +83,29 @@ function setEnabledModes(modes: ReadonlySet<string>): void {
   listeners.forEach((listener) => listener())
 }
 
-/** Load the API's list once per page load, through the same-origin proxy. */
+/** Load the API's list through the same-origin proxy, unless a fresh one is in hand or a load is under way. */
 export function loadEditingModes(): void {
-  if (modesRequested) return
-  modesRequested = true
+  if (modesLoading || Date.now() < nextModesLoadAt) return
+  modesLoading = true
   fetch("/api/editing-modes", { headers: { accept: "application/json" } })
-    .then((res) => (res.ok ? res.json() : { modes: [] }))
+    .then((res) => {
+      if (!res.ok) throw new Error(`editing modes: HTTP ${res.status}`)
+      return res.json()
+    })
     .then((body: { modes?: unknown }) => {
       const modes = Array.isArray(body.modes)
         ? body.modes.filter((m): m is string => typeof m === "string")
         : []
       setEnabledModes(new Set(modes))
+      nextModesLoadAt = Date.now() + MODES_FRESH_MS
     })
-    .catch(() => setEnabledModes(NO_MODES))
+    .catch(() => {
+      setEnabledModes(NO_MODES)
+      nextModesLoadAt = Date.now() + MODES_RETRY_MS
+    })
+    .finally(() => {
+      modesLoading = false
+    })
 }
 
 function subscribe(listener: () => void): () => void {
@@ -130,11 +146,15 @@ export function setComingSoonForTests(value: boolean): void {
   paidExtrasComingSoon = value
 }
 
-/** Tests only: the modes the API lists, as `loadEditingModes` would set them (resets the one-load guard too). */
+/**
+ * Tests only: the modes the API lists, as `loadEditingModes` would set them. With `requested` (the default) no load
+ * follows; without it the next `loadEditingModes` fetches.
+ */
 export function setEditingModesForTests(
   modes: string[],
   requested = true
 ): void {
-  modesRequested = requested
+  modesLoading = false
+  nextModesLoadAt = requested ? Number.POSITIVE_INFINITY : 0
   setEnabledModes(new Set(modes))
 }

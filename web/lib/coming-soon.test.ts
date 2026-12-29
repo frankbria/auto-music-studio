@@ -8,7 +8,10 @@ import {
 } from "@/lib/coming-soon"
 
 describe("editing tools follow the API's list", () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
 
   it("keeps every tool coming soon when the API lists none", () => {
     setComingSoonForTests(true)
@@ -50,12 +53,10 @@ describe("editing tools follow the API's list", () => {
   it("loads the list from the same-origin proxy", async () => {
     setComingSoonForTests(true)
     setEditingModesForTests([], false)
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue({
-        ok: true,
-        json: async () => ({ modes: ["extend"] }),
-      })
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ modes: ["extend"] }),
+    })
     vi.stubGlobal("fetch", fetchMock)
     loadEditingModes()
     await vi.waitFor(() => expect(isSongActionComingSoon("extend")).toBe(false))
@@ -71,5 +72,53 @@ describe("editing tools follow the API's list", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")))
     loadEditingModes()
     await vi.waitFor(() => expect(isSongActionComingSoon("extend")).toBe(true))
+  })
+
+  it("tries again after a failed read instead of keeping the tools off", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    setComingSoonForTests(true)
+    setEditingModesForTests([], false)
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("restarting"))
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ modes: ["extend"] }),
+      })
+    vi.stubGlobal("fetch", fetchMock)
+    loadEditingModes()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 0)) // let the failed load finish
+    loadEditingModes() // too soon: no second request
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(10_000)
+    loadEditingModes()
+    await vi.waitFor(() => expect(isSongActionComingSoon("extend")).toBe(false))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("picks up a mode switched on once the list is a minute old", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    setComingSoonForTests(true)
+    setEditingModesForTests([], false)
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ modes: ["extend"] }),
+      })
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ modes: ["extend", "cover"] }),
+      })
+    vi.stubGlobal("fetch", fetchMock)
+    loadEditingModes()
+    await vi.waitFor(() => expect(isSongActionComingSoon("extend")).toBe(false))
+    loadEditingModes() // still fresh
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(60_000)
+    loadEditingModes()
+    await vi.waitFor(() => expect(isSongActionComingSoon("cover")).toBe(false))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
