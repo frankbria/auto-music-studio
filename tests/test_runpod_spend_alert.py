@@ -315,3 +315,23 @@ class TestNothingMissed:
         ]
         assert "the month has reached 7.50" in rig.rows[0]["body"]
         assert "under the limits" not in rig.rows[0]["body"]
+
+
+class _FailSecond(_Rig):
+    """Files the first row, then fails: a run that stops part-way through its alerts."""
+
+    def __call__(self, command):
+        result = super().__call__(command)
+        result.returncode = 0 if len(self.rows) == 1 else 1
+        return result
+
+
+class TestNoDuplicates:
+    def test_a_daily_alert_filed_before_a_failure_is_not_filed_again(self, tmp_path) -> None:
+        days = {"2026-12-14": 0.40, "2026-12-15": 0.50}
+        _run(tmp_path, date(2026, 12, 14), _Fetch({}))  # a quiet first run sets the starting point
+        code, partial = _run(tmp_path, date(2026, 12, 16), _Fetch(days), rig=_FailSecond())
+        assert code == 2
+        assert len(partial.rows) == 2  # the 14th went out, the 15th failed
+        _, retry = _run(tmp_path, date(2026, 12, 17), _Fetch(days))
+        assert [row["summary"] for row in retry.rows] == ["RunPod spend on 2026-12-15 0.50 USD, over 0.35"]

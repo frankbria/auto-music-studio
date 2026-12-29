@@ -264,6 +264,8 @@ def alerts_for(figures: Figures, state: State, daily: dict[date, float]) -> list
     yesterday = today - timedelta(days=1)
     alerts: list[Alert] = []
     for day, amount in owed_days(daily, today, state):
+        if f"daily:{day.isoformat()}" in state.sent:
+            continue  # filed on a run that failed later: owed no more
         when = "yesterday" if day == yesterday else f"on {day.isoformat()}"
         alerts.append(
             Alert(
