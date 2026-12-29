@@ -41,6 +41,13 @@ def handler_mod():
 
 
 @pytest.fixture(autouse=True)
+def _server_output_in_tmp(handler_mod, monkeypatch, tmp_path):
+    """The server's output file goes to the test's own folder, not the machine's /tmp."""
+    monkeypatch.setattr(handler_mod, "DEFAULT_SERVER_OUTPUT", str(tmp_path / "acestep-server.log"))
+    monkeypatch.delenv("ACESTEP_SERVER_OUTPUT", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _volume_mounted(handler_mod, monkeypatch):
     """Most tests are about requests, not mounts: treat the volume as present. TestModelVolume loads its own module."""
     monkeypatch.setattr(handler_mod, "require_model_volume", lambda env: None)
@@ -511,7 +518,8 @@ class TestApiKeyContract:
             out = handler_mod.handler({"input": {}})
         assert out == {
             "status": "failed",
-            "error": "ACE-Step API server failed to start: the server process exited with code 1",
+            "error": "ACE-Step API server failed to start: the server process exited with code 1"
+            f" (its output is in {handler_mod.DEFAULT_SERVER_OUTPUT} on the worker)",
             "audio_urls": [],
         }
         sleep.assert_not_called()

@@ -467,6 +467,68 @@ def _stop_api_server() -> None:
         process.wait(timeout=10)
 
 
+#: The ACE-Step server's own output never reaches the worker's log: it goes to a file in the container's temp folder.
+#: ACE-Step logs every song's caption and lyrics at INFO (acestep/inference.py, ``generate_music``), and a worker's
+#: log (RunPod's, Modal's) outlives the job and is read outside it. ``ACESTEP_SERVER_OUTPUT`` may name another file,
+#: but only inside the temp folder, which the container alone holds: anything else (a network volume at
+#: /runpod-volume or /workspace, which outlives the worker) is ignored for the default.
+SERVER_OUTPUT_ENV = "ACESTEP_SERVER_OUTPUT"
+DEFAULT_SERVER_OUTPUT = os.path.join(tempfile.gettempdir(), "acestep-server.log")
+SERVER_COMMAND = ["uv", "run", "acestep-api"]
+
+
+def server_output_path(env) -> str:
+    """Where the server's output goes: ``ACESTEP_SERVER_OUTPUT`` if it is an absolute path inside the temp folder
+    (links resolved), else the default."""
+    asked = (env.get(SERVER_OUTPUT_ENV) or "").strip()
+    if not asked:
+        return DEFAULT_SERVER_OUTPUT
+    temp = os.path.realpath(tempfile.gettempdir())
+    path = os.path.realpath(asked)
+    if not os.path.isabs(asked) or os.path.commonpath([temp, path]) != temp or path == temp:
+        logger.warning("Ignoring %s=%s: the server's output stays in %s", SERVER_OUTPUT_ENV, asked, temp)
+        return DEFAULT_SERVER_OUTPUT
+    return path
+
+
+#: How much of the server's output a failed start shows on stderr.
+_START_FAILURE_TAIL_LINES = 40
+_START_FAILURE_TAIL_BYTES = 8000
+
+
+def _start_server_process(env: dict[str, str]) -> subprocess.Popen:
+    """``uv run acestep-api``, its output (stdout and stderr) to :func:`server_output_path`.
+
+    The file starts empty with each server, so until the server has answered its start-up check it holds nothing but
+    that server's start-up: no request has been sent to it yet.
+    """
+    with open(server_output_path(os.environ), "wb") as output:  # the server keeps its own copy of the handle
+        return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env, stdout=output, stderr=subprocess.STDOUT)
+
+
+def _print_start_failure_tail() -> None:
+    """Show why a server just started failed its start-up check: the tail of its output, on stderr.
+
+    Called only for a server started by the same call, before any request was sent to it, so the output holds
+    start-up messages and no user's prompt or lyrics (see :func:`_start_server_process`).
+    """
+    path = server_output_path(os.environ)
+    try:
+        with open(path, "rb") as output:
+            output.seek(0, os.SEEK_END)
+            output.seek(max(0, output.tell() - _START_FAILURE_TAIL_BYTES))
+            text = output.read().decode("utf-8", "replace")
+    except OSError as exc:
+        sys.stderr.write(f"ACE-Step server output unreadable at {path}: {type(exc).__name__}\n")
+        return
+    lines = text.splitlines()[-_START_FAILURE_TAIL_LINES:]
+    sys.stderr.write(
+        f"ACE-Step server failed its start-up check; the last {len(lines)} lines of {path}:\n"
+        + "".join(f"  {line}\n" for line in lines)
+    )
+    sys.stderr.flush()
+
+
 def start_api_server() -> bool:
     """Start the ACE-Step API server subprocess if needed and wait until it is healthy.
 
@@ -483,7 +545,8 @@ def start_api_server() -> bool:
     """
     global api_process
     env = _server_env()
-    if api_process is None or api_process.poll() is not None:
+    started_now = api_process is None or api_process.poll() is not None
+    if started_now:
         checkpoints = link_checkpoints(env["HF_HOME"])
         require_model_weights(checkpoints, env)
         logger.info(
@@ -492,12 +555,24 @@ def start_api_server() -> bool:
             checkpoints,
             "set" if "ACESTEP_API_KEY" in env else "not set",
         )
-        api_process = subprocess.Popen(
-            ["uv", "run", "acestep-api"],
-            cwd=APP_DIR,
-            env=env,
-        )
+        api_process = _start_server_process(env)
 
+    try:
+        healthy = _wait_until_healthy(env)
+    except HandlerError:
+        if started_now:
+            _print_start_failure_tail()
+        raise
+    if not healthy and started_now:
+        _print_start_failure_tail()
+    return healthy
+
+
+def _wait_until_healthy(env: dict[str, str]) -> bool:
+    """Poll the server until it answers with its models loaded (True), or the start-up budget runs out (False).
+
+    Raises :class:`HandlerError` at once for what waiting can't fix: a refused key, an exited process, missing models.
+    """
     # Bounded by wall time as well as by attempts: each probe can take up to its own 2 s timeout on top of the pause.
     deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
     for _ in range(_HEALTH_ATTEMPTS):
@@ -521,7 +596,10 @@ def start_api_server() -> bool:
             pass
         exit_code = api_process.poll()
         if exit_code is not None:
-            raise HandlerError(f"ACE-Step API server failed to start: the server process exited with code {exit_code}")
+            raise HandlerError(
+                f"ACE-Step API server failed to start: the server process exited with code {exit_code}"
+                f" (its output is in {server_output_path(os.environ)} on the worker)"
+            )
         if time.monotonic() >= deadline:
             break
         time.sleep(_HEALTH_INTERVAL)

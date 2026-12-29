@@ -78,7 +78,9 @@ export function usableModelKey(
 ): string {
   const canUse = (m: ModelInfo) => isModelAvailable(m) && (isPro || !m.pro_only)
   const current = models.find((m) => m.key === selected)
-  if (!current || canUse(current)) return selected
+  // Kept while the list hasn't loaded. A loaded list without the saved key (a model since hidden, such as ACE Music
+  // while it is off) falls back like a model that can't be used, so forms never send a key the menu doesn't show.
+  if (models.length === 0 || (current && canUse(current))) return selected
   const fallback =
     models.find((m) => m.key === DEFAULT_MODEL_KEY && canUse(m)) ??
     models.find(canUse)
