@@ -197,14 +197,69 @@ def test_no_prompt_style_or_lyrics_reach_any_log(worker_on_fake_server, capfd, c
     assert all(marker in server_output.read_text() for marker in MARKERS.values())
 
 
-def test_without_the_setting_the_server_output_is_inherited_as_on_runpod(worker_on_fake_server, monkeypatch, capfd):
-    """The redirect is opt-in: RunPod's worker keeps today's behaviour, so the test above proves the setting works."""
-    worker, server_output = worker_on_fake_server
+def test_on_the_runpod_path_too_no_marker_reaches_the_workers_output(worker_on_fake_server, monkeypatch, capfd, caplog):
+    """RunPod's worker has no setting for this: the redirect is the handler's default, so removing it fails here."""
+    worker, _ = worker_on_fake_server
     monkeypatch.delenv("ACESTEP_SERVER_OUTPUT")
-    out = core.run_song({**MARKERS, "audio_format": "wav"}, "job-runpod-way", worker)
-    assert out["status"] == "completed", out
-    assert MARKERS["lyrics"] in capfd.readouterr().out
-    assert not server_output.exists()
+    default = worker_on_fake_server[1].with_name("default-server-output.log")
+    monkeypatch.setattr(worker, "DEFAULT_SERVER_OUTPUT", str(default))
+    monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "ams-songs-test")
+
+    with caplog.at_level(logging.DEBUG):
+        out = worker.handler({"input": {**MARKERS, "audio_format": "wav"}, "id": "job-runpod"})
+
+    # Without a bucket here the RunPod path stops at delivery, after the server has printed the request.
+    assert out["status"] == "failed" and "ACEMUSIC_S3_BUCKET" in out["error"], out
+    captured = capfd.readouterr()
+    logged = captured.out + captured.err + caplog.text + out["error"]
+    for marker in MARKERS.values():
+        assert marker not in logged, f"{marker!r} reached the worker's output"
+    assert all(marker in default.read_text() for marker in MARKERS.values())
+
+
+class TestServerOutputPath:
+    """The file stays in the container's temp folder: never on a network volume, which outlives the worker."""
+
+    @pytest.fixture
+    def worker(self):
+        return _load("acestep_handler_paths", _ROOT / "docker" / "handler.py")
+
+    def test_unset_is_the_default_in_the_temp_folder(self, worker):
+        import tempfile
+
+        assert worker.server_output_path({}) == worker.DEFAULT_SERVER_OUTPUT
+        assert worker.DEFAULT_SERVER_OUTPUT.startswith(tempfile.gettempdir())
+
+    @pytest.mark.parametrize(
+        "asked",
+        [
+            "/runpod-volume/acestep-server.log",
+            "/workspace/models/acestep-server.log",
+            "/var/log/acestep.log",
+            "relative/acestep.log",
+        ],
+    )
+    def test_a_path_outside_the_temp_folder_is_ignored(self, worker, asked, caplog):
+        with caplog.at_level(logging.WARNING):
+            assert worker.server_output_path({"ACESTEP_SERVER_OUTPUT": asked}) == worker.DEFAULT_SERVER_OUTPUT
+        assert "Ignoring ACESTEP_SERVER_OUTPUT" in caplog.text
+
+    def test_escaping_the_temp_folder_or_naming_it_is_ignored(self, worker):
+        import tempfile
+
+        temp = tempfile.gettempdir()
+        for asked in (f"{temp}/../runpod-volume/x.log", temp):
+            assert worker.server_output_path({"ACESTEP_SERVER_OUTPUT": asked}) == worker.DEFAULT_SERVER_OUTPUT
+
+    def test_a_link_out_of_the_temp_folder_is_ignored(self, worker, tmp_path):
+        outside = Path("/runpod-volume-test-not-created")
+        link = tmp_path / "sneaky.log"
+        link.symlink_to(outside / "x.log")
+        assert worker.server_output_path({"ACESTEP_SERVER_OUTPUT": str(link)}) == worker.DEFAULT_SERVER_OUTPUT
+
+    def test_a_file_in_the_temp_folder_is_used(self, worker, tmp_path):
+        asked = tmp_path / "server.log"
+        assert worker.server_output_path({"ACESTEP_SERVER_OUTPUT": str(asked)}) == str(asked.resolve())
 
 
 class TestTheModalApp:

@@ -467,19 +467,33 @@ def _stop_api_server() -> None:
         process.wait(timeout=10)
 
 
-#: When set, the ACE-Step server's own output goes to this file inside the container instead of the worker's log.
-#: ACE-Step logs every song's caption and lyrics at INFO (acestep/inference.py, ``generate_music``), and a log can
-#: outlive the job and be read outside it: the Modal function sets this so no prompt or lyrics leave in a log.
+#: The ACE-Step server's own output never reaches the worker's log: it goes to a file in the container's temp folder.
+#: ACE-Step logs every song's caption and lyrics at INFO (acestep/inference.py, ``generate_music``), and a worker's
+#: log (RunPod's, Modal's) outlives the job and is read outside it. ``ACESTEP_SERVER_OUTPUT`` may name another file,
+#: but only inside the temp folder, which the container alone holds: anything else (a network volume at
+#: /runpod-volume or /workspace, which outlives the worker) is ignored for the default.
 SERVER_OUTPUT_ENV = "ACESTEP_SERVER_OUTPUT"
+DEFAULT_SERVER_OUTPUT = os.path.join(tempfile.gettempdir(), "acestep-server.log")
 SERVER_COMMAND = ["uv", "run", "acestep-api"]
 
 
+def server_output_path(env) -> str:
+    """Where the server's output goes: ``ACESTEP_SERVER_OUTPUT`` if it is an absolute path inside the temp folder
+    (links resolved), else the default."""
+    asked = (env.get(SERVER_OUTPUT_ENV) or "").strip()
+    if not asked:
+        return DEFAULT_SERVER_OUTPUT
+    temp = os.path.realpath(tempfile.gettempdir())
+    path = os.path.realpath(asked)
+    if not os.path.isabs(asked) or os.path.commonpath([temp, path]) != temp or path == temp:
+        logger.warning("Ignoring %s=%s: the server's output stays in %s", SERVER_OUTPUT_ENV, asked, temp)
+        return DEFAULT_SERVER_OUTPUT
+    return path
+
+
 def _start_server_process(env: dict[str, str]) -> subprocess.Popen:
-    """``uv run acestep-api``, its output to :data:`SERVER_OUTPUT_ENV`'s file when that is set, else inherited."""
-    output_path = (os.getenv(SERVER_OUTPUT_ENV) or "").strip()
-    if not output_path:
-        return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env)
-    with open(output_path, "ab") as output:  # the server keeps its own copy of the handle
+    """``uv run acestep-api``, its output (stdout and stderr) appended to :func:`server_output_path`."""
+    with open(server_output_path(os.environ), "ab") as output:  # the server keeps its own copy of the handle
         return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env, stdout=output, stderr=subprocess.STDOUT)
 
 
@@ -533,9 +547,9 @@ def start_api_server() -> bool:
             pass
         exit_code = api_process.poll()
         if exit_code is not None:
-            where = f" (its output is in {os.getenv(SERVER_OUTPUT_ENV)})" if os.getenv(SERVER_OUTPUT_ENV) else ""
             raise HandlerError(
-                f"ACE-Step API server failed to start: the server process exited with code {exit_code}{where}"
+                f"ACE-Step API server failed to start: the server process exited with code {exit_code}"
+                f" (its output is in {server_output_path(os.environ)} on the worker)"
             )
         if time.monotonic() >= deadline:
             break

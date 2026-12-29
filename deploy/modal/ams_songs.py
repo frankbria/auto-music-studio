@@ -9,8 +9,8 @@ bytes (``ams_songs_core.run_song``). Songs only: a stems or MIDI input is refuse
 - Scale to zero; at most 3 containers, as many as RunPod's workers.
 - No retries: a retry would make (and pay for) the song twice. The API decides what a failure means.
 - No secrets: the image needs none, and the result goes back to our API, which stores it.
-- ACE-Step's server logs every caption and lyric, so its output goes to a file inside the container, never to
-  Modal's logs (``ACESTEP_SERVER_OUTPUT``, docker/handler.py).
+- ACE-Step's server logs every caption and lyric, so the handler sends its output to a file in the container's temp
+  folder, never to Modal's logs (docker/handler.py, ``server_output_path``; named here too, to be explicit).
 """
 
 from __future__ import annotations
