@@ -5,6 +5,7 @@ import Link from "next/link"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { PlayIcon } from "@hugeicons/core-free-icons"
 
+import { SongCover } from "@/components/brand/SongCover"
 import { Button } from "@/components/ui/button"
 import { usePlayer } from "@/contexts/player-context"
 import { formatTime, trackFromClip } from "@/lib/clips"
@@ -56,16 +57,20 @@ export function FeaturedSongs() {
               key={clip.id}
               className="flex items-start gap-3 rounded-lg border border-border bg-card p-3"
             >
-              <Button
-                type="button"
-                size="icon"
-                aria-label={`Play ${title}`}
-                onClick={() =>
-                  dispatch({ type: "play/track", track: trackFromClip(clip) })
-                }
-              >
-                <HugeiconsIcon icon={PlayIcon} className="fill-current" />
-              </Button>
+              <div className="relative size-16 shrink-0">
+                <SongCover seed={clip.id} className="size-16" />
+                <Button
+                  type="button"
+                  size="icon"
+                  aria-label={`Play ${title}`}
+                  className="absolute inset-0 m-auto rounded-full shadow-md"
+                  onClick={() =>
+                    dispatch({ type: "play/track", track: trackFromClip(clip) })
+                  }
+                >
+                  <HugeiconsIcon icon={PlayIcon} className="fill-current" />
+                </Button>
+              </div>
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex items-baseline justify-between gap-2">
                   <Link

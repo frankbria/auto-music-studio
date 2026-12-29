@@ -9,49 +9,72 @@ vi.mock("@/components/explore/FeaturedSongs", () => ({
 }))
 
 describe("home page (#722)", () => {
-  it("says what the product is and starts the visitor creating", () => {
+  it("leads with the offer and a prompt box that carries the idea to Create", () => {
     render(<HomePage />)
 
     expect(
-      screen.getByRole("heading", { level: 1, name: "Auto Music Studio" })
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Original music you own. Make your first song free.",
+      })
     ).toBeInTheDocument()
-    // Signed-out visitors reach /login?from=/create through the proxy gate on /create.
-    expect(screen.getByRole("link", { name: "Get started" })).toHaveAttribute(
-      "href",
-      "/create"
-    )
+    const prompt = screen.getByLabelText("Describe your song")
+    expect(prompt).toHaveAttribute("name", "prompt")
+    const form = prompt.closest("form")!
+    expect(form).toHaveAttribute("action", "/create")
+    expect(form).toHaveAttribute("method", "get")
+    expect(
+      screen.getByRole("button", { name: "Make a song free" })
+    ).toHaveAttribute("type", "submit")
+    expect(screen.getByText("featured songs")).toBeInTheDocument() // #802
+  })
+
+  it("keeps Explore, Pricing and the legal pages one tap away", () => {
+    render(<HomePage />)
     expect(screen.getByRole("link", { name: "Explore music" })).toHaveAttribute(
       "href",
       "/explore"
     )
-    expect(screen.getByRole("link", { name: "Pricing" })).toHaveAttribute(
-      "href",
-      "/pricing"
-    )
+    expect(
+      screen.getByRole("link", { name: "See plans and prices" })
+    ).toHaveAttribute("href", "/pricing")
     expect(screen.getByRole("link", { name: "Terms" })).toBeInTheDocument() // #805
     expect(screen.getByRole("link", { name: "Privacy" })).toBeInTheDocument()
-    expect(screen.getByText("featured songs")).toBeInTheDocument() // #802
     expect(screen.queryByText(/placeholder|scaffold/i)).not.toBeInTheDocument()
   })
 
-  it("marks the features that need Pro and says what Free covers (#809)", () => {
+  it("marks Pro tools and tools that are coming soon, and promises only what works today", () => {
     render(<HomePage />)
-    expect(
-      screen
-        .getAllByRole("heading", { level: 2 })
-        .map((h) => h.textContent)
-        .filter((title) => title?.endsWith("Pro"))
-    ).toEqual(["Mix it in the StudioPro", "Master itPro"])
-    expect(screen.getByText(/The Free plan covers/)).toBeInTheDocument()
+    const titles = screen
+      .getAllByRole("heading", { level: 3 })
+      .map((h) => h.textContent)
+    expect(titles).toContain("Master itPro")
+    expect(titles).toContain("Mix it in the StudioPro")
+    expect(titles).toContain("Rework itComing soon")
+    expect(titles).toContain("Stems and MIDIProComing soon")
+    expect(screen.queryByText(/SoundCloud|cover art|mobile app/i)).toBeNull()
   })
 
-  it("marks the editing tools coming soon and promises only what works today", () => {
+  it("compares honestly, losses included, with its date and sources", () => {
+    render(<HomePage />)
+    const table = screen.getByRole("table")
+    expect(table).toHaveTextContent("Lowest paid plan")
+    expect(table).toHaveTextContent("24 USD a month")
+    expect(table).toHaveTextContent("10 songs a month, 2 versions each")
+    expect(screen.getAllByLabelText("Not compared")).toHaveLength(2)
+    expect(screen.getByText(/Compared on 29 Dec 2026/)).toBeInTheDocument()
+    expect(
+      screen.getByRole("link", { name: "suno.com/pricing" })
+    ).toHaveAttribute("href", "https://suno.com/pricing")
+  })
+
+  it("says how the free credits work, as the plans do", () => {
     render(<HomePage />)
     expect(
-      screen.getByRole("heading", { level: 2, name: /Rework it/ })
-    ).toHaveTextContent("Coming soon")
-    expect(screen.queryByText(/stems|SoundCloud|cover art/i)).toBeNull()
-    expect(screen.queryByText(/making and editing songs/)).toBeNull()
+      screen.getByText(
+        /Your free credits start with your first song and renew each month while you keep using your account./
+      )
+    ).toBeInTheDocument()
   })
 
   it("offers Sign in to a signed-out visitor only (#808)", () => {
