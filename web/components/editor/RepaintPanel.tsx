@@ -12,11 +12,8 @@ import { useClipEdit } from "@/hooks/use-clip-edit"
 import { decodeClipAudio, type ClipAudio } from "@/lib/audio-peaks"
 import { PROMPT_MAX_LENGTH, STYLE_MAX_LENGTH } from "@/lib/constants/generation"
 import { submitRepaint } from "@/lib/editing"
-import {
-  COMING_SOON_LABEL,
-  isSongActionComingSoon,
-  useEditingModes,
-} from "@/lib/coming-soon"
+import { COMING_SOON_LABEL, isSongActionComingSoon } from "@/lib/coming-soon"
+import { useEditingModes } from "@/lib/use-editing-modes"
 import type { EditOperation, Region } from "@/lib/waveform-edit"
 
 // Repaint panel for the waveform editor (US-18.5). Appears while a region is

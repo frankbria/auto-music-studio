@@ -14,7 +14,8 @@ import {
   type DownloadFormat,
 } from "@/lib/clips"
 import { submitRemaster } from "@/lib/editing"
-import { isSongActionComingSoon, useEditingModes } from "@/lib/coming-soon"
+import { isSongActionComingSoon } from "@/lib/coming-soon"
+import { useEditingModes } from "@/lib/use-editing-modes"
 import {
   findSongAction,
   isSongActionLocked,

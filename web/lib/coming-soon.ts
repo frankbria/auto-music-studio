@@ -1,5 +1,3 @@
-import { useEffect, useSyncExternalStore } from "react"
-
 import type { SongActionId } from "@/lib/song-actions"
 
 /**
@@ -108,22 +106,20 @@ export function loadEditingModes(): void {
     })
 }
 
-function subscribe(listener: () => void): () => void {
+/** Calls `listener` whenever the list changes; returns the unsubscribe. For `useEditingModes`. */
+export function subscribeToEditingModes(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
 
-/**
- * The editing modes switched on, re-rendering the caller when the list arrives. Components that ask
- * `isSongActionComingSoon` about an editing tool call this first.
- */
-export function useEditingModes(): ReadonlySet<string> {
-  useEffect(loadEditingModes, [])
-  return useSyncExternalStore(
-    subscribe,
-    () => enabledModes,
-    () => NO_MODES
-  )
+/** The editing modes switched on, as last loaded (none until then). */
+export function getEditingModes(): ReadonlySet<string> {
+  return enabledModes
+}
+
+/** What a server render sees: no modes, so every editing tool renders as coming soon until the list loads. */
+export function getServerEditingModes(): ReadonlySet<string> {
+  return NO_MODES
 }
 
 export function isSongActionComingSoon(id: SongActionId): boolean {

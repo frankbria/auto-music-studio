@@ -5,11 +5,8 @@ import { LockIcon } from "@hugeicons/core-free-icons"
 
 import { Badge } from "@/components/ui/badge"
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
-import {
-  COMING_SOON_LABEL,
-  isSongActionComingSoon,
-  useEditingModes,
-} from "@/lib/coming-soon"
+import { COMING_SOON_LABEL, isSongActionComingSoon } from "@/lib/coming-soon"
+import { useEditingModes } from "@/lib/use-editing-modes"
 import {
   isSongActionLocked,
   type SongActionDefinition,
