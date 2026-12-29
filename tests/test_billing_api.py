@@ -589,6 +589,40 @@ class TestRenewalDate:
 class TestBillingHistory:
     """AC4: billing history shows past charges with dates and amounts."""
 
+    async def test_a_credit_pack_reads_as_the_pack_bought(self, client) -> None:
+        user = await _subscriber("pack-history@example.com")
+        pack = {
+            "customer": CUSTOMER,
+            "status": "paid",
+            "amount_paid": 500,
+            "currency": "usd",
+            "lines": {"data": [{"description": "50 Auto Music Studio credits"}]},
+        }
+
+        await _post_event(client, "invoice.paid", pack, event_id="evt_pack")
+        await _post_event(client, "invoice.paid", {**pack, "lines": {"data": []}}, event_id="evt_pack_bare")
+
+        rows = await BillingEvent.find(BillingEvent.user_id == user.id).sort("+stripe_event_id").to_list()
+        assert [row.description for row in rows] == ["Credit pack, 50 credits", "Credit pack"]
+
+    async def test_a_credit_pack_arriving_after_a_newer_invoice_keeps_its_label(self, client) -> None:
+        now = datetime.now(timezone.utc)
+        user = await make_user("pack-late@example.com", stripe_customer_id=CUSTOMER, invoice_synced_at=now)
+        pack = {
+            "customer": CUSTOMER,
+            "status": "paid",
+            "amount_paid": 500,
+            "currency": "usd",
+            "lines": {"data": [{"description": "50 Auto Music Studio credits"}]},
+        }
+
+        await _post_event_at(
+            client, "invoice.paid", pack, event_id="evt_pack_late", created=int(now.timestamp()) - 3600
+        )
+
+        rows = await BillingEvent.find(BillingEvent.user_id == user.id).to_list()
+        assert [row.description for row in rows] == ["Credit pack, 50 credits"]
+
     async def test_paid_invoices_appear_with_amount_and_date(self, client, settings) -> None:
         user = await _subscriber("sub-history@example.com")
         await _post_event(
