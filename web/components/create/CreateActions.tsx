@@ -11,9 +11,15 @@ function CreateCost() {
   const { state } = useCredits()
   if (state.phase !== "ready") return null
   const shortfall = creditShortfall(GENERATION_COST, state)
+  // A new account's free credits come with its first creation, so "0 left" would mislead: say what happens instead.
+  const notice = shortfall ? state.balance.notice : null
   return (
     <p className="text-sm text-muted-foreground tabular-nums">
-      {GENERATION_COST} credit, {formatCredits(state.balance.balance)} left
+      {notice ?? (
+        <>
+          {GENERATION_COST} credit, {formatCredits(state.balance.balance)} left
+        </>
+      )}
       {shortfall && (
         <>
           .{" "}

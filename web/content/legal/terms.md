@@ -17,7 +17,7 @@ Auto Music Studio uses artificial intelligence to generate and edit music and re
 - These licences give us the right to use the model. They are not a promise that output is free of other people's rights: as this section says, output may resemble existing works, and you are responsible for what you publish (sections 5 and 11).
 
 ## 3. Credits, plans and payment
-- Creating or processing content uses credits. Each plan includes a monthly credit allowance, shown on the pricing and billing pages. Unused monthly credits do not roll over unless the pricing page says otherwise. Purchased top-up credits, where offered, are described at the point of sale.
+- Creating or processing content uses credits. Each plan includes a monthly credit allowance, shown on the pricing and billing pages. Unused monthly credits do not roll over unless the pricing page says otherwise. On the Free plan, the monthly allowance is credited the first time you create something (a song, sound or remaster), and is renewed each month only if you have used your account in the last 60 days. When many new accounts open on one day, a new account's first free credits may arrive the next day. Purchased top-up credits, where offered, are described at the point of sale.
 - Credits have no cash value, are not transferable, and cannot be exchanged for money.
 - Paid plans renew automatically each billing period until you cancel. You can cancel at any time from Settings, Subscription; cancellation takes effect at the end of the current period.
 - Payments are processed by Stripe. Prices may change; we will tell you before a change applies to your subscription.
