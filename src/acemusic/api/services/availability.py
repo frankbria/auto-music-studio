@@ -36,11 +36,11 @@ def artwork_available(settings: ApiSettings) -> bool:
     return settings.artwork_enabled
 
 
-def mastering_available(settings: ApiSettings, services: list[str] | None) -> bool:
-    """True when any service the job may run on (``None``: any) has its credentials configured."""
+def mastering_available(settings: ApiSettings, service: str) -> bool:
+    """True when the service the job was asked to run on has its credentials configured."""
     configured = {
         "dolby": settings.dolby_enabled,
         "landr": settings.landr_enabled,
         "bakuage": settings.bakuage_enabled,
     }
-    return any(configured.get(name, False) for name in (configured if services is None else services))
+    return configured.get(service, False)

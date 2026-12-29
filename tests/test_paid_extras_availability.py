@@ -57,14 +57,14 @@ class TestChecks:
         assert not real_checks.artwork_available(_settings())
         assert real_checks.artwork_available(_settings(openai_api_key="k"))
 
-    def test_mastering_needs_a_configured_service_the_job_may_use(self, real_checks):
-        assert not real_checks.mastering_available(_settings(), ["bakuage"])
-        assert not real_checks.mastering_available(_settings(), None)
-        assert real_checks.mastering_available(_settings(bakuage_api_key="k"), ["bakuage"])
-        # A non-admin's job is pinned to Bakuage, so a LANDR key alone doesn't make it runnable.
+    def test_mastering_needs_the_requested_service_configured(self, real_checks):
+        assert not real_checks.mastering_available(_settings(), "bakuage")
+        assert real_checks.mastering_available(_settings(bakuage_api_key="k"), "bakuage")
+        # Another service's key doesn't make the requested one runnable.
         landr_only = _settings(landr_api_key="k", landr_api_secret="s")
-        assert not real_checks.mastering_available(landr_only, ["bakuage"])
-        assert real_checks.mastering_available(landr_only, None)
+        assert not real_checks.mastering_available(landr_only, "bakuage")
+        assert real_checks.mastering_available(landr_only, "landr")
+        assert not real_checks.mastering_available(_settings(bakuage_api_key="k"), "landr")
 
 
 # ---------------------------------------------------------------------------
@@ -149,8 +149,8 @@ async def test_cover_art_without_a_key_is_refused_free_of_charge(client, setting
 async def test_mastering_without_a_service_is_refused_free_of_charge(client, settings, monkeypatch):
     seen = []
 
-    def unavailable(settings, services):
-        seen.append(services)
+    def unavailable(settings, service):
+        seen.append(service)
         return False
 
     monkeypatch.setattr(availability, "mastering_available", unavailable)
@@ -161,11 +161,25 @@ async def test_mastering_without_a_service_is_refused_free_of_charge(client, set
         headers=_headers(user, settings),
     )
     await _assert_refused_free_of_charge(resp, user, availability.MASTERING_COMING_SOON_DETAIL)
-    assert seen == [["bakuage"]]  # a non-admin is asked about the services their job may run on
+    assert seen == ["bakuage"]
 
     resp = await client.post(
         f"{API_V1_PREFIX}/mastering/batch",
         json={"clip_ids": [str(clip.id)], "profile": "streaming"},
+        headers=_headers(user, settings),
+    )
+    await _assert_refused_free_of_charge(resp, user, availability.MASTERING_COMING_SOON_DETAIL)
+
+
+async def test_an_admin_asking_for_an_unconfigured_service_is_refused_free_of_charge(client, settings, monkeypatch):
+    monkeypatch.setattr(availability, "mastering_available", lambda settings, service: service == "bakuage")
+    user, clip = await _pro_user_with_wav_clip("master-admin@example.com")
+    user.is_admin = True
+    await user.save()
+
+    resp = await client.post(
+        f"{API_V1_PREFIX}/mastering/jobs",
+        json={"clip_id": str(clip.id), "profile": "streaming", "service": "landr"},
         headers=_headers(user, settings),
     )
     await _assert_refused_free_of_charge(resp, user, availability.MASTERING_COMING_SOON_DETAIL)

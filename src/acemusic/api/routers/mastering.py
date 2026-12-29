@@ -128,7 +128,7 @@ async def create_mastering_job(
     # Resolved before the charge, so a bad profile or a service they may not use costs nothing.
     allowed = _allowed_services_for(user, request.service)
     refuse_unless_available(
-        availability.mastering_available(settings, allowed), availability.MASTERING_COMING_SOON_DETAIL
+        availability.mastering_available(settings, request.service), availability.MASTERING_COMING_SOON_DETAIL
     )
     params = {
         "clip_id": str(clip.id),
@@ -249,7 +249,7 @@ async def create_mastering_batch(
     target_lufs = mastering_service.resolve_target_lufs(request.profile, request.target_lufs)
     allowed = _allowed_services_for(user, request.service)
     refuse_unless_available(
-        availability.mastering_available(settings, allowed), availability.MASTERING_COMING_SOON_DETAIL
+        availability.mastering_available(settings, request.service), availability.MASTERING_COMING_SOON_DETAIL
     )
     batch = await mastering_service.create_mastering_batch(
         user_id=current.user_id,
