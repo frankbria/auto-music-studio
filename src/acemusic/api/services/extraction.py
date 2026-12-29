@@ -41,8 +41,8 @@ async def resolve_midi_urls(midi_paths: dict[str, str]) -> dict[str, str]:
     return urls
 
 
-async def _find_active_job(job_type: str, clip_id: PydanticObjectId) -> Job | None:
-    """An already-queued/processing job of this type for this clip, if any."""
+async def find_active_job(job_type: str, clip_id: PydanticObjectId) -> Job | None:
+    """An already-queued/processing job of this type for this clip, if any (stems, MIDI or a DAW pack)."""
     return await Job.find_one(
         {
             "job_type": job_type,
@@ -77,7 +77,7 @@ async def create_extraction_job(
     """
     if job_type not in EXTRACTION_JOB_TYPES:
         raise ValueError(f"Unknown extraction job type: {job_type!r}")
-    active = await _find_active_job(job_type, clip_id)
+    active = await find_active_job(job_type, clip_id)
     if active is not None:
         return active
     return await create_job(

@@ -38,6 +38,7 @@ from ..services import (
     clips as clip_service,
     credits as credits_service,
     daw_export as daw_export_service,
+    extraction as extraction_service,
     extraction_modes,
 )
 from ..services.routing import ComputeTarget
@@ -128,6 +129,9 @@ async def create_daw_export(
             clip_id=clip.id,
             compute_target=target,
         ),
+        # A pack already being built for this song: that job, at no charge. Otherwise two packs queued before either
+        # finished would each pay for the same stems and MIDI.
+        existing=lambda: extraction_service.find_active_job(daw_export_service.DAW_EXPORT_JOB_TYPE, clip.id),
     )
     return DawExportJobResponse(job_id=str(job.id))
 

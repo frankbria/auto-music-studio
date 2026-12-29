@@ -163,6 +163,8 @@ async def separate_stems(
             clip_id=clip.id,
             compute_target=_target(settings, extraction_modes.STEMS),
         ),
+        # Stems already being made for this song: that job, at no charge.
+        existing=lambda: extraction_service.find_active_job(extraction_service.STEMS_JOB_TYPE, clip.id),
     )
     return ExtractionJobResponse(job_id=str(job.id))
 
@@ -217,6 +219,7 @@ async def extract_midi(
             clip_id=clip.id,
             compute_target=_target(settings, extraction_modes.MIDI),
         ),
+        existing=lambda: extraction_service.find_active_job(extraction_service.MIDI_JOB_TYPE, clip.id),
     )
     return ExtractionJobResponse(job_id=str(job.id))
 

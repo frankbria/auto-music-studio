@@ -629,6 +629,7 @@ async def charge_and_create(
     cost: float,
     action_type: str,
     create: "Callable[[], Awaitable[Job]]",
+    existing: "Callable[[], Awaitable[Job | None]] | None" = None,
 ) -> "Job":
     """Deduct ``cost``, create the job, and ledger the charge — or leave nothing behind.
 
@@ -648,14 +649,21 @@ async def charge_and_create(
 
     A banned account is refused here, before any money moves (US-27.3): most job routes
     authenticate on the access token alone, which outlives a ban by up to its TTL.
+
+    ``existing`` finds a job already queued or running for the same work (the same song's stems, say). When there is
+    one, it is returned and nothing is charged: a second request (a double click) must not pay again for work already
+    paid for. It is asked before the charge and once more just before the job is made, so a job queued in between
+    still returns its credits.
     """
     # #341: a billed job counts against the requester's generation limit, before anything is charged. A free action
     # (a crop or speed edit costs 0) is an ordinary write.
-    if cost > 0:
-        user_rate_limit.check_generation()
     user = await User.get(user_id)
     if user is not None:
         users.reject_banned(user)
+    if existing is not None and (already := await existing()) is not None:
+        return already
+    if cost > 0:
+        user_rate_limit.check_generation()
     if cost <= 0:
         return await create()
 
@@ -675,12 +683,17 @@ async def charge_and_create(
         await User.get_pymongo_collection().update_one(
             {"_id": user_id}, {"$set": {"last_active_at": datetime.now(timezone.utc)}}
         )
-        job = await create()
+        already = await existing() if existing is not None else None
+        job = already if already is not None else await create()
     except BaseException:
         # Not yet ledgered, so this reversal must not be either — see
         # reverse_unrecorded_charge.
         await reverse_unrecorded_charge(user_id, cost, purchased_amount=from_purchased)
         raise
+    if already is not None:
+        # Queued by another request since the first look: that one paid.
+        await reverse_unrecorded_charge(user_id, cost, purchased_amount=from_purchased)
+        return already
 
     try:
         await record_transaction(

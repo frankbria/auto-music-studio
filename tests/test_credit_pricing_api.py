@@ -196,6 +196,57 @@ class TestDawExport:
         assert await _balance(user) == balance
 
 
+class TestAskedTwice:
+    """A second request for work already queued or running for the song (a double click) gets that job and pays
+    nothing, so one song's stems, MIDI or pack is only ever paid for once."""
+
+    @pytest.mark.parametrize(("op", "first_cost"), [("stems", 1.0), ("midi", 1.0), ("export/daw", 2.0)])
+    async def test_the_second_request_gets_the_same_job_for_free(self, client, settings, op, first_cost) -> None:
+        user = await make_user(f"twice-{op.replace('/', '-')}@example.com", tier=PRO, credits_balance=10.0)
+        clip = await _wav_clip(user)
+        url = f"{API_V1_PREFIX}/clips/{clip.id}/{op}"
+
+        first = await client.post(url, headers=_auth(user, settings))
+        second = await client.post(url, headers=_auth(user, settings))
+
+        assert first.status_code == second.status_code == 202, (first.text, second.text)
+        assert second.json()["job_id"] == first.json()["job_id"]
+        assert await _balance(user) == 10.0 - first_cost
+        rows = await CreditTransaction.find(CreditTransaction.job_id == first.json()["job_id"]).to_list()
+        assert [r.amount for r in rows] == [-first_cost]
+
+    async def test_a_finished_pack_does_not_block_a_new_one(self, client, settings) -> None:
+        user = await make_user("twice-after-done@example.com", tier=PRO, credits_balance=10.0)
+        clip = await _wav_clip(user)
+        url = f"{API_V1_PREFIX}/clips/{clip.id}/export/daw"
+        first = await client.post(url, headers=_auth(user, settings))
+        await (await Job.get(PydanticObjectId(first.json()["job_id"]))).set({Job.status: JobStatus.FAILED})
+
+        second = await client.post(url, headers=_auth(user, settings))
+
+        assert second.json()["job_id"] != first.json()["job_id"]
+
+    async def test_a_job_queued_between_the_looks_returns_the_charge(self, settings) -> None:
+        user = await make_user("twice-race@example.com", tier=PRO, credits_balance=10.0)
+        other = Job(user_id=user.id, workspace_id=PydanticObjectId(), job_type="daw_export", input_params={})
+        looks = []
+
+        async def existing():
+            looks.append(1)
+            return None if len(looks) == 1 else other  # nothing at first; queued by then on the second look
+
+        async def create():
+            raise AssertionError("must not make a second job")
+
+        job = await credits_service.charge_and_create(
+            user_id=user.id, cost=2.0, action_type="daw_export", create=create, existing=existing
+        )
+
+        assert job is other
+        assert await _balance(user) == 10.0
+        assert await CreditTransaction.find(CreditTransaction.user_id == user.id).count() == 0
+
+
 class TestNewlyPricedActions:
     """These three used to be free. Changing that is the point of the story."""
 
