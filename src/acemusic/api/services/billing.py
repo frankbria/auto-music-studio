@@ -465,11 +465,8 @@ async def _record_event(
     event_id: str,
     event_type: str,
     invoice: dict[str, Any] | None = None,
-    **fields: Any,
 ) -> bool:
     """Append one billing-history row. False if this event was already recorded.
-
-    ``fields`` are further ``BillingEvent`` fields, written in the same insert.
 
     The unique index on ``stripe_event_id`` is the idempotency guard — Stripe's delivery
     contract is at-least-once, so a duplicate is expected traffic, not an error worth
@@ -499,7 +496,6 @@ async def _record_event(
             status=invoice.get("status"),
             description=invoice.get("description") or event_type,
             invoice_url=invoice.get("hosted_invoice_url"),
-            **fields,
         ).insert()
     except Exception as exc:  # duplicate key -> already handled
         if "duplicate key" in str(exc).lower() or "E11000" in str(exc):
@@ -685,7 +681,7 @@ async def _handle_charge_refunded(event_id: str, event_type: str, charge: dict[s
     """Take back a refunded pack's share of its credits, once, never below zero.
 
     ``charge.refunded`` is sent for full and partial refunds, and its charge carries ``amount_refunded``, the total
-    refunded so far. All the bookkeeping is one atomic update of the user's record for that PaymentIntent (see
+    refunded so far. All the credit bookkeeping is one atomic update of the user's record for that PaymentIntent (see
     ``credits_service.refund_topup``), so redeliveries, late or overlapping partial refunds and a refund that beats
     its checkout event all settle to the same balance. A charge that is not a pack (a subscription) leaves a record
     that no grant ever reads.
@@ -693,7 +689,8 @@ async def _handle_charge_refunded(event_id: str, event_type: str, charge: dict[s
     payment_intent = charge.get("payment_intent")
     amount, refunded = charge.get("amount"), charge.get("amount_refunded")
     if (
-        not payment_intent
+        not isinstance(payment_intent, str)
+        or not payment_intent.replace("_", "").isalnum()
         or not isinstance(amount, int)
         or amount <= 0
         or not isinstance(refunded, int)
@@ -706,34 +703,31 @@ async def _handle_charge_refunded(event_id: str, event_type: str, charge: dict[s
         logger.warning("billing: refund for unknown customer %r", charge.get("customer"))
         return "unknown_customer"
 
-    # History first, then credits. Each step is idempotent on its own (the event id; the user's recorded total), so a
-    # retry after either one fails completes the other. The row shows this refund's own amount: the charge's
-    # refunded total less the highest total already recorded for it, so successive partial refunds add up.
+    # One history row per refunded charge, showing the total refunded so far: an upsert that only raises the amount,
+    # so overlapping, late and retried deliveries all leave the same row. Written for any refund of a known customer's
+    # charge, subscription charges included; only a pack's credits are changed, below, and never the plan.
     total = min(refunded, amount)
-    earlier = await BillingEvent.find(
-        BillingEvent.stripe_payment_intent_id == payment_intent, BillingEvent.event_type == event_type
-    ).to_list()
-    increment = total - max((row.refund_total_cents or 0 for row in earlier), default=0)
-    if increment > 0:
-        await _record_event(
-            user,
-            event_id,
-            event_type,
-            {
-                "amount_paid": increment,
+    await BillingEvent.get_pymongo_collection().update_one(
+        {"stripe_event_id": f"refund_{payment_intent}"},
+        {
+            "$max": {"amount_cents": total, "created_at": datetime.now(timezone.utc)},
+            "$setOnInsert": {
+                "user_id": user.id,
+                "event_type": event_type,
                 "currency": charge.get("currency"),
                 "status": "refunded",
-                "description": "Refund",
+                "description": "Refunded",
+                "credits_granted_at": None,
             },
-            stripe_payment_intent_id=payment_intent,
-            refund_total_cents=total,
-        )
+        },
+        upsert=True,
+    )
 
     applied = await credits_service.refund_topup(user.id, payment_intent, refunded, amount)
     if applied is None:
         return "unknown_customer"
     newly_refunded, taken = applied
-    if increment <= 0 and newly_refunded == 0:
+    if newly_refunded == 0:
         # Every real refund raises the total, so this is a redelivery or an older partial refund arriving late.
         return "duplicate"
     logger.info("billing: refund of %s (%s cents) took back %s credits from %s", payment_intent, total, taken, user.id)

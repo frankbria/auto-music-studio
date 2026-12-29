@@ -1434,7 +1434,7 @@ class TestTopUpRefund:
         assert second.json()["status"] == "duplicate"
         assert (await User.get(user.id)).purchased_credits == 50.0
 
-    async def test_partial_refunds_take_back_their_share_and_history_shows_each(self, client) -> None:
+    async def test_partial_refunds_take_back_their_share_and_history_shows_the_total(self, client) -> None:
         user = await self._buy(client, "refund-partial@example.com")
 
         await _post_event(client, "charge.refunded", self._charge(450), event_id="evt_refund_half")
@@ -1447,10 +1447,24 @@ class TestTopUpRefund:
         assert late.json()["status"] == "duplicate"
         assert (await User.get(user.id)).purchased_credits == 25.0
 
-        rows = await BillingEvent.find(
+        [row] = await BillingEvent.find(
             BillingEvent.user_id == user.id, BillingEvent.event_type == "charge.refunded"
         ).to_list()
-        assert sorted(row.amount_cents for row in rows) == [225, 450], "each refund's own amount, adding up to 675"
+        assert row.amount_cents == 675, "one row per charge, showing the total refunded"
+        assert row.status == "refunded"
+
+    async def test_partial_refunds_arriving_out_of_order_settle_the_same(self, client) -> None:
+        user = await self._buy(client, "refund-order@example.com")
+
+        await _post_event(client, "charge.refunded", self._charge(675), event_id="evt_refund_second")
+        late = await _post_event(client, "charge.refunded", self._charge(450), event_id="evt_refund_first")
+
+        assert late.json()["status"] == "duplicate"
+        assert (await User.get(user.id)).purchased_credits == 25.0
+        [row] = await BillingEvent.find(
+            BillingEvent.user_id == user.id, BillingEvent.event_type == "charge.refunded"
+        ).to_list()
+        assert row.amount_cents == 675
 
     async def test_a_refund_before_its_checkout_event_still_counts(self, client) -> None:
         # Stripe does not promise order: the refund can arrive before the pack is granted.
@@ -1504,7 +1518,7 @@ class TestTopUpRefund:
 
         resp = await _post_event(client, "charge.refunded", self._charge(900), event_id="evt_refund_retry")
 
-        assert resp.json()["status"] == "refunded"
+        assert resp.json()["status"] == "duplicate", "the credits were already settled"
         [row] = await BillingEvent.find(
             BillingEvent.user_id == user.id, BillingEvent.event_type == "charge.refunded"
         ).to_list()
@@ -1523,6 +1537,7 @@ class TestTopUpRefund:
 
     async def test_a_refund_that_is_not_a_pack_changes_no_credits(self, client) -> None:
         user = await _subscriber("refund-other@example.com")
+        await User.get_pymongo_collection().update_one({"_id": user.id}, {"$set": {"subscription_tier": "pro"}})
         await credits_service.grant_purchased_credits(user.id, 40.0)
 
         resp = await _post_event(
@@ -1530,7 +1545,19 @@ class TestTopUpRefund:
         )
 
         assert resp.status_code == 200
-        assert (await User.get(user.id)).purchased_credits == 40.0
+        refreshed = await User.get(user.id)
+        assert refreshed.purchased_credits == 40.0
+        assert refreshed.subscription_tier == "pro", "the plan is the subscription events' business"
+        row = await BillingEvent.find_one(BillingEvent.stripe_event_id == "refund_pi_subscription")
+        assert row.amount_cents == 2400 and row.status == "refunded", "still listed in the history"
+
+    async def test_a_malformed_payment_intent_is_ignored_not_retried(self, client) -> None:
+        await _subscriber("refund-bad@example.com")
+
+        resp = await _post_event(client, "charge.refunded", self._charge(900, intent="pi.$bad"), event_id="evt_r_bad")
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ignored"
 
 
 @pytest.mark.integration

@@ -51,10 +51,6 @@ class BillingEvent(Document):
     #: This flag lets a redelivery tell "already done" from "recorded but never
     #: completed" and finish the job. Null for events that grant nothing.
     credits_granted_at: datetime | None = None
-    #: For a refund row: the refunded charge's PaymentIntent and its refunded total so far (cents), so the next
-    #: refund of the same charge can show only its own amount.
-    stripe_payment_intent_id: str | None = None
-    refund_total_cents: int | None = None
     created_at: datetime = Field(default_factory=utcnow)
 
     class Settings:
@@ -64,6 +60,4 @@ class BillingEvent(Document):
             IndexModel([("user_id", ASCENDING), ("created_at", DESCENDING)]),
             # The idempotency guard. Unique, not merely indexed.
             IndexModel([("stripe_event_id", ASCENDING)], unique=True),
-            # A refund reads the earlier refunds of the same charge. Sparse: most events have no PaymentIntent.
-            IndexModel([("stripe_payment_intent_id", ASCENDING)], sparse=True),
         ]

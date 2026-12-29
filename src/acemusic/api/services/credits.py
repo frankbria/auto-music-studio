@@ -342,6 +342,12 @@ async def refund_topup(
     state = (before.get("topups") or {}).get(payment_intent) or {}
     prev, now = state.get("refunded") or 0, max(state.get("refunded") or 0, min(refunded, amount))
     pack = state.get("credits") or 0.0
+    if not pack:
+        logger.info(
+            "Refund of %s for %s: no pack granted for it (yet, or it is not a pack); nothing taken",
+            payment_intent,
+            user_id,
+        )
     wanted = max(0.0, pack * now / amount - (state.get("taken") or 0.0))
     monthly, purchased = _before_buckets(before)
     got = min(purchased, wanted)
