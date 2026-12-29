@@ -103,6 +103,33 @@ describe("Sidebar navigation (US-15.3)", () => {
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull()
   })
 
+  it("carries a signed-out visitor's ad tags on every link, so a later sign-up records them (#909)", async () => {
+    routerMock.pathname = "/explore"
+    window.history.replaceState(
+      null,
+      "",
+      "/explore?utm_source=youtube&utm_campaign=launch&ref=x"
+    )
+    try {
+      renderSidebar()
+      await screen.findByRole("link", { name: "Sign in" })
+      const tags = "utm_source=youtube&utm_campaign=launch"
+      for (const [name, href] of [
+        ["Home", "/"],
+        ["Explore", "/explore"],
+        ["Search", "/search"],
+        ["Feed", "/feed"],
+        ["Pricing", "/pricing"],
+      ])
+        expect(screen.getByRole("link", { name })).toHaveAttribute(
+          "href",
+          `${href}?${tags}`
+        )
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
+  })
+
   it("offers a signed-out visitor Sign in and Help in the account menu, and no Log out (#808)", async () => {
     window.history.replaceState(null, "", "/search?q=jazz")
     const user = userEvent.setup()

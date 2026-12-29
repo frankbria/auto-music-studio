@@ -28,6 +28,7 @@ import { useIsAdmin } from "@/hooks/use-is-admin"
 import { useSubscriptionTier } from "@/hooks/use-subscription-tier"
 import { cn } from "@/lib/utils"
 import { BrandLink } from "@/components/brand/BrandMark"
+import { AdTagLink } from "@/components/home/AdTags"
 import { Badge } from "@/components/ui/badge"
 import {
   DropdownMenu,
@@ -54,6 +55,7 @@ function NavLink({
   active,
   badge,
   pro,
+  tagged,
 }: {
   item: NavLinkItem
   expanded: boolean
@@ -62,9 +64,12 @@ function NavLink({
   badge?: number
   /** Mark the destination as a Pro feature (#809). */
   pro?: boolean
+  /** Carry this page's ad tags, for a signed-out visitor (lib/signup-source). */
+  tagged?: boolean
 }) {
+  const ItemLink = tagged ? AdTagLink : Link
   return (
-    <Link
+    <ItemLink
       href={item.href}
       // Collapsed items have no visible text, so the label must come from
       // aria-label; expanded, the visible span is the accessible name already.
@@ -102,7 +107,7 @@ function NavLink({
           Pro
         </Badge>
       )}
-    </Link>
+    </ItemLink>
   )
 }
 
@@ -249,11 +254,13 @@ function MainNav({
   pathname,
   expanded,
   markPro = false,
+  tagged,
 }: {
   items: NavLinkItem[]
   pathname: string
   expanded: boolean
   markPro?: boolean
+  tagged?: boolean
 }) {
   const unreadCount = useUnreadCount()
   return (
@@ -266,6 +273,7 @@ function MainNav({
           active={isActive(pathname, item.href)}
           badge={item.id === "notifications" ? unreadCount : undefined}
           pro={markPro && item.pro}
+          tagged={tagged}
         />
       ))}
     </nav>
@@ -344,6 +352,7 @@ export function Sidebar() {
           items={signedOut ? mainNav.filter((item) => item.public) : mainNav}
           pathname={pathname}
           expanded={expanded}
+          tagged={signedOut}
         />
       )}
 
@@ -355,6 +364,7 @@ export function Sidebar() {
             item={item}
             expanded={expanded}
             active={isActive(pathname, item.href)}
+            tagged={signedOut}
           />
         ))}
         {signedOut && (

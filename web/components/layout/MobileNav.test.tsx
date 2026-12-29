@@ -100,4 +100,41 @@ describe("Phone tab bar (#810)", () => {
       (await screen.findAllByRole("menuitem")).map((item) => item.textContent)
     ).toEqual(["Search", "Feed", "Sign in", "Help"])
   })
+
+  it("carries a signed-out visitor's ad tags on every tab and menu link (#909)", async () => {
+    routerMock.pathname = "/explore"
+    window.history.replaceState(null, "", "/explore?utm_source=youtube&ref=x")
+    render(
+      <AuthProvider>
+        <MobileNav />
+      </AuthProvider>
+    )
+    await screen.findByRole("link", { name: "Sign in" })
+    expect(links()).toEqual([
+      ["Home", "/?utm_source=youtube"],
+      ["Explore", "/explore?utm_source=youtube"],
+      ["Pricing", "/pricing?utm_source=youtube"],
+      ["Sign in", "/login?from=%2Fexplore%3Futm_source%3Dyoutube%26ref%3Dx"],
+    ])
+
+    await userEvent.click(screen.getByRole("button", { name: "More" }))
+    const menu = await screen.findAllByRole("menuitem")
+    expect(menu.slice(0, 2).map((item) => item.getAttribute("href"))).toEqual([
+      "/search?utm_source=youtube",
+      "/feed?utm_source=youtube",
+    ])
+  })
+
+  it("adds no tags once signed in", () => {
+    window.history.replaceState(null, "", "/explore?utm_source=youtube")
+    render(
+      <SignedIn>
+        <MobileNav />
+      </SignedIn>
+    )
+    expect(screen.getByRole("link", { name: "Explore" })).toHaveAttribute(
+      "href",
+      "/explore"
+    )
+  })
 })
