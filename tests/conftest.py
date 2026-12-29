@@ -262,6 +262,20 @@ def _test_db_name():
         client.close()
 
 
+@pytest.fixture(autouse=True)
+def _paid_extras_available(monkeypatch):
+    """The stems, MIDI, cover-art and mastering suites run on doubles, without the libraries or provider keys.
+
+    The "coming soon" refusals for a deployment that lacks them have their own tests (test_paid_extras_availability.py).
+    """
+    from acemusic.api.services import availability
+
+    monkeypatch.setattr(availability, "stems_available", lambda: True)
+    monkeypatch.setattr(availability, "midi_available", lambda: True)
+    monkeypatch.setattr(availability, "artwork_available", lambda settings: True)
+    monkeypatch.setattr(availability, "mastering_available", lambda settings, services: True)
+
+
 @pytest.fixture
 async def mongo_settings(_test_db_name):
     """ApiSettings pointed at the session's isolated local test database.

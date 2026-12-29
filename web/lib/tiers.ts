@@ -7,7 +7,11 @@
  * predicted client-side read the same way.
  */
 
-import { EDITING_TOOLS_COMING_SOON, XL_MODELS_COMING_SOON } from "@/lib/coming-soon"
+import {
+  EDITING_TOOLS_COMING_SOON,
+  PAID_EXTRA_SUFFIX,
+  XL_MODELS_COMING_SOON,
+} from "@/lib/coming-soon"
 
 export type Tier = "free" | "pro" | "enterprise"
 
@@ -47,11 +51,11 @@ export type LockedFeature = {
 export const LOCKED_FEATURES: Record<string, LockedFeature> = {
   stems: {
     name: "Stem separation",
-    benefit: "split a track into vocals, drums, bass and other",
+    benefit: `split a track into vocals, drums, bass and other${PAID_EXTRA_SUFFIX}`,
   },
   midi: {
     name: "MIDI extraction",
-    benefit: "export melody, chords, drums and bass as MIDI",
+    benefit: `export melody, chords, drums and bass as MIDI${PAID_EXTRA_SUFFIX}`,
   },
   mastering: {
     name: "Mastering",
@@ -59,7 +63,7 @@ export const LOCKED_FEATURES: Record<string, LockedFeature> = {
   },
   distribution: {
     name: "Distribution",
-    benefit: "publish your releases to streaming platforms",
+    benefit: `publish your releases to streaming platforms${PAID_EXTRA_SUFFIX}`,
   },
   voice_models: {
     name: "Custom voice models",
@@ -71,11 +75,11 @@ export const LOCKED_FEATURES: Record<string, LockedFeature> = {
   },
   high_res_video: {
     name: "High-resolution video",
-    benefit: "render videos above 720p, without a watermark",
+    benefit: `render videos above 720p, without a watermark${PAID_EXTRA_SUFFIX}`,
   },
   video_4k: {
     name: "4K video",
-    benefit: "render videos in 4K (Enterprise)",
+    benefit: `render videos in 4K (Enterprise)${PAID_EXTRA_SUFFIX}`,
   },
   lossless_export: {
     name: "Lossless export",
@@ -88,25 +92,27 @@ export const LOCKED_FEATURES: Record<string, LockedFeature> = {
 }
 
 export const FREE_FEATURES = [
-  "Song generation and editing",
+  "Song generation, trimming and speed changes",
   "MP3 export",
-  "720p video with a watermark",
+  `720p video with a watermark${PAID_EXTRA_SUFFIX}`,
 ]
 
 /** Pro's capabilities, without the credit allowance, which the billing page reads from the API. */
 export const PRO_FEATURES = [
-  "Stems, MIDI, and lossless WAV/FLAC export",
-  "Mastering and distribution to streaming platforms",
+  "Lossless WAV and FLAC export",
+  "Mastering to a professional loudness target",
+  `Stems and MIDI${PAID_EXTRA_SUFFIX}`,
+  `Distribution to streaming platforms${PAID_EXTRA_SUFFIX}`,
   `Custom voice models trained on your own recordings${EDITING_TOOLS_COMING_SOON ? " (coming soon)" : ""}`,
   "Full multi-track Studio editing",
-  "1080p video, without a watermark",
+  `1080p video, without a watermark${PAID_EXTRA_SUFFIX}`,
   `The larger XL music models${XL_MODELS_COMING_SOON ? " (coming soon)" : ""}`,
 ]
 
 export const ENTERPRISE_FEATURES = [
   "Everything in Pro",
   "Priority job queue",
-  "4K video",
+  `4K video${PAID_EXTRA_SUFFIX}`,
 ]
 
 /** What the upgrade modal lists. Deliberately short — a wall of copy sells nothing. */
