@@ -34,7 +34,8 @@ const features: {
   {
     title: "Master it",
     pro: true,
-    description: "Master your track to a professional loudness target.",
+    description:
+      "Remaster a song to a professional loudness target in one click, from its page.",
   },
 ]
 
