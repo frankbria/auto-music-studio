@@ -53,8 +53,8 @@ from .routers import (
     voice_models,
     workspaces,
 )
-from .services import moderation as moderation_service
-from .services.credits import UPGRADE_URL, InsufficientCreditsError
+from .services import free_credits, moderation as moderation_service
+from .services.credits import UPGRADE_URL, FreeCreditsTomorrowError, InsufficientCreditsError
 from .services.screening import ContentBlockedError
 from .settings import ApiSettings
 from .tasks.artwork import get_image_client
@@ -99,6 +99,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     instantiation does not, so HTTP-surface unit tests need no live database.
     """
     settings = settings or ApiSettings()
+    free_credits.configure(settings)
     if settings.log_format == "text":
         _ensure_app_logging()
 
@@ -304,8 +305,12 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
                     "balance": exc.balance,
                     "required": exc.required,
                     "message": (
-                        f"This action needs {exc.required:g} credits and you have {exc.balance:g}. "
-                        "Top up or upgrade your plan to continue."
+                        free_credits.DEFERRED_NOTICE
+                        if isinstance(exc, FreeCreditsTomorrowError)
+                        else (
+                            f"This action needs {exc.required:g} credits and you have {exc.balance:g}. "
+                            "Top up or upgrade your plan to continue."
+                        )
                     ),
                     "upgrade_url": UPGRADE_URL,
                 },

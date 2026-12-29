@@ -59,6 +59,7 @@ from datetime import datetime, timedelta, timezone
 from beanie import PydanticObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr, Field
 from pymongo.errors import DuplicateKeyError
 
@@ -71,6 +72,7 @@ from ..auth.oauth import (
     build_authorization_request,
 )
 from ..auth.tokens import create_access_token, create_refresh_token
+from ..errors import error_response
 from ..exceptions import EmailAlreadyRegisteredError
 from ..models import SigninCode, User
 from ..services import free_credits, users as user_service, workspaces as workspace_service
@@ -273,6 +275,18 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
             detail=_unverified_email_detail(info, settings),
         )
 
+    # The same refusal as email sign-in: a new account on a temporary address gets nothing. An existing one still signs in.
+    if (
+        settings.free_credit_rules_enabled
+        and free_credits.is_throwaway(info.email)
+        and not await user_service.has_oauth_account(info.provider, info.oauth_id, info.email)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Please use an account with a permanent email address: your {info.provider.capitalize()} "
+            "account's email is a temporary one.",
+        )
+
     # Upsert the user for this verified OAuth identity (US-8.4 owns the service;
     # it also seeds the profile display_name from the provider name on creation).
     #
@@ -340,8 +354,45 @@ def _require_email_signin(settings: ApiSettings) -> None:
 _BAD_CODE = "That code is wrong or has expired. Check it, or ask for a new one."
 
 
-@router.post("/email/start", response_model=EmailStartResponse)
-async def email_start(body: EmailStartRequest, request: Request, response: Response) -> EmailStartResponse:
+#: The ``code`` of a 429 from :func:`email_start` when this browser already holds a code it can still use.
+CODE_ALREADY_SENT = "code_already_sent"
+#: The ``code`` of a 429 from :func:`email_start` when the address was sent a code recently but this browser holds no
+#: usable one (it was asked for elsewhere, or this browser's was used, retired or expired). The per-network limits
+#: answer plain ``rate_limited``.
+CODE_NOT_USABLE_HERE = "code_not_usable_here"
+_RECENTLY_SENT = "A code was sent to this address recently. Please wait before asking for another."
+_ALREADY_SENT = "We already sent a code to this address. Enter it below, or wait to ask for a new one."
+
+
+def _usable_code_filter(email: str, nonce: str, now: datetime) -> dict:
+    """The code records that ``nonce``'s browser could still sign in to ``email`` with."""
+    return {
+        "email": email,
+        "challenge_hash": email_code.hash_challenge(nonce),
+        "used_at": None,
+        "superseded": False,
+        "expires_at": {"$gt": now},
+        "attempts": {"$lt": email_code.MAX_ATTEMPTS},
+    }
+
+
+async def _recently_sent(request: Request, email: str, now: datetime, retry_after: int) -> JSONResponse:
+    """The 429 for an address that was sent a code too recently.
+
+    When this browser asked for a code it can still use, the answer says so (``code_already_sent``), so the form
+    can open the code box instead of leaving the person with nowhere to type it. The cookie is this browser's own,
+    so the answer tells it nothing about codes other browsers asked for.
+    """
+    nonce = request.cookies.get(email_code.CHALLENGE_COOKIE)
+    usable = bool(nonce) and await SigninCode.find(_usable_code_filter(email, nonce, now)).count() > 0
+    detail, code = (_ALREADY_SENT, CODE_ALREADY_SENT) if usable else (_RECENTLY_SENT, CODE_NOT_USABLE_HERE)
+    return error_response(status.HTTP_429_TOO_MANY_REQUESTS, detail, code, {"Retry-After": str(retry_after)})
+
+
+@router.post("/email/start", response_model=EmailStartResponse, responses={429: {"description": "Sent recently"}})
+async def email_start(
+    body: EmailStartRequest, request: Request, response: Response
+) -> EmailStartResponse | JSONResponse:
     """Send a one-time sign-in code to an address.
 
     The answer is the same whether or not the address has an account. Limits: per client IP
@@ -369,11 +420,7 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
     now = datetime.now(timezone.utc)
     limited = await email_code.address_limit(email, now)
     if limited is not None:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="A code was sent to this address recently. Please wait before asking for another.",
-            headers={"Retry-After": str(limited.retry_after)},
-        )
+        return await _recently_sent(request, email, now, limited.retry_after)
 
     code = email_code.generate_code()
     nonce, challenge_hash = email_code.new_challenge()
@@ -390,11 +437,7 @@ async def email_start(body: EmailStartRequest, request: Request, response: Respo
         await record.insert()
     except DuplicateKeyError:
         # A concurrent request for this address took this minute's slot: the same limit as above.
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="A code was sent to this address recently. Please wait before asking for another.",
-            headers={"Retry-After": "60"},
-        ) from None
+        return await _recently_sent(request, email, now, 60)
 
     try:
         account_today = await email_code.send_code_email(email, code, str(record.id), settings)
@@ -476,14 +519,7 @@ async def email_verify(body: EmailVerifyRequest, request: Request, response: Res
 
     # Count the guess before checking it, atomically, so parallel guesses can't share one count.
     record = await SigninCode.get_pymongo_collection().find_one_and_update(
-        {
-            "email": email,
-            "challenge_hash": email_code.hash_challenge(nonce),
-            "used_at": None,
-            "superseded": False,
-            "expires_at": {"$gt": now},
-            "attempts": {"$lt": email_code.MAX_ATTEMPTS},
-        },
+        _usable_code_filter(email, nonce, now),
         {"$inc": {"attempts": 1}},
         return_document=True,
     )
