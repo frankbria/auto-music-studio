@@ -8,6 +8,7 @@ HTTP client replaced by an in-process double (mirrors ``tests/test_generate.py``
 
 import asyncio
 import io
+import logging
 import os
 import threading
 import time
@@ -113,7 +114,9 @@ class _FakeRunPodClient:
         status_error: Exception | None = None,
         cancel_error: Exception | None = None,
         submit_gate: threading.Event | None = None,
+        timing: dict | None = None,
     ) -> None:
+        self._timing = timing or {}
         self._audio_urls = ["http://runpod/a.wav"] if audio_urls is None else audio_urls
         self._audio = audio
         self._status = status
@@ -138,8 +141,8 @@ class _FakeRunPodClient:
             time.sleep(0.01)
             return {"status": "pending", "audio_urls": [], "error": None}
         if self._status == "failed":
-            return {"status": "failed", "audio_urls": [], "error": self._error or "remote boom"}
-        return {"status": "completed", "audio_urls": list(self._audio_urls), "error": None}
+            return {"status": "failed", "audio_urls": [], "error": self._error or "remote boom", **self._timing}
+        return {"status": "completed", "audio_urls": list(self._audio_urls), "error": None, **self._timing}
 
     def download_audio(self, url: str, timeout: float = 120.0) -> bytes:
         return self._audio
@@ -537,10 +540,49 @@ class TestRemoteRunPod:
         refreshed = await Job.get(job.id)
         assert refreshed.status == JobStatus.COMPLETED
         assert len(refreshed.result["clip_ids"]) == 2
+        assert "runpod" not in refreshed.result  # RunPod sent no timings, so none are stored
         clips = await Clip.find(Clip.user_id == job.user_id).to_list()
         assert len(clips) == 2
         for clip in clips:
             assert storage.download(clip.file_path) == b"RUNPOD-WAV-BYTES"
+
+    async def test_remote_timings_are_stored_and_logged(self, mongo_db, tmp_path, caplog) -> None:
+        remote = _FakeRunPodClient(timing={"delay_ms": 41000, "execution_ms": 23500})
+        proc = _make_processor(_ExplodingClient(), LocalStorage(root_dir=tmp_path), runpod=remote)
+        job = await _enqueue(compute_target="remote")
+
+        with caplog.at_level(logging.INFO, logger="acemusic.api.tasks.processor"):
+            await proc.start()
+            try:
+                assert await _wait_until(lambda: _is_status(job.id, JobStatus.COMPLETED))
+            finally:
+                await proc.stop()
+
+        refreshed = await Job.get(job.id)
+        assert refreshed.result["runpod"] == {"delay_ms": 41000, "execution_ms": 23500}
+        [line] = [r for r in caplog.records if r.getMessage().startswith("RunPod job runpod-job-1")]
+        assert line.fields == {
+            "runpod_job": "runpod-job-1",
+            "job_id": str(job.id),
+            "delay_ms": 41000,
+            "execution_ms": 23500,
+        }
+
+    async def test_a_failed_remote_job_still_logs_its_timings(self, mongo_db, tmp_path, caplog) -> None:
+        # A failed run used GPU time too, so its cost is counted.
+        remote = _FakeRunPodClient(status="failed", error="worker OOM", timing={"delay_ms": 5000, "execution_ms": 900})
+        proc = _make_processor(_ExplodingClient(), LocalStorage(root_dir=tmp_path), runpod=remote)
+        job = await _enqueue(compute_target="remote")
+
+        with caplog.at_level(logging.INFO, logger="acemusic.api.tasks.processor"):
+            await proc.start()
+            try:
+                assert await _wait_until(lambda: _is_status(job.id, JobStatus.FAILED))
+            finally:
+                await proc.stop()
+
+        [line] = [r for r in caplog.records if r.getMessage().startswith("RunPod job runpod-job-1")]
+        assert "failed" in line.getMessage() and line.fields["execution_ms"] == 900
 
     async def test_remote_failure_surfaces_error(self, mongo_db, tmp_path) -> None:
         storage = LocalStorage(root_dir=tmp_path)
