@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import HomePage from "@/app/page"
@@ -61,11 +61,31 @@ describe("home page (#722)", () => {
     expect(table).toHaveTextContent("Lowest paid plan")
     expect(table).toHaveTextContent("24 USD a month")
     expect(table).toHaveTextContent("10 songs a month, 2 versions each")
-    expect(screen.getAllByLabelText("Not compared")).toHaveLength(2)
+    expect(within(table).getAllByLabelText("Not compared")).toHaveLength(2)
     expect(screen.getByText(/Compared on 29 Dec 2026/)).toBeInTheDocument()
     expect(
       screen.getByRole("link", { name: "suno.com/pricing" })
     ).toHaveAttribute("href", "https://suno.com/pricing")
+  })
+
+  it("stacks the comparison into one card per row on phones", () => {
+    render(<HomePage />)
+    const cards = within(screen.getByRole("list", { name: "Comparison" }))
+    const card = cards
+      .getByRole("heading", { level: 3, name: "Lowest paid plan" })
+      .closest("li")!
+    expect(card).toHaveClass("rounded-lg")
+    expect(within(card).getByText("Auto Music Studio")).toBeInTheDocument()
+    expect(card).toHaveTextContent("24 USD a month")
+    expect(card).toHaveTextContent("Suno")
+    expect(screen.getByRole("list", { name: "Comparison" })).toHaveClass(
+      "sm:hidden"
+    )
+    expect(screen.getByRole("table").parentElement).toHaveClass(
+      "hidden",
+      "sm:block"
+    )
+    expect(screen.getByRole("table")).not.toHaveClass("min-w-[34rem]")
   })
 
   it("says how the free credits work, as the plans do", () => {
