@@ -139,16 +139,16 @@ def _shorten_title(text: str) -> str:
 _REFUSAL_STATUSES = frozenset({401, 402, 403, 429})
 
 
-def _submit_failure(job: Job, exc: RunPodError) -> Exception:
+def _submit_failure(job_id: object, exc: RunPodError) -> Exception:
     """What a failed RunPod submit fails the job with. A refusal says song making is temporarily unavailable; a 400
     or 422 is a request this app built wrongly, so it keeps the generic message and is logged loudly; a transport
     failure keeps its own (busy) message."""
     status = exc.status_code
     if status is not None and (status in _REFUSAL_STATUSES or status >= 500):
-        logger.warning("RunPod refused job %s (HTTP %s): failing it as unavailable", job.id, status)
+        logger.warning("RunPod refused job %s (HTTP %s): failing it as unavailable", job_id, status)
         return ComputeRefusedError()
     if status in (400, 422):
-        logger.error("RunPod rejected job %s as a bad request (HTTP %s): a bug in what this app sends", job.id, status)
+        logger.error("RunPod rejected job %s as a bad request (HTTP %s): a bug in what this app sends", job_id, status)
     return exc
 
 
@@ -167,9 +167,10 @@ class RemoteEditClient:
         "reference_audio_path": "reference_audio_url",
     }
 
-    def __init__(self, runpod: RunPodClient, stager: SourceStager) -> None:
+    def __init__(self, runpod: RunPodClient, stager: SourceStager, job_id: object = None) -> None:
         self.runpod = runpod
         self.stager = stager
+        self.job_id = job_id
         self._submitted: list[str] = []
         self._finished: set[str] = set()
         # submit_task runs in a worker thread the job can't stop: a shutdown cancels the awaiting coroutine while the
@@ -188,7 +189,10 @@ class RemoteEditClient:
                 path = kwargs.pop(path_field, None)
                 if path:
                     kwargs[url_field] = self.stager.stage(path)
-            task_id = self.runpod.submit_task(**kwargs)
+            try:
+                task_id = self.runpod.submit_task(**kwargs)
+            except RunPodError as exc:
+                raise _submit_failure(self.job_id, exc) from exc
         finally:
             with self._lock:
                 self._in_flight -= 1
@@ -215,6 +219,9 @@ class RemoteEditClient:
 
     def query_result(self, task_id: str) -> dict[str, Any]:
         return self.runpod.query_result(task_id)
+
+    def live_workers(self) -> int | None:
+        return self.runpod.live_workers()
 
     def download_audio(self, url: str) -> bytes:
         return self.runpod.download_audio(url)
@@ -561,11 +568,15 @@ class JobProcessor:
             raise JobProcessingError("Editing job routed to remote compute but RunPod is not configured")
         if self._source_stager_factory is None:
             raise JobProcessingError("Editing job routed to remote compute but source staging is not configured")
-        client = RemoteEditClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)))
+        client = RemoteEditClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)), job.id)
 
         async def poll(remote: RemoteEditClient, task_id: str) -> dict[str, Any]:
             result = await self._poll_until_complete(
-                remote, task_id, poll_interval=self._runpod_poll_interval, timeout=self._runpod_timeout
+                remote,
+                task_id,
+                poll_interval=self._runpod_poll_interval,
+                timeout=self._runpod_timeout,
+                watch_queue=True,
             )
             remote.finished(task_id)
             return result
@@ -665,7 +676,7 @@ class JobProcessor:
                     await self._cancel_submitted(client, submit)
                     raise
                 except RunPodError as exc:
-                    raise _submit_failure(job, exc) from exc
+                    raise _submit_failure(job.id, exc) from exc
             else:
                 task_id = await asyncio.to_thread(submit_call)
             try:
