@@ -6,7 +6,6 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import {
   FavouriteIcon,
   Flag02Icon,
-  MusicNote01Icon,
   PauseIcon,
   PlayIcon,
   RepeatIcon,
@@ -45,7 +44,7 @@ function RailButton({
   href?: string
 }) {
   const className = cn(
-    "flex flex-col items-center gap-1 rounded-lg p-2 pointer-coarse:min-w-11 text-white/90 transition-colors outline-none hover:bg-white/10 focus-visible:ring-3 focus-visible:ring-white/40",
+    "flex flex-col items-center gap-1 rounded-lg p-2 text-white/90 transition-colors outline-none hover:bg-white/10 focus-visible:ring-3 focus-visible:ring-white/40 pointer-coarse:min-w-11",
     active && "text-primary"
   )
   const inner = (
@@ -140,10 +139,7 @@ export function FeedItemCard({
         className="group relative w-full max-w-md overflow-hidden rounded-2xl bg-gradient-to-b from-muted to-muted-foreground/20 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <span className="absolute inset-0 flex items-center justify-center text-muted-foreground/40">
-          <ClipArtwork
-            clipId={item.id}
-            fallback={<HugeiconsIcon icon={MusicNote01Icon} size={96} aria-hidden />}
-          />
+          <ClipArtwork clipId={item.id} />
         </span>
         {/* Center play/pause affordance; visible when paused or on hover. */}
         <span

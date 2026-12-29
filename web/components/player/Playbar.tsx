@@ -1,5 +1,8 @@
 "use client"
 
+import { useEffect } from "react"
+
+import { usePlayer } from "@/contexts/player-context"
 import { useAudioEngine } from "@/hooks/use-audio-engine"
 import { usePlayerShortcuts } from "@/hooks/use-player-shortcuts"
 
@@ -20,6 +23,11 @@ import { VolumeControl } from "./VolumeControl"
 export function Playbar() {
   useAudioEngine()
   usePlayerShortcuts()
+  // Until something plays the bar has nothing to show, so it stays out of the way and gives its space back.
+  const empty = usePlayer().state.current === null
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-player-empty", empty)
+  }, [empty])
 
   return (
     <>
@@ -32,7 +40,8 @@ export function Playbar() {
           bottom: "var(--tabbar-height)",
         }}
         // z-50 written literally (matching LAYOUT.z.playbar) so Tailwind emits it.
-        className="fixed inset-x-0 z-50 flex items-center gap-4 border-t border-border bg-background/95 px-4 backdrop-blur"
+        data-empty={empty || undefined}
+        className="fixed inset-x-0 z-50 flex items-center gap-4 border-t border-border bg-background/95 px-4 backdrop-blur data-[empty]:hidden"
       >
         {/* Left: song info */}
         <div className="hidden w-[22%] min-w-0 sm:block">
