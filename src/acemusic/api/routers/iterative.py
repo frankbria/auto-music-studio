@@ -35,7 +35,7 @@ from acemusic.constants import DURATION_MAX, LYRICS_MAX_LENGTH, PROMPT_MAX_LENGT
 from acemusic.song_structure import plan_sections
 from acemusic.utils import parse_time_string
 
-from ..auth.dependencies import CurrentUser, get_current_user, get_settings
+from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_tier_capability
 from ..models import Clip
 from ..services import (
     clips as clip_service,
@@ -46,8 +46,10 @@ from ..services import (
     users as user_service,
 )
 from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError
+from ..services.tiers import Capability
 from ..settings import ApiSettings
 from ._validators import require_editing_tools, require_voice_model
+from .models import PRO_ONLY_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +323,13 @@ def _check_range(start_ms: int, end_ms: int, duration_ms: int, start: str, end: 
         raise _unprocessable(f"end ({end}) exceeds clip duration ({clip.duration:.1f}s).")
 
 
+async def _require_model_tier(settings: ApiSettings, compute_target: ComputeTarget, user_id: str) -> None:
+    """On RunPod an edit runs on the endpoint's primary model; when that is a Pro-only (XL) model, the plan rule #807
+    applies to edits as to songs: 403 for a Free account, before charging."""
+    if compute_target == ComputeTarget.REMOTE and settings.runpod_primary_model in PRO_ONLY_MODELS:
+        await require_tier_capability(user_id, Capability.XL_MODELS)
+
+
 async def _resolve_edit_target(settings: ApiSettings, *, voice: bool) -> ComputeTarget:
     """Where an editing job runs, decided before charging (as ``POST /generate`` does), so a 503 costs nothing.
 
@@ -370,6 +379,7 @@ async def _enqueue_generation(
         params = {**params, "moderation_flags": moderation_flags}
 
     compute_target = await _resolve_edit_target(settings, voice=bool(params.get("voice_model_id")))
+    await _require_model_tier(settings, compute_target, user_id)
     job = await credits_service.charge_and_create(
         user_id=user.id,
         cost=cost,

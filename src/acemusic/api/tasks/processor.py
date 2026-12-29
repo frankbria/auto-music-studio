@@ -20,6 +20,7 @@ import asyncio
 import io
 import logging
 import re
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import timedelta
@@ -153,15 +154,46 @@ class RemoteEditClient:
         self.stager = stager
         self._submitted: list[str] = []
         self._finished: set[str] = set()
+        # submit_task runs in a worker thread the job can't stop: a shutdown cancels the awaiting coroutine while the
+        # submit carries on. ``close`` waits for it, and a submit that returns after ``close`` cancels its own task.
+        self._lock = threading.Condition()
+        self._in_flight = 0
+        self._closed = False
 
     def submit_task(self, **kwargs: Any) -> str:
-        for path_field, url_field in self._LINKS.items():
-            path = kwargs.pop(path_field, None)
-            if path:
-                kwargs[url_field] = self.stager.stage(path)
-        task_id = self.runpod.submit_task(**kwargs)
-        self._submitted.append(task_id)
+        with self._lock:
+            if self._closed:
+                raise JobProcessingError("The editing job stopped before its task was sent")
+            self._in_flight += 1
+        try:
+            for path_field, url_field in self._LINKS.items():
+                path = kwargs.pop(path_field, None)
+                if path:
+                    kwargs[url_field] = self.stager.stage(path)
+            task_id = self.runpod.submit_task(**kwargs)
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+                self._lock.notify_all()
+        with self._lock:
+            self._submitted.append(task_id)
+            late = self._closed
+            if late:
+                self._finished.add(task_id)  # cancelled here, so the job's clean-up doesn't cancel it again
+        if late:
+            # The job stopped while this submit was in flight: nobody will watch the task, so it must not run.
+            try:
+                self.runpod.cancel(task_id)
+                logger.info("Cancelled RunPod job %s, sent after its editing job had stopped", task_id)
+            except Exception:
+                logger.exception("Could not cancel RunPod job %s: it may still run and use GPU time", task_id)
         return task_id
+
+    def close(self, timeout: float) -> bool:
+        """Refuse new submits and wait up to ``timeout`` for one in flight; False if one is still running."""
+        with self._lock:
+            self._closed = True
+            return self._lock.wait_for(lambda: self._in_flight == 0, timeout)
 
     def query_result(self, task_id: str) -> dict[str, Any]:
         return self.runpod.query_result(task_id)
@@ -512,8 +544,15 @@ class JobProcessor:
         try:
             return await iterative_handler(job, storage=self._storage_factory(), client=client, poll=poll)
         finally:
-            # A task given up on (timeout, error, shutdown) may still be queued at RunPod: cancel it, or it can start
-            # later and spend GPU time on a job already failed and refunded. Then remove the staged sources.
+            # A submit still in flight (a shutdown cancels the wait, not the thread) is let finish first, so its task
+            # is known and cancelled rather than left running with its source deleted; one that outlasts the grace
+            # cancels itself when it returns. A task given up on (timeout, error, shutdown) may still be queued at
+            # RunPod: cancel it, or it can start later and spend GPU time on a job already failed and refunded. Then
+            # remove the staged sources.
+            if not await asyncio.to_thread(client.close, _SUBMIT_GRACE_SECONDS):
+                logger.error(
+                    "A RunPod submit for job %s outlasted the grace; it cancels its task when it returns", job.id
+                )
             for task_id in client.unfinished():
                 await self._cancel_remote(client.runpod, task_id)
             await asyncio.to_thread(client.stager.cleanup)
