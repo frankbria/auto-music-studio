@@ -96,8 +96,7 @@ def _throwaway_domains() -> frozenset[str]:
 
 
 #: Email relay services: each gives its user unlimited addresses that all reach one inbox. Such an address can sign up
-#: and buy, but gets no free credits. Apple's Hide My Email (privaterelay.appleid.com) is left out on purpose: real
-#: people use it for their main sign-ups, one address per site.
+#: and buy, but gets no free credits.
 RELAY_DOMAINS = frozenset(
     {
         "simplelogin.com",
@@ -117,6 +116,7 @@ RELAY_DOMAINS = frozenset(
         "anonaddy.me",
         "addy.io",
         "33mail.com",
+        "privaterelay.appleid.com",
     }
 )
 

@@ -69,13 +69,21 @@ class TestThrowaway:
 
 class TestRelay:
     @pytest.mark.parametrize(
-        "email", ["a1b2@simplelogin.com", "x.y@aleeas.com", "abc123@mozmail.com", "me@duck.com", "q@user.anonaddy.com"]
+        "email",
+        [
+            "a1b2@simplelogin.com",
+            "x.y@aleeas.com",
+            "abc123@mozmail.com",
+            "me@duck.com",
+            "q@user.anonaddy.com",
+            "abc123@privaterelay.appleid.com",
+        ],
     )
     def test_relay_services_are_relays(self, email):
         assert free_credits.is_relay(email)
 
-    @pytest.mark.parametrize("email", ["me@privaterelay.appleid.com", "me@gmail.com", "me@proton.me"])
-    def test_apple_hide_my_email_and_ordinary_providers_are_not(self, email):
+    @pytest.mark.parametrize("email", ["me@gmail.com", "me@proton.me", "me@icloud.com"])
+    def test_ordinary_providers_are_not(self, email):
         assert not free_credits.is_relay(email)
 
 
