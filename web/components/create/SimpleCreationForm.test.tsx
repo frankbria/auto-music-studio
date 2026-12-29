@@ -85,6 +85,16 @@ describe("SimpleCreationForm", () => {
     expect(screen.queryByText(/Describe the song, or add lyrics/)).toBeNull()
   })
 
+  it("starts with a prompt carried in from the home page, ready to create", () => {
+    render(
+      <SimpleCreationForm initialDescription="rainy lo-fi with soft piano" />
+    )
+    expect(screen.getByLabelText("Song description")).toHaveValue(
+      "rainy lo-fi with soft piano"
+    )
+    expect(screen.getByRole("button", { name: /^create$/i })).toBeEnabled()
+  })
+
   it("fills the box from an example, ready to edit and create (#811)", async () => {
     const user = userEvent.setup()
     render(<SimpleCreationForm />)

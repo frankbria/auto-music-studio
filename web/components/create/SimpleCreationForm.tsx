@@ -39,8 +39,11 @@ const MISSING_TEXT = "Describe the song, or add lyrics, to create it."
 export function SimpleCreationForm({
   onGenerated,
   initialInspiration,
+  initialDescription,
 }: {
   onGenerated?: () => void
+  /** A prompt carried in from the home page (`/create?prompt=`). */
+  initialDescription?: string
   /** Pre-attached inspiration (US-20.3 "Use as Inspiration" deep link → chip). */
   initialInspiration?: InspirationSelection
 } = {}) {
@@ -49,7 +52,7 @@ export function SimpleCreationForm({
   const { models, selectedModel, isLoading: modelLoading } = useModelSelection()
   const generation = useGeneration({ onComplete: onGenerated })
 
-  const [description, setDescription] = useState("")
+  const [description, setDescription] = useState(initialDescription ?? "")
   const descriptionRef = useRef<HTMLTextAreaElement>(null)
   const [instrumental, setInstrumental] = useState(false)
   const [lyrics, setLyrics] = useState("")
