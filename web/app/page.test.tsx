@@ -29,6 +29,39 @@ describe("home page (#722)", () => {
     expect(screen.getByText("featured songs")).toBeInTheDocument() // #802
   })
 
+  it("carries a link's ad tags on to Create, and nothing else", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/?utm_source=tiktok&utm_medium=paid&ref=x"
+    )
+    try {
+      render(<HomePage />)
+      const form = screen.getByLabelText("Describe your song").closest("form")!
+      const hidden = Array.from(
+        form.querySelectorAll<HTMLInputElement>('input[type="hidden"]')
+      ).map((i) => [i.name, i.value])
+      expect(hidden).toEqual([
+        ["utm_source", "tiktok"],
+        ["utm_medium", "paid"],
+      ])
+      expect(
+        screen.getAllByRole("link", { name: "Make a song free" })[0]
+      ).toHaveAttribute("href", "/create?utm_source=tiktok&utm_medium=paid")
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
+  })
+
+  it("adds no fields when the visitor came without ad tags", () => {
+    render(<HomePage />)
+    const form = screen.getByLabelText("Describe your song").closest("form")!
+    expect(form.querySelectorAll('input[type="hidden"]')).toHaveLength(0)
+    expect(
+      screen.getAllByRole("link", { name: "Make a song free" })[0]
+    ).toHaveAttribute("href", "/create")
+  })
+
   it("keeps Explore, Pricing and the legal pages one tap away", () => {
     render(<HomePage />)
     expect(screen.getByRole("link", { name: "Explore music" })).toHaveAttribute(

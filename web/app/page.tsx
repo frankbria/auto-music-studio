@@ -1,6 +1,7 @@
 import Link from "next/link"
 
 import { FeaturedSongs } from "@/components/explore/FeaturedSongs"
+import { AdTagFields, AdTagLink } from "@/components/home/AdTags"
 import { SignInLink } from "@/components/layout/SignInLink"
 import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Badge } from "@/components/ui/badge"
@@ -195,6 +196,7 @@ export default function HomePage() {
               placeholder="A rainy-day lo-fi beat with soft piano"
               className="min-h-11 flex-1 rounded-md bg-transparent px-3 text-base text-white placeholder:text-white/50 focus:ring-[3px] focus:ring-white/40 focus:outline-none"
             />
+            <AdTagFields />
             <Button type="submit" size="lg" className="min-h-11">
               Make a song free
             </Button>
@@ -353,7 +355,7 @@ export default function HomePage() {
           </p>
           <div className="flex flex-wrap gap-3">
             <Button asChild size="lg">
-              <Link href="/create">Make a song free</Link>
+              <AdTagLink href="/create">Make a song free</AdTagLink>
             </Button>
             <Button asChild size="lg" variant="outline">
               <Link href="/pricing">See plans and prices</Link>
