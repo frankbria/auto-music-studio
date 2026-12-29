@@ -57,6 +57,9 @@ KEY_NAME = "RUNPOD_BILLING_API_KEY"
 DEFAULT_KEYS_FILE = Path.home() / ".config" / "auto-music-studio" / "runpod-setup.env"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ams-spend-alert" / "state.json"
 DEFAULT_DESTINATION = "advisor-lead@kernel"
+#: Who the rows say they come from. Cron runs outside any seat, where ``rig queue create`` refuses a row with no source;
+#: inside a seat, the seat's own identity takes precedence over this.
+DEFAULT_SOURCE = "runpod-spend-alert@auto-music-studio"
 BILLING_URL = "https://api.runpod.io/v2/billing"
 CONSOLE_URL = "https://console.runpod.io/user/billing"
 TIMEOUT_SECONDS = 30
@@ -394,7 +397,19 @@ def file_row(rig: str, destination: str, summary: str, body: str, run: Runner = 
         body_path = handle.name
     try:
         result = run(
-            [rig, "queue", "create", "--destination", destination, "--summary", summary, "--body-file", body_path]
+            [
+                rig,
+                "queue",
+                "create",
+                "--source",
+                DEFAULT_SOURCE,
+                "--destination",
+                destination,
+                "--summary",
+                summary,
+                "--body-file",
+                body_path,
+            ]
         )
     finally:
         os.unlink(body_path)

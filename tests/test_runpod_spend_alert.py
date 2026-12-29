@@ -371,3 +371,19 @@ class TestNoSilentDeath:
 
         code, _ = _run(tmp_path, WED, fetch, rig=_Rig(returncode=1))
         assert code == 2
+
+
+class TestOutsideASeat:
+    def test_rows_name_their_source_so_cron_can_file_them(self, tmp_path) -> None:
+        # Outside a seat (cron), rig queue create refuses a row without --source.
+        commands = []
+
+        class _Recording(_Rig):
+            def __call__(self, command):
+                commands.append(command)
+                return super().__call__(command)
+
+        _run(tmp_path, WED, _Fetch({"2026-12-15": 0.50}), rig=_Recording())
+        assert commands
+        for command in commands:
+            assert command[command.index("--source") + 1] == "runpod-spend-alert@auto-music-studio"
