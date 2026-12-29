@@ -472,6 +472,26 @@ class TestHandler:
         assert await Clip.find(Clip.user_id == user.id).count() == 1
         assert await _balance(user) == 7.0  # paid 6, the undelivered song's 3 refunded
 
+    async def test_a_shutdown_mid_request_stores_nothing(self, mongo_db, storage):
+        import asyncio
+
+        user, job = await _ace_job("ace-shutdown@example.com", versions=2, cost=6.0)
+
+        class _StoppedOnSecond(_FakeAce):
+            def get_task(self, task_id):
+                if task_id == "t_2":
+                    raise asyncio.CancelledError  # the worker is stopped while the second song is polled
+                return super().get_task(task_id)
+
+        with pytest.raises(asyncio.CancelledError):
+            await _processor(_StoppedOnSecond(), storage)._handle_generate(job)
+
+        # The first song was stored, then rolled back: the requeued job collects both from its saved task ids.
+        assert await Clip.find(Clip.user_id == user.id).count() == 0
+        saved = await Job.get(job.id)
+        assert saved.kept_credits == 0.0
+        assert saved.provider_task_ids == ["t_1", "t_2"]
+
     async def test_a_timeout_is_refunded_and_logged_for_collection(self, mongo_db, storage, caplog):
         user, job = await _ace_job("ace-timeout@example.com")
         await _processor(_FakeAce(outcome="running"), storage, ace_music_timeout=0.05)._process_job(job)
