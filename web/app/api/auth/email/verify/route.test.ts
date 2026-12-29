@@ -37,6 +37,48 @@ function backend(status: number, body: unknown) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe("email verify route", () => {
+  it("forwards the free-credit mark and sets it for as long as the backend says", async () => {
+    const fetchMock = backend(200, {
+      access_token: "a",
+      refresh_token: "r",
+      expires_in: 900,
+      free_credits_browser_mark: 86400,
+    })
+    // A mark with a minute left: the backend sees it, and the new, longer one replaces it.
+    const soon = Math.floor(Date.now() / 1000) + 60
+    const res = await POST(
+      request(
+        { email: "a@example.com", code: "1" },
+        {
+          cookie: `${EMAIL_CHALLENGE_COOKIE}=nonce-1; ams_free_claimed=${soon}`,
+        }
+      )
+    )
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect((init.headers as Record<string, string>).cookie).toBe(
+      `${EMAIL_CHALLENGE_COOKIE}=nonce-1; ams_free_claimed=1`
+    )
+    const setCookie = res.headers.get("set-cookie") ?? ""
+    expect(setCookie).toMatch(
+      /ams_free_claimed=\d+; Path=\/api\/auth; Expires=[^;]+; Max-Age=86400; HttpOnly/
+    )
+    expect(await res.json()).toEqual({ access_token: "a", expires_in: 900 })
+  })
+
+  it("sets no mark when the backend gives none", async () => {
+    backend(200, {
+      access_token: "a",
+      refresh_token: "r",
+      expires_in: 900,
+      free_credits_browser_mark: null,
+    })
+    const res = await POST(request({ email: "a@example.com", code: "1" }))
+    expect(res.headers.get("set-cookie") ?? "").not.toContain(
+      "ams_free_claimed"
+    )
+  })
+
   it("forwards the challenge and IP, keeps the session, and drops the spent challenge", async () => {
     const fetchMock = backend(200, {
       access_token: "a",
