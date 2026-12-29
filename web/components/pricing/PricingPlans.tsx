@@ -1,8 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
-import Link from "next/link"
 
+import { AdTagLink } from "@/components/home/AdTags"
 import {
   FREE_MONTHLY_CREDITS,
   IntervalToggle,
@@ -65,7 +65,7 @@ export function PricingPlans() {
           features={FREE_FEATURES}
           action={
             <Button asChild variant="outline">
-              <Link href="/create">Start free</Link>
+              <AdTagLink href="/create">Start free</AdTagLink>
             </Button>
           }
         />
@@ -88,9 +88,9 @@ export function PricingPlans() {
               !salesPaused &&
               plan.available[activeInterval] && (
                 <Button asChild>
-                  <Link href={`${UPGRADE_URL}?interval=${activeInterval}`}>
+                  <AdTagLink href={`${UPGRADE_URL}?interval=${activeInterval}`}>
                     Get {TIER_LABELS[plan.plan]}
-                  </Link>
+                  </AdTagLink>
                 </Button>
               )
             }

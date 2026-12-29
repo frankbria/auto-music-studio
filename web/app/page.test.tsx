@@ -57,6 +57,13 @@ describe("home page (#722)", () => {
       expect(
         screen.getAllByRole("link", { name: "Make a song free" })[0]
       ).toHaveAttribute("href", "/create?utm_source=tiktok&utm_medium=paid")
+      // A visitor who looks around first keeps them too: Pricing and Explore carry them on.
+      expect(
+        screen.getByRole("link", { name: "See plans and prices" })
+      ).toHaveAttribute("href", "/pricing?utm_source=tiktok&utm_medium=paid")
+      expect(
+        screen.getByRole("link", { name: "Explore music" })
+      ).toHaveAttribute("href", "/explore?utm_source=tiktok&utm_medium=paid")
     } finally {
       window.history.replaceState(null, "", "/")
     }
