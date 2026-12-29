@@ -29,6 +29,15 @@ describe("home page (#722)", () => {
     expect(screen.getByText("featured songs")).toBeInTheDocument() // #802
   })
 
+  it("says under the prompt that the free songs renew while the account is used", () => {
+    render(<HomePage />)
+    expect(
+      screen.getByText(
+        "Free to start, no card. 10 songs a month while you keep using it, 2 versions each."
+      )
+    ).toBeInTheDocument()
+  })
+
   it("carries a link's ad tags on to Create, and nothing else", () => {
     window.history.replaceState(
       null,

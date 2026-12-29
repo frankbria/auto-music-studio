@@ -203,7 +203,8 @@ export default function HomePage() {
             </Button>
           </form>
           <p className="text-sm text-white/70">
-            Free to start, no card. 10 songs a month, 2 versions each.
+            Free to start, no card. 10 songs a month while you keep using it, 2
+            versions each.
           </p>
         </div>
       </section>
