@@ -324,9 +324,9 @@ class TestStart:
         async with _client(app, ip="198.51.100.9") as other:
             blocked = await _start(other)
             assert blocked.status_code == 429
-            assert blocked.json()["code"] == "rate_limited"
+            assert blocked.json()["code"] == "code_not_usable_here"
             other.cookies.set(email_code.CHALLENGE_COOKIE, "someone-elses-nonce")
-            assert (await _start(other)).json()["code"] == "rate_limited"
+            assert (await _start(other)).json()["code"] == "code_not_usable_here"
 
     async def test_too_soon_after_this_browsers_code_was_used_is_a_plain_wait(self, client, outbox):
         assert (await _start(client)).status_code == 200
@@ -334,7 +334,7 @@ class TestStart:
         verified = await client.post(VERIFY, json={"email": "musician@example.com", "code": outbox[-1]["code"]})
         assert verified.status_code == 200
         client.cookies.set(email_code.CHALLENGE_COOKIE, nonce)  # the same cookie, its code now spent
-        assert (await _start(client)).json()["code"] == "rate_limited"
+        assert (await _start(client)).json()["code"] == "code_not_usable_here"
 
     async def test_ten_codes_a_day_per_address(self, client, outbox):
         old = datetime.now(timezone.utc) - timedelta(hours=2)
@@ -356,6 +356,7 @@ class TestStart:
             assert (await _start(client, f"user{i}@example.com")).status_code == 200
         blocked = await _start(client, "user10@example.com")
         assert blocked.status_code == 429
+        assert blocked.json()["code"] == "rate_limited"  # not a claim about any code
         assert len(outbox) == 10
 
     async def test_concurrent_requests_send_one_code(self, app, outbox):

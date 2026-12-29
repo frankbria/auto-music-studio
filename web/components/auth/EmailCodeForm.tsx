@@ -10,12 +10,19 @@ import { Label } from "@/components/ui/label"
 
 type Step = "email" | "code"
 
-/** What asking for a code came to. `alreadySent`: this browser holds a code it can still use (the API's 429 code). */
+/**
+ * What asking for a code came to. On "sent too recently" the API says which case it is: this browser holds a code it
+ * can still use (`already_sent`), or it holds none (`not_usable_here`). Any other refusal (`other`) says nothing about
+ * this browser's code, so the form claims nothing about it.
+ */
 type SendResult =
-  { ok: true } | { ok: false; alreadySent: boolean; waitSeconds: number | null }
+  | { ok: true }
+  | { ok: false; reason: "already_sent" | "not_usable_here" | "other" }
 
-/** The API's answer when this browser already holds a usable code for the address. */
-const CODE_ALREADY_SENT = "code_already_sent"
+const REASON_FOR_CODE: Record<string, "already_sent" | "not_usable_here"> = {
+  code_already_sent: "already_sent",
+  code_not_usable_here: "not_usable_here",
+}
 
 function retryAfterSeconds(res: Response): number {
   const seconds = Number.parseInt(res.headers.get("retry-after") ?? "", 10)
@@ -101,20 +108,26 @@ export function EmailCodeForm({
         return { ok: true }
       }
       if (res.status === 429) {
-        const waitSeconds = retryAfterSeconds(res)
-        const body = (await res.json().catch(() => ({}))) as { code?: unknown }
-        wait.start(waitSeconds)
-        return {
-          ok: false,
-          alreadySent: body.code === CODE_ALREADY_SENT,
-          waitSeconds,
+        const body = (await res.json().catch(() => ({}))) as {
+          code?: unknown
+          detail?: unknown
         }
+        wait.start(retryAfterSeconds(res))
+        const known =
+          typeof body.code === "string" ? REASON_FOR_CODE[body.code] : undefined
+        if (known) return { ok: false, reason: known }
+        setError(
+          typeof body.detail === "string" && body.detail
+            ? body.detail
+            : "Too many requests. Please wait, then try again."
+        )
+        return { ok: false, reason: "other" }
       }
       setError(await reason(res, "We couldn't send a code. Please try again."))
-      return { ok: false, alreadySent: false, waitSeconds: null }
+      return { ok: false, reason: "other" }
     } catch {
       setError("We couldn't send a code. Please try again.")
-      return { ok: false, alreadySent: false, waitSeconds: null }
+      return { ok: false, reason: "other" }
     } finally {
       setBusy(false)
     }
@@ -123,11 +136,11 @@ export function EmailCodeForm({
   async function handleEmail(event: FormEvent) {
     event.preventDefault()
     const result = await sendCode()
-    if (result.ok || result.alreadySent) {
+    if (result.ok || result.reason === "already_sent") {
       setAlreadySent(!result.ok)
       setCode("")
       setStep("code")
-    } else if (result.waitSeconds !== null) {
+    } else if (result.reason === "not_usable_here") {
       setError(
         "A code was sent to this address recently, maybe from another browser or device. A code only works in the browser that asked for it."
       )
@@ -140,7 +153,7 @@ export function EmailCodeForm({
       setAlreadySent(false)
       setCode("")
       setNotice("We sent a new code. Only the newest one works.")
-    } else if (result.waitSeconds !== null && !result.alreadySent) {
+    } else if (result.reason === "not_usable_here") {
       setError(
         "This browser's code no longer works. Wait, then ask for a new one."
       )

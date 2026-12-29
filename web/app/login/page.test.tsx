@@ -197,7 +197,7 @@ describe("LoginPage", () => {
           status: 429,
           body: {
             detail: "A code was sent to this address recently.",
-            code: "rate_limited",
+            code: "code_not_usable_here",
           },
           headers: { "retry-after": "45" },
         },
@@ -258,6 +258,37 @@ describe("LoginPage", () => {
         body: { email: "a@example.com", code: "123456" },
       })
       await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/create"))
+    })
+
+    it("keeps the code box and claims nothing about the code on a network limit", async () => {
+      stubEmail([
+        sent,
+        {
+          status: 429,
+          body: {
+            detail:
+              "Too many sign-in emails from this network. Try again later.",
+            code: "rate_limited",
+          },
+          headers: { "retry-after": "300" },
+        },
+      ])
+      const user = userEvent.setup()
+      renderLogin()
+
+      await askForCode(user)
+      await user.click(
+        await screen.findByRole("button", { name: "Send a new code" })
+      )
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Too many sign-in emails from this network."
+      )
+      expect(screen.queryByText(/no longer works/)).toBeNull()
+      expect(screen.getByLabelText("Code")).toBeInTheDocument()
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "You can ask for a new code in 5 minutes."
+      )
     })
 
     it("offers a new code once the wait is over", async () => {

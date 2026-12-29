@@ -341,6 +341,10 @@ _BAD_CODE = "That code is wrong or has expired. Check it, or ask for a new one."
 
 #: The ``code`` of a 429 from :func:`email_start` when this browser already holds a code it can still use.
 CODE_ALREADY_SENT = "code_already_sent"
+#: The ``code`` of a 429 from :func:`email_start` when the address was sent a code recently but this browser holds no
+#: usable one (it was asked for elsewhere, or this browser's was used, retired or expired). The per-network limits
+#: answer plain ``rate_limited``.
+CODE_NOT_USABLE_HERE = "code_not_usable_here"
 _RECENTLY_SENT = "A code was sent to this address recently. Please wait before asking for another."
 _ALREADY_SENT = "We already sent a code to this address. Enter it below, or wait to ask for a new one."
 
@@ -366,7 +370,7 @@ async def _recently_sent(request: Request, email: str, now: datetime, retry_afte
     """
     nonce = request.cookies.get(email_code.CHALLENGE_COOKIE)
     usable = bool(nonce) and await SigninCode.find(_usable_code_filter(email, nonce, now)).count() > 0
-    detail, code = (_ALREADY_SENT, CODE_ALREADY_SENT) if usable else (_RECENTLY_SENT, "rate_limited")
+    detail, code = (_ALREADY_SENT, CODE_ALREADY_SENT) if usable else (_RECENTLY_SENT, CODE_NOT_USABLE_HERE)
     return error_response(status.HTTP_429_TOO_MANY_REQUESTS, detail, code, {"Retry-After": str(retry_after)})
 
 
