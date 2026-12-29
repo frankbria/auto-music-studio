@@ -47,7 +47,11 @@ describe("callback route", () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ access_token: "a", refresh_token: "r", expires_in: 900 }),
+      json: async () => ({
+        access_token: "a",
+        refresh_token: "r",
+        expires_in: 900,
+      }),
     }))
     vi.stubGlobal("fetch", fetchMock)
     const req = new NextRequest(
@@ -67,6 +71,30 @@ describe("callback route", () => {
     expect((init.headers as Record<string, string>)["x-forwarded-for"]).toBe(
       "198.51.100.9"
     )
+  })
+
+  it("sends on a well-formed signup source and drops anything else", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        access_token: "a",
+        refresh_token: "r",
+        expires_in: 900,
+      }),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    await POST(request({ code: "c", state: "s", source: "tiktok|paid" }), ctx)
+    await POST(request({ code: "c", state: "s", source: "<b>" }), ctx)
+
+    const bodies = fetchMock.mock.calls.map((call) =>
+      JSON.parse((call as unknown as [string, RequestInit])[1].body as string)
+    )
+    expect(bodies).toEqual([
+      { code: "c", state: "s", source: "tiktok|paid" },
+      { code: "c", state: "s" },
+    ])
   })
 
   it("400s for an unknown provider without calling the backend", async () => {

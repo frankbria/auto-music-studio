@@ -1,22 +1,20 @@
 """Which links bring the people who sign up: first-party, for the owner's own report.
 
-The web app keeps the source, medium and campaign of the first link that names one (its ``utm_`` query values) in
-the first-party cookie :data:`COOKIE` for 30 days. A new account records it as ``User.signup_source``; an existing
-account is never changed. Nothing here goes to an advertiser or any other party.
+Nothing is stored in the browser before sign-up. The ``utm_`` tags of the link a visitor arrived by ride in the URL,
+and in the return path sign-in already carries, to the sign-in request, which sends them as ``source``
+(``source|medium|campaign``). A new account records them as ``User.signup_source``; an existing account is never
+changed. Nothing here goes to an advertiser or any other party.
 
-The cookie is written by the browser, so its values are only accepted when each is short and plain.
+The value comes from the browser, so it is only accepted when each part is short and plain.
 """
 
 import re
 from datetime import timedelta
 
-from fastapi import Request
 from pydantic import BaseModel
 
 from ..models import BillingEvent, Job, SignupSource, User
 from ..models.common import utcnow
-
-COOKIE = "ams_src"
 
 _VALUE = re.compile(r"^[a-z0-9._-]{1,64}$")
 #: The report's label for accounts that arrived with no named source.
@@ -24,7 +22,7 @@ DIRECT = "direct"
 
 
 def parse(raw: str | None) -> SignupSource | None:
-    """The source a cookie value names (``source|medium|campaign``, the last two optional), or None if it isn't one."""
+    """The source a value names (``source|medium|campaign``, the last two optional), or None if it isn't one."""
     if not raw or len(raw) > 200:
         return None
     parts = raw.split("|")
@@ -37,10 +35,6 @@ def parse(raw: str | None) -> SignupSource | None:
         if extra and not _VALUE.match(extra):
             return None
     return SignupSource(source=source, medium=medium or None, campaign=campaign or None)
-
-
-def from_request(request: Request) -> SignupSource | None:
-    return parse(request.cookies.get(COOKIE))
 
 
 class SourceRow(BaseModel):

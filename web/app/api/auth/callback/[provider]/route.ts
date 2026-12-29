@@ -8,8 +8,6 @@ import {
   clearStateCookies,
   collectStateCookies,
   cookieOptions,
-  joinCookies,
-  signupSourceCookie,
 } from "@/lib/auth-server"
 import {
   bodyTooLarge,
@@ -17,6 +15,7 @@ import {
   parseJsonObject,
   readBodyCapped,
 } from "@/lib/proxy-fetch"
+import { isSourceValue } from "@/lib/signup-source"
 
 // Finish an OAuth flow: forward the state cookie + code to the backend, then
 // keep the refresh token in an httpOnly cookie and hand the access token back.
@@ -30,9 +29,10 @@ export async function POST(
   }
   const raw = await readBodyCapped(request)
   if (raw === null) return bodyTooLarge()
-  const { code, state } = parseJsonObject(raw) as {
+  const { code, state, source } = parseJsonObject(raw) as {
     code?: string
     state?: string
+    source?: unknown
   }
   if (!code || !state) {
     return NextResponse.json(
@@ -41,10 +41,7 @@ export async function POST(
     )
   }
 
-  const cookieHeader = joinCookies(
-    collectStateCookies(request),
-    signupSourceCookie(request)
-  )
+  const cookieHeader = collectStateCookies(request)
   const res = await fetch(`${BACKEND_URL}/api/v1/auth/callback/${provider}`, {
     method: "POST",
     headers: {
@@ -53,7 +50,11 @@ export async function POST(
       // The backend counts new accounts per visitor IP (free-credit rules).
       ...clientIpHeaders(request),
     },
-    body: JSON.stringify({ code, state }),
+    body: JSON.stringify({
+      code,
+      state,
+      ...(isSourceValue(source) ? { source } : {}),
+    }),
   })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) return NextResponse.json(body, { status: res.status })

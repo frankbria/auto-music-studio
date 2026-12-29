@@ -93,6 +93,8 @@ class LoginResponse(BaseModel):
 class CallbackRequest(BaseModel):
     code: str
     state: str
+    #: The ad tags of the link that brought this browser, if any (``services/signup_source``).
+    source: str | None = Field(default=None, max_length=200)
 
 
 class RefreshRequest(BaseModel):
@@ -111,6 +113,8 @@ class EmailStartResponse(BaseModel):
 class EmailVerifyRequest(BaseModel):
     email: EmailStr
     code: str = Field(min_length=1, max_length=20)
+    #: As on :class:`CallbackRequest`.
+    source: str | None = Field(default=None, max_length=200)
 
 
 class LogoutRequest(BaseModel):
@@ -291,7 +295,7 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
             # permission move together if either is ever changed.
             email_verified=info.email_verified,
             signup_rules=free_credits.rules_for(request, settings),
-            source=signup_source.from_request(request),
+            source=signup_source.parse(body.source),
         )
     except EmailAlreadyRegisteredError as exc:
         # Unreachable from here while the 403 gate above stands, and kept deliberately:
@@ -508,7 +512,7 @@ async def email_verify(body: EmailVerifyRequest, request: Request, response: Res
 
     response.delete_cookie(email_code.CHALLENGE_COOKIE, path=_state_cookie_path(request))
     user = await user_service.get_or_create_email_user(
-        email, signup_rules=free_credits.rules_for(request, settings), source=signup_source.from_request(request)
+        email, signup_rules=free_credits.rules_for(request, settings), source=signup_source.parse(body.source)
     )
     return await _complete_sign_in(user, settings)
 

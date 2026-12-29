@@ -25,9 +25,12 @@ async function reason(res: Response, fallback: string): Promise<string> {
 export function EmailCodeForm({
   disabled = false,
   onSignedIn,
+  source = null,
 }: {
   disabled?: boolean
   onSignedIn: () => void
+  /** The ad tags of the link that brought this browser (lib/signup-source), recorded on a new account. */
+  source?: string | null
 }) {
   const [step, setStep] = useState<Step>("email")
   const [email, setEmail] = useState("")
@@ -85,7 +88,11 @@ export function EmailCodeForm({
       const res = await fetch("/api/auth/email/verify", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), code }),
+        body: JSON.stringify({
+          email: email.trim(),
+          code,
+          ...(source ? { source } : {}),
+        }),
       })
       if (!res.ok) {
         setError(

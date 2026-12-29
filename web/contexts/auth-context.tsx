@@ -38,10 +38,12 @@ type AuthContextValue = {
   /** Begin an OAuth flow; redirects the browser to the provider on success. */
   login: (provider: string) => Promise<void>
   /** Exchange an OAuth callback's code/state for a session. */
+  /** `source`: the ad tags of the link that brought this browser (lib/signup-source), recorded on a new account. */
   completeLogin: (
     provider: string,
     code: string,
-    state: string
+    state: string,
+    source?: string | null
   ) => Promise<void>
   logout: () => Promise<void>
 }
@@ -167,11 +169,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const completeLogin = useCallback(
-    async (provider: string, code: string, state: string) => {
+    async (
+      provider: string,
+      code: string,
+      state: string,
+      source?: string | null
+    ) => {
       const res = await fetch(`/api/auth/callback/${provider}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, state }),
+        body: JSON.stringify({ code, state, ...(source ? { source } : {}) }),
       })
       if (!res.ok) {
         const { detail } = await res.json().catch(() => ({}))

@@ -11,8 +11,6 @@ import {
   REFRESH_MAX_AGE,
   accessCookieOptions,
   cookieOptions,
-  joinCookies,
-  signupSourceCookie,
 } from "@/lib/auth-server"
 import {
   bodyTooLarge,
@@ -21,13 +19,14 @@ import {
   parseJsonObject,
   readBodyCapped,
 } from "@/lib/proxy-fetch"
+import { isSourceValue } from "@/lib/signup-source"
 
 // Check an emailed sign-in code in the browser that asked for it: forward the challenge cookie, the
 // visitor's IP and the code to the backend, then keep the session the same way the OAuth callback does.
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const raw = await readBodyCapped(request)
   if (raw === null) return bodyTooLarge()
-  const { email, code } = parseJsonObject(raw)
+  const { email, code, source } = parseJsonObject(raw)
   if (typeof email !== "string" || typeof code !== "string" || !code.trim()) {
     return NextResponse.json(
       { detail: "Enter the code from the email." },
@@ -36,10 +35,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const challenge = request.cookies.get(EMAIL_CHALLENGE_COOKIE)?.value
-  const cookieHeader = joinCookies(
-    challenge ? `${EMAIL_CHALLENGE_COOKIE}=${challenge}` : "",
-    signupSourceCookie(request)
-  )
   let res: Response
   try {
     res = await fetchWithTimeout(`${BACKEND_URL}/api/v1/auth/email/verify`, {
@@ -47,9 +42,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       headers: {
         "content-type": "application/json",
         ...clientIpHeaders(request),
-        ...(cookieHeader ? { cookie: cookieHeader } : {}),
+        ...(challenge
+          ? { cookie: `${EMAIL_CHALLENGE_COOKIE}=${challenge}` }
+          : {}),
       },
-      body: JSON.stringify({ email, code }),
+      body: JSON.stringify({
+        email,
+        code,
+        ...(isSourceValue(source) ? { source } : {}),
+      }),
     })
   } catch {
     return NextResponse.json(

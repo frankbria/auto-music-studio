@@ -305,6 +305,19 @@ class TestCallback:
         assert workspaces[0].is_default is True
         assert workspaces[0].name == DEFAULT_WORKSPACE_NAME
 
+    async def test_callback_records_the_link_that_brought_a_new_user(self, client, settings, monkeypatch):
+        _fake_exchange(
+            monkeypatch,
+            OAuthUserInfo(provider="google", oauth_id="g-src", email="src@example.com", name="S", email_verified=True),
+        )
+        resp = await client.post(
+            f"{API_V1_PREFIX}/auth/callback/google",
+            json={"code": "auth-code", "state": _bind_state(client, "google", settings), "source": "tiktok|paid"},
+        )
+        assert resp.status_code == 200
+        user = await User.find_one(User.oauth_provider == "google", User.oauth_id == "g-src")
+        assert user.signup_source.model_dump() == {"source": "tiktok", "medium": "paid", "campaign": None}
+
     async def test_repeat_login_does_not_create_second_default_workspace(self, client, settings, monkeypatch):
         from acemusic.api.models import Workspace
 

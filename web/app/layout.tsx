@@ -4,7 +4,6 @@ import { Space_Grotesk } from "next/font/google"
 import "./globals.css"
 import { AppShell, BottomPlaybar } from "@/components/layout"
 import { ConnectionBanner } from "@/components/layout/ConnectionBanner"
-import { SignupSourceCapture } from "@/components/layout/SignupSourceCapture"
 import { ThemeProvider } from "@/components/theme-provider"
 import { AuthProvider } from "@/contexts/auth-context"
 import { CreditsProvider } from "@/contexts/credits-context"
@@ -15,6 +14,7 @@ import { GenerationJobsProvider } from "@/contexts/generation-jobs-context"
 import { cn } from "@/lib/utils"
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://www.automusicstudio.com"),
   title: "Auto Music Studio",
   description: "AI-powered music creation studio",
 }
@@ -38,7 +38,6 @@ export default function RootLayout({
       <body>
         <ThemeProvider>
           <ConnectionBanner />
-          <SignupSourceCapture />
           <AuthProvider>
             {/* The balance renders in the Sidebar on every page while the actions
                 that spend credits live all over the app (US-26.1), so it sits at the

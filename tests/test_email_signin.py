@@ -499,17 +499,31 @@ class TestVerify:
 @pytest.mark.integration
 class TestSignupSource:
     async def test_a_new_account_records_the_link_that_brought_it(self, client, outbox):
-        client.cookies.set("ams_src", "youtube|paid|launch-dec")
-        assert (await _sign_in(client, outbox)).status_code == 200
+        assert (await _start(client)).status_code == 200
+        resp = await client.post(
+            VERIFY,
+            json={"email": "Musician@Example.com", "code": outbox[-1]["code"], "source": "youtube|paid|launch-dec"},
+        )
+        assert resp.status_code == 200
 
         user = await User.find_one(User.email == "musician@example.com")
         assert user.signup_source.model_dump() == {"source": "youtube", "medium": "paid", "campaign": "launch-dec"}
 
+    async def test_a_malformed_source_is_ignored(self, client, outbox):
+        assert (await _start(client)).status_code == 200
+        resp = await client.post(
+            VERIFY, json={"email": "Musician@Example.com", "code": outbox[-1]["code"], "source": "<b>|x"}
+        )
+        assert resp.status_code == 200
+        assert (await User.find_one(User.email == "musician@example.com")).signup_source is None
+
     async def test_an_existing_account_keeps_what_it_had(self, client, outbox):
         assert (await _sign_in(client, outbox)).status_code == 200
         await _age_codes(60)
-        client.cookies.set("ams_src", "youtube|paid|launch-dec")
-        assert (await _sign_in(client, outbox)).status_code == 200
+        assert (await _start(client)).status_code == 200
+        resp = await client.post(
+            VERIFY, json={"email": "Musician@Example.com", "code": outbox[-1]["code"], "source": "youtube|paid"}
+        )
+        assert resp.status_code == 200
 
-        user = await User.find_one(User.email == "musician@example.com")
-        assert user.signup_source is None
+        assert (await User.find_one(User.email == "musician@example.com")).signup_source is None

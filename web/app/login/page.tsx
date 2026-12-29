@@ -15,6 +15,7 @@ import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Button } from "@/components/ui/button"
 import { EMAIL_PROVIDER, RETURN_TO_KEY, safeInternalPath } from "@/lib/auth"
 import { useAuth } from "@/hooks/use-auth"
+import { sourceFromPath, withUtm } from "@/lib/signup-source"
 
 const PROVIDERS = [
   { id: "google", label: "Continue with Google", icon: GoogleIcon },
@@ -26,6 +27,12 @@ function LoginForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const from = safeInternalPath(searchParams.get("from"))
+  // The ad tags of the link that brought this browser ride in the return path, or in this page's own query when the
+  // visitor came straight here; they go with the sign-in request and are never stored apart from it.
+  const returnTo = sourceFromPath(from)
+    ? from
+    : withUtm(from, searchParams.toString())
+  const source = sourceFromPath(returnTo)
 
   const [pending, setPending] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -49,7 +56,8 @@ function LoginForm() {
     ? PROVIDERS.filter((p) => available.includes(p.id))
     : []
   // Email sign-in by code, offered only once the deployment can send the email.
-  const emailCode = Array.isArray(available) && available.includes(EMAIL_PROVIDER)
+  const emailCode =
+    Array.isArray(available) && available.includes(EMAIL_PROVIDER)
 
   // Already signed in? Skip the login screen.
   useEffect(() => {
@@ -62,7 +70,7 @@ function LoginForm() {
     try {
       // Providers don't echo app params back on the callback URL, so stash the
       // return path here for the callback page to pick up after the round-trip.
-      sessionStorage.setItem(RETURN_TO_KEY, from)
+      sessionStorage.setItem(RETURN_TO_KEY, returnTo)
       await login(provider) // navigates away to the provider on success
     } catch {
       setFailed(true)
@@ -147,6 +155,7 @@ function LoginForm() {
             disabled={pending !== null}
             // A full load to the return path: the app restores the new session from its cookie on load.
             onSignedIn={() => window.location.assign(from)}
+            source={source}
           />
         )}
         <p className="text-center text-sm text-muted-foreground">

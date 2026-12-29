@@ -9,6 +9,7 @@ import { Alert01Icon, Loading03Icon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { SignInRefusedError, RETURN_TO_KEY, safeInternalPath } from "@/lib/auth"
 import { useAuth } from "@/hooks/use-auth"
+import { sourceFromPath } from "@/lib/signup-source"
 
 function CallbackHandler() {
   const { completeLogin } = useAuth()
@@ -28,7 +29,7 @@ function CallbackHandler() {
     // The return path was stashed by the login page (providers don't echo it back).
     const from = safeInternalPath(sessionStorage.getItem(RETURN_TO_KEY))
     sessionStorage.removeItem(RETURN_TO_KEY)
-    completeLogin(params.provider, code, state)
+    completeLogin(params.provider, code, state, sourceFromPath(from))
       .then(() => router.replace(from))
       .catch((error: unknown) =>
         setExchangeError(

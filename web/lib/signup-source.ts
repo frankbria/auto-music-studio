@@ -1,11 +1,9 @@
 /**
- * Which link brought a visitor, kept first-party so the owner can see which links bring sign-ups. The first link
- * that names a source (`utm_source`, with `utm_medium` and `utm_campaign` if given) is kept for 30 days in the
- * cookie below; signing up records it on the new account. Nothing is sent to an advertiser.
+ * Which link brought a new account, for the owner's own report. Nothing is stored in the browser for it: the link's
+ * `utm_source`, `utm_medium` and `utm_campaign` ride in the URL and in the return path sign-in already carries, and
+ * the sign-in request sends them as `source` (`source|medium|campaign`). Nothing is sent to an advertiser.
  */
-export const SIGNUP_SOURCE_COOKIE = "ams_src"
-
-const MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+const UTM_KEYS = ["utm_source", "utm_medium", "utm_campaign"] as const
 const VALUE = /^[a-z0-9._-]{1,64}$/
 
 function clean(value: string | null): string | null {
@@ -13,7 +11,7 @@ function clean(value: string | null): string | null {
   return VALUE.test(v) ? v : null
 }
 
-/** The cookie value for a page's query string (`source|medium|campaign`), or null when it names no usable source. */
+/** The source a query string names, or null when it names no usable one. */
 export function sourceFromQuery(search: string): string | null {
   const params = new URLSearchParams(search)
   const source = clean(params.get("utm_source"))
@@ -23,27 +21,37 @@ export function sourceFromQuery(search: string): string | null {
   return [source, medium, campaign].join("|").replace(/\|+$/, "")
 }
 
-/** A kept value as the API accepts it, so only a well-formed one is forwarded. */
-export function isSourceValue(value: string | undefined): value is string {
-  if (!value || value.length > 200) return false
+/** The source named in a return path's query (`/create?prompt=…&utm_source=…`), or null. */
+export function sourceFromPath(path: string | null | undefined): string | null {
+  if (!path) return null
+  const q = path.indexOf("?")
+  return q === -1 ? null : sourceFromQuery(path.slice(q).split("#")[0])
+}
+
+/** Just the ad tags of a query string, to carry on to the next page. */
+export function utmParams(search: string): [string, string][] {
+  const params = new URLSearchParams(search)
+  return UTM_KEYS.flatMap((key) => {
+    const value = params.get(key)
+    return value ? [[key, value] as [string, string]] : []
+  })
+}
+
+/** `href` with the ad tags of `search` added, so they reach sign-in. */
+export function withUtm(href: string, search: string): string {
+  const tags = utmParams(search)
+  if (tags.length === 0) return href
+  const query = new URLSearchParams(tags).toString()
+  return `${href}${href.includes("?") ? "&" : "?"}${query}`
+}
+
+/** A value as the API accepts it, so only a well-formed one is sent on. */
+export function isSourceValue(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 200) return false
   const parts = value.split("|")
   return (
     parts.length <= 3 &&
     VALUE.test(parts[0]) &&
     parts.slice(1).every((p) => p === "" || VALUE.test(p))
   )
-}
-
-/** In the browser: keep this page's source unless an earlier link's is already kept (the first link counts). */
-export function captureSignupSource(): void {
-  if (
-    document.cookie
-      .split("; ")
-      .some((c) => c.startsWith(`${SIGNUP_SOURCE_COOKIE}=`))
-  )
-    return
-  const value = sourceFromQuery(window.location.search)
-  if (!value) return
-  const secure = window.location.protocol === "https:" ? "; Secure" : ""
-  document.cookie = `${SIGNUP_SOURCE_COOKIE}=${value}; Path=/; Max-Age=${MAX_AGE_SECONDS}; SameSite=Lax${secure}`
 }
