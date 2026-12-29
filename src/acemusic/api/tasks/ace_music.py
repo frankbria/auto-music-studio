@@ -126,15 +126,24 @@ async def run_ace_job(
         task_ids.append(await _submit(client, job, n, request, deadline))
         await job.set({Job.provider_task_ids: task_ids})
 
+    # Every song is collected before a failure is reported, so one failed song doesn't lose the others ACE made:
+    # the caller keeps what was stored and refunds the rest.
     clip_ids: list[str] = []
+    failure: JobProcessingError | None = None
     for task_id in task_ids[:versions]:
-        task = await _poll(client, job, task_id, poll_interval, deadline)
-        links = song_links(task)
-        url = links.get(wanted) or links.get("mp3")
-        if not url:
-            raise JobProcessingError("ACE Music finished but returned no song")
-        data = await _download(client, url)
+        try:
+            task = await _poll(client, job, task_id, poll_interval, deadline)
+            links = song_links(task)
+            url = links.get(wanted) or links.get("mp3")
+            if not url:
+                raise JobProcessingError("ACE Music finished but returned no song")
+            data = await _download(client, url)
+        except JobProcessingError as exc:
+            failure = failure or exc
+            continue
         fmt = audio_format(data, fallback=wanted if links.get(wanted) else "mp3")
         clip = await store_clip(data, fmt, hashlib.sha256(data).hexdigest())
         clip_ids.append(str(clip.id))
+    if failure is not None:
+        raise failure
     return {"clip_ids": clip_ids, "ace_task_ids": task_ids[:versions]}

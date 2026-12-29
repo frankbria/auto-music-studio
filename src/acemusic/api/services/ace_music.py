@@ -39,6 +39,15 @@ BUSY_DETAIL = (
 )
 DURATION_DETAIL = "ACE Music makes songs from 30 seconds to 4 minutes long."
 LENGTH_DETAIL = "For ACE Music, keep the prompt and style under 2,000 characters and the lyrics under 5,000."
+# Wording for the lead and advisor to confirm (29 Dec 2026): ACE writes no lyrics, and takes no tempo, key, time
+# signature or seed (acemusic.ai/api-docs/generate-song), so these are refused before the charge, not dropped.
+LYRICS_NEEDED_DETAIL = (
+    "ACE Music needs lyrics for a song with vocals. Add lyrics, choose Instrumental, or choose another model to have"
+    " lyrics written for you."
+)
+CONTROLS_DETAIL = (
+    "ACE Music doesn't take a set tempo, key, time signature or seed. Clear those settings, or choose another model."
+)
 VOICE_DETAIL = "Custom voices don't work with ACE Music. Choose another model to sing in your voice."
 VOICE_TRAINING_DETAIL = "This recording was made with ACE Music, whose songs can't be used to train a voice."
 
@@ -59,8 +68,25 @@ def caption(prompt: str, style: str | None) -> str:
     return f"{prompt.strip()}\n\nStyle: {style}" if style else prompt.strip()
 
 
-def check_request(*, mode: str, prompt: str, style: str | None, lyrics: str | None, duration: float | None) -> None:
-    """Refuse, before the charge, a request ACE would refuse: 422 with the owner's wording."""
+def check_request(
+    *,
+    mode: str,
+    prompt: str,
+    style: str | None,
+    lyrics: str | None,
+    duration: float | None,
+    instrumental: bool = False,
+    bpm: int | str | None = None,
+    key: str | None = None,
+    time_signature: str | None = None,
+    seed: int | None = None,
+) -> None:
+    """Refuse, before the charge, a request ACE would refuse or couldn't honour: 422 with a plain reason.
+
+    ACE makes an instrumental whenever there are no lyrics, so a song with vocals and no lyrics is refused rather
+    than charged and made without them. Tempo, key, time signature and seed aren't ACE parameters, so a request that
+    sets one is refused rather than charged with it quietly dropped (and recorded on the clip as if it were used).
+    """
     if mode != "song":
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=DURATION_DETAIL)
     if duration is not None and not ace_music_client.DURATION_MIN <= duration <= DURATION_MAX:
@@ -68,6 +94,10 @@ def check_request(*, mode: str, prompt: str, style: str | None, lyrics: str | No
     too_long_caption = len(caption(prompt, style)) > ace_music_client.CAPTION_MAX
     if too_long_caption or len((lyrics or "").strip()) > ace_music_client.LYRICS_MAX:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=LENGTH_DETAIL)
+    if not instrumental and not (lyrics or "").strip():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=LYRICS_NEEDED_DETAIL)
+    if (bpm is not None and bpm != "auto") or (key or "").strip() or (time_signature or "").strip() or seed is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=CONTROLS_DETAIL)
 
 
 async def waiting(settings: ApiSettings) -> int:

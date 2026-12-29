@@ -62,7 +62,7 @@ from ._validators import (
     refuse_unless_editing_tools,
     require_voice_model,
     validate_format,
-    validate_model,
+    validate_song_model,
     validate_time_signature,
 )
 from .clips import CLIP_TITLE_MAX_LENGTH
@@ -138,8 +138,8 @@ class GenerationRequest(BaseModel):
     @field_validator("model")
     @classmethod
     def _check_model(cls, value: str | None) -> str | None:
-        # ACE Music is a song model for new songs only, so only this request takes it, not the editing routes.
-        return value if value == ace_music.MODEL_KEY else validate_model(value)
+        # ACE Music is a song model for new songs only, so only new-song requests take it, not the editing routes.
+        return validate_song_model(value)
 
     @field_validator("time_signature")
     @classmethod
@@ -202,7 +202,16 @@ async def _create_ace_generation(request, user, settings: ApiSettings, moderatio
     if request.voice_model_id is not None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=ace_music.VOICE_DETAIL)
     ace_music.check_request(
-        mode=request.mode, prompt=request.prompt, style=request.style, lyrics=request.lyrics, duration=request.duration
+        mode=request.mode,
+        prompt=request.prompt,
+        style=request.style,
+        lyrics=request.lyrics,
+        duration=request.duration,
+        instrumental=request.instrumental,
+        bpm=request.bpm,
+        key=request.key,
+        time_signature=request.time_signature,
+        seed=request.seed,
     )
     await ace_music.refuse_when_busy(settings)
     job = await credits_service.charge_and_create(

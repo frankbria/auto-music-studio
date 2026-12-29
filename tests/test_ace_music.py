@@ -15,6 +15,7 @@ import pytest
 from beanie import PydanticObjectId
 
 from acemusic.ace_music_client import AceMusicClient, AceMusicError, audio_format, song_links
+from acemusic.api import observability
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import Clip, CreditTransaction, Job, JobStatus, User, Workspace
@@ -110,6 +111,28 @@ class TestClient:
         assert _client(handler).download("https://api.acemusic.ai/v1/dl/tok") == WAV
         assert seen["auth"] is None
 
+    @pytest.mark.parametrize("log_format", ["json", "text"])
+    def test_a_download_logs_no_link(self, caplog, log_format):
+        """A result link is the credential: once logging is set up, httpx's request lines (which name the whole
+        address, redirects included) don't reach the logs."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/dl/secret-token":
+                return httpx.Response(302, headers={"Location": "https://cdn.example/f/signed-path?sig=s3cr3t"})
+            return httpx.Response(200, content=WAV)
+
+        httpx_logger, root = logging.getLogger("httpx"), logging.getLogger()
+        level, root_level, root_handlers = httpx_logger.level, root.level, list(root.handlers)
+        try:
+            observability.configure_logging(ApiSettings(_env_file=None, log_format=log_format))
+            with caplog.at_level(logging.DEBUG):
+                assert _client(handler).download("https://api.acemusic.ai/v1/dl/secret-token") == WAV
+        finally:
+            httpx_logger.setLevel(level)
+            root.setLevel(root_level)
+            root.handlers = root_handlers
+        assert "secret-token" not in caplog.text and "signed-path" not in caplog.text
+
     def test_song_links_and_formats(self):
         task = {"result": {"songs": [{"audio_url": "a", "wav_url": "w", "flac_url": None, "duration_sec": 151.2}]}}
         assert song_links(task) == {"mp3": "a", "wav": "w", "flac": None}
@@ -157,6 +180,61 @@ class TestCheckRequest:
 
     def test_a_fine_request_passes(self):
         ace_music.check_request(mode="song", prompt="p", style="s", lyrics="l" * 5000, duration=30)
+
+    @pytest.mark.parametrize("lyrics", [None, "", "   "])
+    def test_vocals_without_lyrics_are_refused_as_ace_would_make_an_instrumental(self, lyrics):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as exc:
+            ace_music.check_request(mode="song", prompt="p", style=None, lyrics=lyrics, duration=60)
+        assert exc.value.status_code == 422 and exc.value.detail == ace_music.LYRICS_NEEDED_DETAIL
+
+    def test_an_instrumental_needs_no_lyrics(self):
+        ace_music.check_request(mode="song", prompt="p", style=None, lyrics=None, duration=60, instrumental=True)
+
+    @pytest.mark.parametrize(
+        "control", [{"bpm": 120}, {"key": "C major"}, {"time_signature": "3/4"}, {"seed": 0}, {"seed": 42}]
+    )
+    def test_controls_ace_does_not_take_are_refused_not_dropped(self, control):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as exc:
+            ace_music.check_request(mode="song", prompt="p", style=None, lyrics="la", duration=60, **control)
+        assert exc.value.status_code == 422 and exc.value.detail == ace_music.CONTROLS_DETAIL
+
+    def test_auto_tempo_and_empty_controls_pass(self):
+        ace_music.check_request(
+            mode="song", prompt="p", style=None, lyrics="la", duration=60, bpm="auto", key="", time_signature=" "
+        )
+
+
+class TestSongModelPreference:
+    """ACE Music can be saved as the default model and in a preset; editing routes still refuse it."""
+
+    def test_the_default_model_can_be_ace(self):
+        from acemusic.api.routers.users import UserProfileUpdate
+
+        assert UserProfileUpdate(default_model=ace_music.MODEL_KEY).default_model == ace_music.MODEL_KEY
+
+    def test_a_preset_can_be_ace(self):
+        from acemusic.api.routers.presets import PresetCreate, PresetUpdate
+
+        assert PresetCreate(name="ACE", model=ace_music.MODEL_KEY).model == ace_music.MODEL_KEY
+        assert PresetUpdate(model=ace_music.MODEL_KEY).model == ace_music.MODEL_KEY
+
+    def test_an_unknown_model_is_still_refused_and_editing_keeps_our_models_only(self):
+        from pydantic import ValidationError
+
+        from acemusic.api.routers._validators import validate_model
+        from acemusic.api.routers.presets import PresetCreate
+        from acemusic.api.routers.users import UserProfileUpdate
+
+        with pytest.raises(ValidationError):
+            UserProfileUpdate(default_model="not-a-model")
+        with pytest.raises(ValidationError):
+            PresetCreate(name="x", model="not-a-model")
+        with pytest.raises(ValueError):
+            validate_model(ace_music.MODEL_KEY)
 
 
 class TestSettings:
@@ -219,7 +297,7 @@ async def _post(settings, user, **body):
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
         return await ac.post(
             f"{API_V1_PREFIX}/generate",
-            json={"prompt": "Sunny pop", "model": ace_music.MODEL_KEY, **body},
+            json={"prompt": "Sunny pop", "lyrics": "la la la", "model": ace_music.MODEL_KEY, **body},
             headers={"Authorization": f"Bearer {token}"},
         )
 
@@ -293,6 +371,9 @@ class TestRoute:
         [
             ({"prompt": "p" * 1500, "style": "s" * 600}, ace_music.LENGTH_DETAIL),
             ({"mode": "sound", "sound_type": "loop"}, ace_music.DURATION_DETAIL),
+            ({"lyrics": None}, ace_music.LYRICS_NEEDED_DETAIL),
+            ({"bpm": 120}, ace_music.CONTROLS_DETAIL),
+            ({"seed": 7}, ace_music.CONTROLS_DETAIL),
         ],
     )
     async def test_what_ace_would_refuse_is_refused_free(self, settings, body, detail):
@@ -500,6 +581,21 @@ class TestHandler:
         assert (await Job.get(job.id)).status == JobStatus.FAILED
         assert await Clip.find(Clip.user_id == user.id).count() == 1
         assert await _balance(user) == 7.0  # paid 6, the undelivered song's 3 refunded
+
+    async def test_a_failed_first_song_does_not_lose_the_second(self, mongo_db, storage):
+        user, job = await _ace_job("ace-first-fails@example.com", versions=2, cost=6.0)
+
+        class _FirstFails(_FakeAce):
+            def get_task(self, task_id):
+                if task_id == "t_1":
+                    return {"status": "failed", "error": {"type": "upstream_error", "message": "m"}}
+                return super().get_task(task_id)
+
+        await _processor(_FirstFails(), storage)._process_job(job)
+
+        assert (await Job.get(job.id)).status == JobStatus.FAILED
+        assert await Clip.find(Clip.user_id == user.id).count() == 1
+        assert await _balance(user) == 7.0  # paid 6, the failed song's 3 refunded
 
     async def test_a_shutdown_mid_request_stores_nothing(self, mongo_db, storage):
         import asyncio
