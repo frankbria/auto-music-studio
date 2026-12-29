@@ -148,7 +148,7 @@ describe("home page (#722)", () => {
     render(<HomePage />)
     expect(
       screen.getByText(
-        /Your free credits start with your first song and renew each month while you keep using your account./
+        /Your free credits start with your first creation and renew each month while you keep using your account./
       )
     ).toBeInTheDocument()
   })

@@ -125,7 +125,7 @@ const faq = [
   },
   {
     q: "What does the Free plan include?",
-    a: "10 songs a month, each in 2 versions, with MP3 download and no card. Your free credits start with your first song and renew each month while you keep using your account.",
+    a: "10 songs a month, each in 2 versions, with MP3 download and no card. Your free credits start with your first creation and renew each month while you keep using your account.",
   },
   {
     q: "What makes the music?",
