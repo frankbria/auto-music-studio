@@ -146,11 +146,14 @@ def fit_length(wav, length: int):
 
 
 def transcribe(path: Path) -> list[tuple[float, float, int, int]]:
-    """Pitched notes in ``path`` as (start s, end s, pitch, velocity), by basic-pitch (its ONNX model)."""
+    """Pitched notes in ``path`` as (start s, end s, pitch, velocity), by basic-pitch (its ONNX model).
+
+    basic-pitch gives each note's amplitude from 0 to 1, and scales it by 127 for its own MIDI files; so does this.
+    """
     from basic_pitch.inference import predict
 
     _output, _midi, events = predict(str(path))
-    return [(float(e[0]), float(e[1]), int(round(e[2])), int(round(e[3]))) for e in events]
+    return [(float(e[0]), float(e[1]), int(round(e[2])), int(round(float(e[3]) * 127))) for e in events]
 
 
 def drum_hits(path: Path) -> list[tuple[float, float, int, int]]:

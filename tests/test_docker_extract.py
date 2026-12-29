@@ -161,3 +161,15 @@ class TestCommandLine:
         source.write_bytes(b"RIFF")
         assert extract.main(["midi", "--source", str(source), "--out", str(tmp_path), "--bpm", bpm]) == 1
         assert "Tempo out of range" in capsys.readouterr().err
+
+
+class TestTranscribe:
+    def test_amplitude_becomes_a_midi_velocity(self, extract, monkeypatch, tmp_path):
+        import sys
+        import types
+
+        inference = types.ModuleType("basic_pitch.inference")
+        inference.predict = lambda path: (None, None, [(0.0, 0.5, 60.0, 0.5, []), (0.5, 1.0, 64.0, 1.0, [])])
+        monkeypatch.setitem(sys.modules, "basic_pitch", types.ModuleType("basic_pitch"))
+        monkeypatch.setitem(sys.modules, "basic_pitch.inference", inference)
+        assert extract.transcribe(tmp_path / "x.wav") == [(0.0, 0.5, 60, 64), (0.5, 1.0, 64, 127)]
