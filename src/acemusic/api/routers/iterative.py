@@ -47,7 +47,7 @@ from ..services import (
 )
 from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError
 from ..settings import ApiSettings
-from ._validators import require_editing_tools, require_voice_model
+from ._validators import refuse_unless_editing_tools, require_editing_mode, require_voice_model
 
 logger = logging.getLogger(__name__)
 
@@ -76,9 +76,9 @@ _MAX_FULL_SONG_SECTIONS = 12
 # the editing/generation routers), so unauthenticated requests get 401. No
 # prefix: clip-scoped routes carry the full ``/clips/{id}/...`` path while
 # ``/mashup`` is a standalone, multi-source route.
-# Every route here hands the engine a file on the worker's disk, so the whole router is "coming soon" until
-# editing_tools_enabled; the gate runs after authentication and before the body is checked or anything is charged.
-router = APIRouter(tags=["iterative"], dependencies=[Depends(get_current_user), Depends(require_editing_tools)])
+# Each route is switched on by its own name in ACEMUSIC_API_EDITING_MODES (services/editing_modes.py); its gate runs
+# after authentication and before the body is checked or anything is charged.
+router = APIRouter(tags=["iterative"], dependencies=[Depends(get_current_user)])
 
 
 # ---------------------------------------------------------------------------
@@ -293,17 +293,18 @@ def _unprocessable(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
 
 
-def _require_wav(clip: Clip) -> None:
-    """422 unless the clip's audio is wav.
+#: Source formats the editing tools take. The engine reads each, and the post-processing (repaint's stitch, sample,
+#: mashup) decodes them with pydub through the ffmpeg the API image installs. Songs are stored as mp3.
+EDITABLE_FORMATS = ("wav", "mp3", "flac")
 
-    The repaint/sample/mashup post-processing runs through pydub, which needs
-    ffmpeg (absent on the server) for compressed formats, and ACE-Step is fed
-    the raw source — so a non-wav source would only fail later in the worker
-    with an opaque error. Mirrors the editing endpoints' constraint.
-    """
+
+def _require_editable_format(clip: Clip) -> None:
+    """422 unless the clip's audio is a format the editing tools take (:data:`EDITABLE_FORMATS`)."""
     fmt = clip_service.native_format(clip)
-    if fmt != "wav":
-        raise _unprocessable(f"unsupported format {fmt!r} for iterative generation; currently only wav is supported.")
+    if fmt not in EDITABLE_FORMATS:
+        raise _unprocessable(
+            f"unsupported format {fmt!r} for iterative generation; supported: {', '.join(EDITABLE_FORMATS)}."
+        )
 
 
 def _require_duration_ms(clip: Clip) -> int:
@@ -321,13 +322,25 @@ def _check_range(start_ms: int, end_ms: int, duration_ms: int, start: str, end: 
         raise _unprocessable(f"end ({end}) exceeds clip duration ({clip.duration:.1f}s).")
 
 
-async def _resolve_edit_target(settings: ApiSettings, *, voice: bool) -> ComputeTarget:
+def _refuse_voice_unless_enabled(settings: ApiSettings, voice_model_id: str | None) -> None:
+    """A custom voice needs ``editing_tools_enabled`` (its adapter is a file on a local engine's host) even when the
+    mode itself is switched on; refused first, before the clip or the voice is looked up or anything is charged."""
+    if voice_model_id is not None:
+        refuse_unless_editing_tools(settings)
+
+
+#: Modes the RunPod worker's model can't run (``services/editing_modes.REFUSED_MODES``): always pinned local.
+_LOCAL_ONLY_JOB_TYPES = (iterative_service.ADD_VOCAL_JOB_TYPE, iterative_service.MASHUP_JOB_TYPE)
+
+
+async def _resolve_edit_target(settings: ApiSettings, *, voice: bool, remote_ok: bool = True) -> ComputeTarget:
     """Where an editing job runs, decided before charging (as ``POST /generate`` does), so a 503 costs nothing.
 
-    RunPod is a choice only when source staging is configured (the worker needs a link to the source song), and never
-    for a custom voice, whose adapter is a file on the local engine's host. Otherwise the job is pinned local.
+    RunPod is a choice only when source staging is configured (the worker needs a link to the source song), never for
+    a custom voice, whose adapter is a file on the local engine's host, and never for a mode the worker's model can't
+    run (add vocal, mashup). Otherwise the job is pinned local.
     """
-    pinned_local = voice or not settings.staging_enabled
+    pinned_local = voice or not remote_ok or not settings.staging_enabled
     try:
         return await routing_service.resolve_compute_target(
             request_target="local" if pinned_local else None,
@@ -369,7 +382,8 @@ async def _enqueue_generation(
     if moderation_flags:
         params = {**params, "moderation_flags": moderation_flags}
 
-    compute_target = await _resolve_edit_target(settings, voice=bool(params.get("voice_model_id")))
+    voice = bool(params.get("voice_model_id"))
+    compute_target = await _resolve_edit_target(settings, voice=voice, remote_ok=job_type not in _LOCAL_ONLY_JOB_TYPES)
     job = await credits_service.charge_and_create(
         user_id=user.id,
         cost=cost,
@@ -385,13 +399,13 @@ async def _enqueue_generation(
     return IterativeJobResponse(job_id=str(job.id), estimated_time_seconds=estimate_seconds)
 
 
-async def _owned_wav_clip(clip_id: str, user_id: str, *, cap_duration: bool = False) -> Clip:
-    """Resolve a source clip the user owns and gate it to wav with duration.
+async def _owned_editable_clip(clip_id: str, user_id: str, *, cap_duration: bool = False) -> Clip:
+    """Resolve a source clip the user owns and gate it to an editable format (wav, mp3, flac) with duration.
 
     Every iterative mode feeds the source's duration to ACE-Step (as the target
     ``audio_duration`` or to bound a range), so a clip without duration metadata
     would be charged then fail or produce a duration-less derived clip — reject
-    it here (404 unknown/unowned, then 422 non-wav / no-duration).
+    it here (404 unknown/unowned, then 422 unsupported format / no-duration).
 
     ``cap_duration`` additionally rejects a source longer than ``DURATION_MAX``:
     the modes that submit ``source.duration`` verbatim as ``audio_duration``
@@ -400,7 +414,7 @@ async def _owned_wav_clip(clip_id: str, user_id: str, *, cap_duration: bool = Fa
     sample (which works on a bounded range) don't set this.
     """
     clip = await clip_service.get_owned_clip(clip_id, user_id)
-    _require_wav(clip)
+    _require_editable_format(clip)
     _require_duration_ms(clip)
     if cap_duration and clip.duration is not None and clip.duration > DURATION_MAX:
         raise _unprocessable(
@@ -414,7 +428,12 @@ async def _owned_wav_clip(clip_id: str, user_id: str, *, cap_duration: bool = Fa
 # ---------------------------------------------------------------------------
 
 
-@router.post("/clips/{clip_id}/extend", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/clips/{clip_id}/extend",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("extend"))],
+)
 async def extend_clip(
     clip_id: str,
     request: ExtendRequest,
@@ -422,7 +441,8 @@ async def extend_clip(
     settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue an extension of ``clip_id`` by ``duration``; the original is preserved."""
-    clip = await _owned_wav_clip(clip_id, current.user_id)
+    _refuse_voice_unless_enabled(settings, request.voice_model_id)
+    clip = await _owned_editable_clip(clip_id, current.user_id)
     await require_voice_model(request.voice_model_id, current.user_id)
     # The worker needs the source duration for every extend (it splices the new
     # tail onto the existing audio), so require it before charging — otherwise a
@@ -465,7 +485,12 @@ async def extend_clip(
     )
 
 
-@router.post("/clips/{clip_id}/cover", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/clips/{clip_id}/cover",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("cover"))],
+)
 async def cover_clip(
     clip_id: str,
     request: CoverRequest,
@@ -473,7 +498,8 @@ async def cover_clip(
     settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a cover (restyle) of ``clip_id``; the original is preserved."""
-    clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
+    _refuse_voice_unless_enabled(settings, request.voice_model_id)
+    clip = await _owned_editable_clip(clip_id, current.user_id, cap_duration=True)
     await require_voice_model(request.voice_model_id, current.user_id)
     params = {
         "clip_id": str(clip.id),
@@ -492,7 +518,12 @@ async def cover_clip(
     )
 
 
-@router.post("/clips/{clip_id}/remix", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/clips/{clip_id}/remix",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("remix"))],
+)
 async def remix_clip(
     clip_id: str,
     request: RemixRequest,
@@ -500,7 +531,7 @@ async def remix_clip(
     settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a remix (style transfer) of ``clip_id``; the original is preserved."""
-    clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
+    clip = await _owned_editable_clip(clip_id, current.user_id, cap_duration=True)
     params = {"clip_id": str(clip.id), "style": request.style}
     return await _enqueue_generation(
         settings=settings,
@@ -513,7 +544,12 @@ async def remix_clip(
     )
 
 
-@router.post("/clips/{clip_id}/repaint", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/clips/{clip_id}/repaint",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("repaint"))],
+)
 async def repaint_clip(
     clip_id: str,
     request: RepaintRequest,
@@ -521,7 +557,7 @@ async def repaint_clip(
     settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a repaint of ``clip_id``'s ``[start, end]`` range; the original is preserved."""
-    clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
+    clip = await _owned_editable_clip(clip_id, current.user_id, cap_duration=True)
     duration_ms = _require_duration_ms(clip)
     start_ms = parse_time_string(request.start)
     end_ms = parse_time_string(request.end)
@@ -544,7 +580,12 @@ async def repaint_clip(
     )
 
 
-@router.post("/clips/{clip_id}/sample", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/clips/{clip_id}/sample",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("sample"))],
+)
 async def sample_clip(
     clip_id: str,
     request: SampleRequest,
@@ -552,7 +593,7 @@ async def sample_clip(
     settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a sample-and-build of ``clip_id``'s ``[start, end]`` range; original preserved."""
-    clip = await _owned_wav_clip(clip_id, current.user_id)
+    clip = await _owned_editable_clip(clip_id, current.user_id)
     # The worker only implements the ACE-Step backend; reject elevenlabs at
     # enqueue rather than silently producing ace-step output (the enum keeps the
     # value reserved for when the EL music path is wired into the worker).
@@ -584,7 +625,12 @@ async def sample_clip(
     )
 
 
-@router.post("/clips/{clip_id}/add-vocal", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/clips/{clip_id}/add-vocal",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("add-vocal"))],
+)
 async def add_vocal_clip(
     clip_id: str,
     request: AddVocalRequest,
@@ -592,7 +638,8 @@ async def add_vocal_clip(
     settings: ApiSettings = Depends(get_settings),
 ) -> IterativeJobResponse:
     """Enqueue a vocal layering onto ``clip_id``; the original is preserved."""
-    clip = await _owned_wav_clip(clip_id, current.user_id, cap_duration=True)
+    _refuse_voice_unless_enabled(settings, request.voice_model_id)
+    clip = await _owned_editable_clip(clip_id, current.user_id, cap_duration=True)
     await require_voice_model(request.voice_model_id, current.user_id)
     params = {
         "clip_id": str(clip.id),
@@ -611,7 +658,12 @@ async def add_vocal_clip(
     )
 
 
-@router.post("/clips/{clip_id}/full-song", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/clips/{clip_id}/full-song",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("full-song"))],
+)
 async def full_song(
     clip_id: str,
     request: FullSongRequest,
@@ -623,8 +675,8 @@ async def full_song(
     Grows a short seed into a ~target-duration song by chaining one paid extend
     per planned section, so credits scale with the section count.
     """
-    clip = await _owned_wav_clip(clip_id, current.user_id)
-    # _owned_wav_clip already 422s a clip without duration metadata; bind the
+    clip = await _owned_editable_clip(clip_id, current.user_id)
+    # _owned_editable_clip already 422s a clip without duration metadata; bind the
     # value so the planner is well-typed (and stay defensive if that changes).
     seed_duration = clip.duration
     if seed_duration is None:
@@ -674,7 +726,12 @@ async def full_song(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/mashup", response_model=IterativeJobResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/mashup",
+    response_model=IterativeJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editing_mode("mashup"))],
+)
 async def mashup_clips(
     request: MashupRequest,
     current: CurrentUser = Depends(get_current_user),
@@ -685,9 +742,9 @@ async def mashup_clips(
     Lineage tracks every source (``parent_clip_ids``); the first clip is the
     primary, and the derived clip lands in its workspace.
     """
-    # Validate every source up front so an unknown/unowned/non-wav id fails the
+    # Validate every source up front so an unknown/unowned/unsupported id fails the
     # whole request (404/422) before any credit is touched.
-    clips = [await _owned_wav_clip(clip_id, current.user_id, cap_duration=True) for clip_id in request.clip_ids]
+    clips = [await _owned_editable_clip(clip_id, current.user_id, cap_duration=True) for clip_id in request.clip_ids]
     params = {
         "clip_ids": [str(clip.id) for clip in clips],
         "blend_mode": request.blend_mode.value,

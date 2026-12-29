@@ -16,7 +16,7 @@ from fastapi import Depends, HTTPException, status
 from acemusic.constants import VALID_FORMATS, VALID_MODELS, VALID_TIME_SIGNATURES
 
 from ..auth.dependencies import get_settings, require_tier_capability
-from ..services import voice_models as voice_service
+from ..services import editing_modes, voice_models as voice_service
 from ..services.tiers import Capability
 from ..settings import ApiSettings
 
@@ -75,6 +75,16 @@ def refuse_unless_available(available: bool, detail: str) -> None:
 def require_editing_tools(settings: ApiSettings = Depends(get_settings)) -> None:
     """Router or route dependency form of :func:`refuse_unless_editing_tools`."""
     refuse_unless_editing_tools(settings)
+
+
+def require_editing_mode(mode: str):
+    """Route dependency: 503 before charging unless ``mode`` is switched on (``services/editing_modes.py``)."""
+
+    def _require(settings: ApiSettings = Depends(get_settings)) -> None:
+        if not editing_modes.mode_enabled(settings, mode):
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=editing_modes.MODE_OFF_DETAIL)
+
+    return _require
 
 
 async def require_voice_model(voice_model_id: str | None, user_id: str) -> None:

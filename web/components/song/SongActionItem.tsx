@@ -5,7 +5,11 @@ import { LockIcon } from "@hugeicons/core-free-icons"
 
 import { Badge } from "@/components/ui/badge"
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
-import { COMING_SOON_LABEL, isSongActionComingSoon } from "@/lib/coming-soon"
+import {
+  COMING_SOON_LABEL,
+  isSongActionComingSoon,
+  useEditingModes,
+} from "@/lib/coming-soon"
 import {
   isSongActionLocked,
   type SongActionDefinition,
@@ -45,6 +49,7 @@ export function SongActionItem({
   // a boundary. The parent turns the click into an upgrade modal.
   const locked = isSongActionLocked(action, { isFreeTier, nativeFormat })
   // Unlike a Pro lock, a coming-soon tool can't be bought into, so it is disabled and says why.
+  useEditingModes()
   const comingSoon = isSongActionComingSoon(action.id)
 
   return (

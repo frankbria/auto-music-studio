@@ -14,7 +14,7 @@ import {
   type DownloadFormat,
 } from "@/lib/clips"
 import { submitRemaster } from "@/lib/editing"
-import { isSongActionComingSoon } from "@/lib/coming-soon"
+import { isSongActionComingSoon, useEditingModes } from "@/lib/coming-soon"
 import {
   findSongAction,
   isSongActionLocked,
@@ -84,6 +84,8 @@ export function useSongActions(
   const title = optimisticTitle ?? clip.title
   // Renames go out one at a time so the server ends on the newest; only the newest may roll back,
   // and it rolls back to the last title the server accepted (null: the prop).
+  // Re-render when the API's list of switched-on editing tools arrives.
+  useEditingModes()
   const latestRename = useRef(0)
   const savedTitle = useRef<string | null>(null)
   const renameQueue = useRef<Promise<unknown>>(Promise.resolve())
