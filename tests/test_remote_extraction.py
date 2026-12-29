@@ -578,13 +578,16 @@ class TestDawPackOnTheWorker:
 
         async def fake_stems(job, storage, remote=None):
             seen.append(("stems", remote))
+            made.update({label: object() for label in STEMS})
 
         async def fake_midi(job, storage, remote=None):
             seen.append(("midi", remote))
             raise _Stop
 
+        made = {}
+
         async def no_stems(_):
-            return {}
+            return dict(made)
 
         source = Clip.model_construct(id=PydanticObjectId(), midi_paths=None)
 
@@ -630,3 +633,38 @@ async def test_a_pack_that_fails_after_its_stems_refunds_only_the_rest(remote_se
     assert after.credits_balance == user.credits_balance - credits_service.STEMS_COST  # ...for what they cost alone
     # and, the stems now bought, a pack later costs only the MIDI's share.
     assert credits_service.daw_pack_cost(has_stems=True, has_midi=False) == credits_service.MIDI_COST
+
+
+@pytest.mark.integration
+async def test_an_incomplete_local_midi_set_keeps_nothing(mongo_db, storage, monkeypatch):
+    """Here (no worker) a part with no notes can be left out: that MIDI isn't bought, so a failed pack keeps nothing."""
+    from acemusic.api.tasks import daw_export as daw_tasks
+
+    clip, job = await _song(storage, "daw-local-partial-midi@example.com")
+    for label in STEMS:
+        child = Clip(
+            user_id=clip.user_id,
+            workspace_id=clip.workspace_id,
+            file_path=f"{clip.user_id}/{clip.workspace_id}/clips/{PydanticObjectId()}.wav",
+            title=label,
+            format="wav",
+            parent_clip_ids=[clip.id],
+            generation_mode="stems",
+        )
+        storage.upload(child.file_path, b"stem")
+        await child.insert()
+
+    async def partial_midi(job, storage, remote=None):
+        source = await Clip.get(clip.id)
+        await source.set({Clip.midi_paths: {"drums": "x.mid", "bass": "y.mid"}})
+
+    kept = []
+
+    async def keep(job, credits):
+        kept.append(credits)
+
+    monkeypatch.setattr(daw_tasks, "process_midi_job", partial_midi)
+    monkeypatch.setattr(daw_tasks, "keep_delivered", keep)
+    with pytest.raises(Exception):
+        await daw_tasks.process_daw_export_job(job, storage)
+    assert kept == []

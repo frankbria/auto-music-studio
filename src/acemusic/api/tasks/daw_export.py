@@ -84,15 +84,20 @@ async def process_daw_export_job(
     stems = await stem_children(source.id)
     if len(stems) < len(STEM_LABELS):
         await process_stems_job(job, storage, remote=remote)
-        await keep_delivered(job, STEMS_COST)
         stems = await stem_children(source.id)
+        # Kept only for a complete set: one that counts as bought, so a later pack doesn't charge for it again.
+        if len(stems) >= len(STEM_LABELS):
+            await keep_delivered(job, STEMS_COST)
 
     # MIDI: reuse cached ``midi_paths``, else run the MIDI worker (which sets
     # ``midi_paths`` on its own freshly-loaded copy — reload to pick it up).
     if not midi_complete(source):
         await process_midi_job(job, storage, remote=remote)
-        await keep_delivered(job, MIDI_COST)
         source = await load_clip(str(source.id))
+        # Here a part with no notes can be left out, and an incomplete set isn't "bought" (the next pack would charge
+        # for it again), so only a complete set keeps its price.
+        if midi_complete(source):
+            await keep_delivered(job, MIDI_COST)
 
     with tempfile.TemporaryDirectory(prefix="acemusic-daw-") as tmp_dir:
         tmp = Path(tmp_dir)
