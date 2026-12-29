@@ -35,6 +35,25 @@ describe("CreateActions cost (#811)", () => {
     ).toHaveAttribute("href", "/settings/billing")
   })
 
+  it("says when a new account's free credits come instead of 0 left", () => {
+    state = {
+      phase: "ready",
+      balance: {
+        balance: 0,
+        tier: "free",
+        upgrade_url: "/settings/billing",
+        notice: "Your free credits arrive when you make your first song.",
+      },
+    }
+    render(<CreateActions>x</CreateActions>)
+    expect(
+      screen.getByText(
+        /Your free credits arrive when you make your first song./
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/0 left/)).toBeNull()
+  })
+
   it("shows no number before the balance is known", () => {
     render(<CreateActions>x</CreateActions>)
     expect(screen.queryByText(/credit/)).toBeNull()

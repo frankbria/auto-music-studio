@@ -148,12 +148,61 @@ _MONTHLY = {"$ifNull": ["$credits_balance", DEFAULT_CREDITS_BALANCE]}
 _PURCHASED = {"$ifNull": ["$purchased_credits", 0.0]}
 
 
-def new_account_balance(free_credits_withheld: str | None) -> dict[str, float]:
-    """The monthly bucket a new account starts with: empty when it was opened without the free credits.
+def new_account_balance(free_credits_withheld: str | None, *, pending: bool = False) -> dict[str, float]:
+    """The monthly bucket a new account starts with: empty when it was opened without the free credits, or when they
+    come later, with its first song (``pending``).
 
     Kept here, with every other write of the bucket; services/free_credits decides whether it is withheld.
     """
-    return {"credits_balance": 0.0} if free_credits_withheld else {}
+    return {"credits_balance": 0.0} if free_credits_withheld or pending else {}
+
+
+async def grant_pending_free_credits(user: User) -> bool:
+    """Grant a new account's free credits with its first billed request. True when they were deferred to tomorrow.
+
+    Only an account marked ``free_credits_pending`` (opened under the free-credit rules) gets here. A paid plan has its
+    own allocation, so the mark is just cleared. The grant is conditioned on the mark, so two first requests racing
+    grant once, and the loser gives its slot of the day's ceiling back.
+    """
+    from . import free_credits, tiers
+
+    if not user.free_credits_pending:
+        return False
+    collection = User.get_pymongo_collection()
+    if tiers.normalise(user.subscription_tier) != tiers.FREE:
+        await collection.update_one({"_id": user.id}, {"$set": {"free_credits_pending": False}})
+        return False
+
+    now = datetime.now(timezone.utc)
+    slot = await free_credits.take_daily_grant(now)
+    if slot is None:
+        await collection.update_one({"_id": user.id}, {"$set": {"free_credits_deferred_at": now}})
+        return True
+
+    allocation = tiers.monthly_allocation(tiers.FREE)
+    doc = await collection.find_one_and_update(
+        {"_id": user.id, "free_credits_pending": True},
+        {
+            "$set": {"free_credits_pending": False},
+            "$unset": {"free_credits_deferred_at": ""},
+            "$inc": {"credits_balance": allocation},
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if doc is None:
+        await free_credits.give_back_daily_grant(slot)
+        return False
+    try:
+        await record_transaction(
+            user_id=user.id,
+            amount=allocation,
+            action_type="free_grant",
+            job_id="",
+            balance_after=doc["credits_balance"] + doc.get("purchased_credits", 0.0),
+        )
+    except Exception:
+        logger.exception("Credit ledger write failed for the free grant of user %s", user.id)
+    return False
 
 
 def spendable(user: User) -> float:
@@ -556,6 +605,10 @@ class InsufficientCreditsError(Exception):
         self.required = required
 
 
+class FreeCreditsTomorrowError(InsufficientCreditsError):
+    """The account's free credits are due but today's site-wide ceiling is reached, and it has nothing else to spend."""
+
+
 async def charge_and_create(
     *,
     user_id: PydanticObjectId,
@@ -592,15 +645,20 @@ async def charge_and_create(
     if cost <= 0:
         return await create()
 
+    deferred = await grant_pending_free_credits(user) if user is not None else False
     deducted = await deduct_credits_split(user_id, cost)
 
     if deducted is None:
         user = await User.get(user_id)
-        raise InsufficientCreditsError(
+        error = FreeCreditsTomorrowError if deferred else InsufficientCreditsError
+        raise error(
             balance=spendable(user) if user is not None else 0.0,
             required=cost,
         )
     balance_after, from_purchased = deducted
+    await User.get_pymongo_collection().update_one(
+        {"_id": user_id}, {"$set": {"last_active_at": datetime.now(timezone.utc)}}
+    )
 
     try:
         job = await create()
@@ -823,6 +881,13 @@ async def apply_monthly_reset(user: User) -> User:
 
     # An account opened without the free credits (services/free_credits) isn't topped up to them either.
     allocation = tiers.monthly_allocation(user.subscription_tier) if free_credits.gets_free_allocation(user) else 0.0
+    # A free-plan account that hasn't been used in a while isn't topped up: dormant accounts hold nothing.
+    if (
+        allocation
+        and tiers.normalise(user.subscription_tier) == tiers.FREE
+        and not await free_credits.recently_active(user, now)
+    ):
+        allocation = 0.0
     # Stamp the period we are *entering*, not `now`: a reset read a week late still
     # anchors to the anniversary rather than drifting the schedule forward each month.
     entering = _period_start(created, now)

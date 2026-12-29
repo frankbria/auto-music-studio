@@ -44,6 +44,8 @@ from . import tiers
 logger = logging.getLogger(__name__)
 
 NEW_ACCOUNTS_PER_IP_PER_DAY = 3
+#: A free-plan account is topped up each month only if it made a billed request this recently.
+ACTIVE_WINDOW = timedelta(days=60)
 
 #: Why a new account was opened without the free credits (stored on ``User.free_credits_withheld``).
 ADDRESS_HAS_ACCOUNT = "address_has_account"
@@ -56,6 +58,11 @@ _NOTICES = {
         "and this account was opened after that."
     ),
 }
+_PENDING_NOTICE = "Your free credits arrive when you make your first song."
+DEFERRED_NOTICE = (
+    "Free credits for new accounts ran out for today. Yours arrive tomorrow, with your first song after midnight UTC."
+)
+
 #: Added only while credits and plans are on sale (:func:`sales_open`).
 _CAN_BUY = " You can still buy credits or a plan."
 
@@ -164,6 +171,70 @@ async def release_network_slot(rules: SignupRules | None) -> None:
         logger.warning("Free-credit rules: could not give back a network slot after a lost sign-up race")
 
 
+_daily_cap = 0
+
+
+def configure(settings: ApiSettings) -> None:
+    """Read the site-wide daily ceiling on free grants (``ACEMUSIC_API_FREE_CREDIT_DAILY_CAP``) at app start."""
+    global _daily_cap
+    _daily_cap = settings.free_credit_daily_cap
+
+
+def _grants_slot(now: datetime) -> NetworkSlot:
+    """The day's site-wide count of free grants. Keyed by the date alone: it holds nothing about anyone."""
+    day_start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return NetworkSlot(key=f"free-grants:{day_start:%Y-%m-%d}", expire_at=day_start + timedelta(days=1) + _EXPIRY_GRACE)
+
+
+async def take_daily_grant(now: datetime | None = None) -> NetworkSlot | None:
+    """Count one free grant against today's ceiling. The slot it used, or None when the ceiling is reached.
+
+    With the ceiling off, nothing is counted and a slot-less grant is allowed (returns a slot that isn't stored).
+    """
+    now = now or datetime.now(timezone.utc)
+    slot = _grants_slot(now)
+    if _daily_cap <= 0:
+        return slot
+    if await count_new_account(slot) > _daily_cap:
+        await _give_back(slot)
+        return None
+    return slot
+
+
+async def give_back_daily_grant(slot: NetworkSlot) -> None:
+    """Return a grant slot that ended up unused (another request granted the credits first)."""
+    if _daily_cap > 0:
+        await _give_back(slot)
+
+
+async def _give_back(slot: NetworkSlot) -> None:
+    try:
+        await SignupNetworkCount.get_pymongo_collection().update_one(
+            {"key": slot.key, "count": {"$gt": 0}}, {"$inc": {"count": -1}}
+        )
+    except Exception:  # noqa: BLE001 - a count left one too high only tightens the day's ceiling
+        logger.warning("Free-credit rules: could not give back a daily grant slot")
+
+
+async def recently_active(user: User, now: datetime) -> bool:
+    """Whether ``user`` made a billed request within :data:`ACTIVE_WINDOW`.
+
+    Accounts from before ``last_active_at`` was kept are judged by their newest job.
+    """
+    since = now - ACTIVE_WINDOW
+    last = user.last_active_at
+    if last is None:
+        from ..models.job import Job
+
+        newest = await Job.find(Job.user_id == user.id).sort("-created_at").limit(1).to_list()
+        last = newest[0].created_at if newest else None
+    if last is None:
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return last >= since
+
+
 def rules_for(request: Request, settings: ApiSettings) -> SignupRules | None:
     """The rules for this request, or None while they are off."""
     if not settings.free_credit_rules_enabled:
@@ -210,9 +281,13 @@ async def new_account_fields(email: str, rules: SignupRules | None) -> dict[str,
     reason = await withheld_reason(canonical, rules)
     from . import credits  # the balance is written only in credits.py
 
-    fields: dict[str, object] = {"canonical_email": canonical, **credits.new_account_balance(reason)}
+    # Under the rules even an account that qualifies starts empty: its free credits come with its first song.
+    pending = rules is not None and reason is None
+    fields: dict[str, object] = {"canonical_email": canonical, **credits.new_account_balance(reason, pending=pending)}
     if reason is not None:
         fields["free_credits_withheld"] = reason
+    if pending:
+        fields["free_credits_pending"] = True
     return fields
 
 
@@ -231,6 +306,13 @@ def notice(user: User, settings: ApiSettings) -> str | None:
 
     It says the account can still buy credits or a plan only while that is true (:func:`sales_open`).
     """
+    if user.free_credits_pending and tiers.normalise(user.subscription_tier) == tiers.FREE:
+        deferred = user.free_credits_deferred_at
+        if deferred is not None:
+            deferred = deferred if deferred.tzinfo else deferred.replace(tzinfo=timezone.utc)
+            if deferred.date() == datetime.now(timezone.utc).date():
+                return DEFERRED_NOTICE
+        return _PENDING_NOTICE
     if gets_free_allocation(user):
         return None
     reason = _NOTICES.get(user.free_credits_withheld or "")

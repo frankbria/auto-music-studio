@@ -11,11 +11,12 @@ import hmac
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from beanie import PydanticObjectId
 from starlette.requests import Request
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
-from acemusic.api.models import SignupNetworkCount, User
+from acemusic.api.models import CreditTransaction, Job, SignupNetworkCount, User
 from acemusic.api.services import credits as credits_service, free_credits, users as user_service
 from acemusic.api.settings import ApiSettings
 from tests.test_email_signin import START, VERIFY, _client, _enabled, outbox  # noqa: F401  (outbox is a fixture)
@@ -209,12 +210,13 @@ async def _account(email: str) -> User:
 
 @pytest.mark.integration
 class TestEmailSignup:
-    async def test_the_first_account_gets_the_free_credits(self, app, outbox):  # noqa: F811
+    async def test_the_first_account_qualifies_and_its_credits_wait_for_its_first_song(self, app, outbox):  # noqa: F811
         assert (await _sign_in(app, outbox, "jo.smith@gmail.com")).status_code == 200
         user = await _account("jo.smith@gmail.com")
         assert user.canonical_email == "josmith@gmail.com"
         assert user.free_credits_withheld is None
-        assert user.credits_balance == 10.0
+        assert user.free_credits_pending is True
+        assert user.credits_balance == 0.0
 
     async def test_another_form_of_the_same_inbox_signs_in_with_no_free_credits(self, app, outbox):  # noqa: F811
         await _sign_in(app, outbox, "jo.smith@gmail.com")
@@ -413,3 +415,166 @@ class TestMonthlyTopUp:
     async def test_a_paid_plan_still_gets_its_allocation(self, mongo_db):
         user = await credits_service.apply_monthly_reset(await self._overdue(tier="pro"))
         assert user.credits_balance == 500.0
+
+
+# ---------------------------------------------------------------------------
+# The free credits arrive with the first song, under a site-wide daily ceiling
+# ---------------------------------------------------------------------------
+
+
+class _Job:
+    id = "job-under-test"
+
+
+async def _create():
+    return _Job()
+
+
+async def _charge(user: User) -> None:
+    await credits_service.charge_and_create(user_id=user.id, cost=1.0, action_type="generation", create=_create)
+
+
+@pytest.fixture
+def ceiling():
+    """Sets the daily ceiling for one test and puts the default back after it."""
+
+    def set_to(cap: int) -> None:
+        free_credits.configure(ApiSettings(_env_file=None, free_credit_daily_cap=cap))
+
+    yield set_to
+    free_credits.configure(ApiSettings(_env_file=None))
+
+
+async def _pending(email: str, **fields) -> User:
+    return await make_user(email, **{"credits_balance": 0.0, "free_credits_pending": True, **fields})
+
+
+@pytest.mark.integration
+class TestFirstSongGrant:
+    async def test_the_first_song_grants_the_free_credits_and_pays_for_itself(self, mongo_db, ceiling):
+        ceiling(200)
+        user = await _pending("first-song@example.com")
+
+        await _charge(user)
+
+        after = await User.get(user.id)
+        assert after.credits_balance == 9.0
+        assert after.free_credits_pending is False
+        assert after.last_active_at is not None
+        rows = await CreditTransaction.find(CreditTransaction.user_id == user.id).sort("+created_at").to_list()
+        assert [(row.action_type, row.amount) for row in rows] == [("free_grant", 10.0), ("generation", -1.0)]
+
+    async def test_past_the_ceiling_the_credits_arrive_tomorrow(self, mongo_db, ceiling):
+        ceiling(1)
+        await _charge(await _pending("early@example.com"))
+        late = await _pending("late@example.com")
+
+        with pytest.raises(credits_service.FreeCreditsTomorrowError):
+            await _charge(late)
+
+        after = await User.get(late.id)
+        assert after.free_credits_pending is True
+        assert after.credits_balance == 0.0
+        assert after.free_credits_deferred_at is not None
+        assert free_credits.notice(after, ApiSettings(_env_file=None)) == free_credits.DEFERRED_NOTICE
+
+    async def test_the_next_day_the_first_song_gets_them(self, mongo_db, ceiling):
+        ceiling(1)
+        await _charge(await _pending("early2@example.com"))
+        yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+        late = await _pending("late2@example.com", free_credits_deferred_at=yesterday)
+        await SignupNetworkCount.get_pymongo_collection().delete_many({"key": {"$regex": "^free-grants:"}})
+
+        await _charge(late)
+
+        after = await User.get(late.id)
+        assert after.credits_balance == 9.0
+        assert after.free_credits_deferred_at is None
+
+    async def test_past_the_ceiling_bought_credits_still_pay(self, mongo_db, ceiling):
+        ceiling(1)
+        await _charge(await _pending("early3@example.com"))
+        buyer = await _pending("buyer@example.com", purchased_credits=50.0)
+
+        await _charge(buyer)
+
+        after = await User.get(buyer.id)
+        assert after.purchased_credits == 49.0
+        assert after.free_credits_pending is True
+
+    async def test_a_paid_plan_only_clears_the_mark(self, mongo_db, ceiling):
+        ceiling(200)
+        user = await _pending("paid-pending@example.com", tier="pro", credits_balance=500.0)
+
+        await _charge(user)
+
+        after = await User.get(user.id)
+        assert after.free_credits_pending is False
+        assert after.credits_balance == 499.0
+
+    async def test_two_first_songs_at_once_grant_once(self, mongo_db, ceiling):
+        import asyncio
+
+        ceiling(200)
+        user = await _pending("racing@example.com")
+
+        await asyncio.gather(_charge(user), _charge(user))
+
+        assert (await User.get(user.id)).credits_balance == 8.0
+        count = await SignupNetworkCount.get_pymongo_collection().find_one({"key": {"$regex": "^free-grants:"}})
+        assert count["count"] == 1
+
+
+class TestPendingNotice:
+    def test_a_pending_free_account_is_told_when_its_credits_come(self):
+        user = User.model_construct(subscription_tier="free", free_credits_pending=True, free_credits_deferred_at=None)
+        assert free_credits.notice(user, ApiSettings(_env_file=None)) == (
+            "Your free credits arrive when you make your first song."
+        )
+
+    def test_a_deferral_from_an_earlier_day_no_longer_says_tomorrow(self):
+        user = User.model_construct(
+            subscription_tier="free",
+            free_credits_pending=True,
+            free_credits_deferred_at=datetime.now(timezone.utc) - timedelta(days=2),
+        )
+        assert free_credits.notice(user, ApiSettings(_env_file=None)) == (
+            "Your free credits arrive when you make your first song."
+        )
+
+
+@pytest.mark.integration
+class TestRefillNeedsUse:
+    async def _due(self, email: str, **fields) -> User:
+        now = datetime.now(timezone.utc)
+        return await make_user(
+            email,
+            created_at=now - timedelta(days=100),
+            credits_reset_at=now - timedelta(days=40),
+            credits_balance=0.0,
+            **fields,
+        )
+
+    async def test_a_free_account_used_lately_is_refilled(self, mongo_db):
+        user = await self._due("used@example.com", last_active_at=datetime.now(timezone.utc) - timedelta(days=5))
+        assert (await credits_service.apply_monthly_reset(user)).credits_balance == 10.0
+
+    async def test_a_free_account_unused_for_60_days_is_not(self, mongo_db):
+        user = await self._due("dormant@example.com", last_active_at=datetime.now(timezone.utc) - timedelta(days=70))
+        assert (await credits_service.apply_monthly_reset(user)).credits_balance == 0.0
+
+    async def test_an_older_account_is_judged_by_its_newest_job(self, mongo_db):
+        user = await self._due("older@example.com")
+        assert (await credits_service.apply_monthly_reset(user)).credits_balance == 0.0
+        user = await self._due("older2@example.com")
+        await Job(
+            user_id=user.id,
+            workspace_id=PydanticObjectId(),
+            job_type="generation",
+            created_at=datetime.now(timezone.utc) - timedelta(days=3),
+        ).insert()
+        assert (await credits_service.apply_monthly_reset(user)).credits_balance == 10.0
+
+    async def test_a_paid_plan_is_refilled_whatever_its_use(self, mongo_db):
+        user = await self._due("paid-dormant@example.com", tier="pro")
+        assert (await credits_service.apply_monthly_reset(user)).credits_balance == 500.0
