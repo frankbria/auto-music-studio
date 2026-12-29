@@ -710,8 +710,10 @@ async def _handle_charge_refunded(event_id: str, event_type: str, charge: dict[s
     await BillingEvent.get_pymongo_collection().update_one(
         {"stripe_event_id": f"refund_{payment_intent}"},
         {
-            "$max": {"amount_cents": total, "created_at": datetime.now(timezone.utc)},
+            "$max": {"amount_cents": total},
+            # Dated at the first refund, so a retried or late delivery can't move it in the history.
             "$setOnInsert": {
+                "created_at": datetime.now(timezone.utc),
                 "user_id": user.id,
                 "event_type": event_type,
                 "currency": charge.get("currency"),

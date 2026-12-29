@@ -343,7 +343,7 @@ async def refund_topup(
     prev, now = state.get("refunded") or 0, max(state.get("refunded") or 0, min(refunded, amount))
     pack = state.get("credits") or 0.0
     if not pack:
-        logger.info(
+        logger.warning(
             "Refund of %s for %s: no pack granted for it (yet, or it is not a pack); nothing taken",
             payment_intent,
             user_id,
