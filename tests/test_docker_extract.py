@@ -92,15 +92,20 @@ class TestMidiFromStems:
         assert sorted(p.name for p in out.iterdir()) == ["bass.mid", "chords.mid", "drums.mid", "melody.mid"]
         assert not made_in[0].exists()  # the separation folder is gone
 
-    def test_parts_with_no_notes_are_left_out(self, extract, monkeypatch, tmp_path):
+    def test_a_part_with_no_notes_still_gets_its_file(self, extract, monkeypatch, tmp_path):
+        # An instrumental: nothing in the vocals, so the melody file holds only the tempo track.
         stems_dir = tmp_path / "stems"
         make_stems(stems_dir)
         monkeypatch.setattr(
-            extract, "transcribe", lambda path: [(0.0, 1.0, 64, 80)] if Path(path).stem == "vocals" else []
+            extract, "transcribe", lambda path: [] if Path(path).stem == "vocals" else [(0.0, 1.0, 48, 80)]
         )
         monkeypatch.setattr(extract, "drum_hits", lambda path: [])
         files = extract.extract_midi(tmp_path / "song.wav", tmp_path / "out", 120.0, stems_dir)
-        assert set(files) == {"melody"}
+        assert set(files) == {"melody", "chords", "bass", "drums"}
+        assert notes_in(files["melody"]) == []
+        assert notes_in(files["drums"]) == []
+        tempo = {m.type for m in mido.MidiFile(str(files["melody"])).tracks[0]}
+        assert {"set_tempo", "time_signature"} <= tempo
 
     def test_no_notes_at_all_fails(self, extract, monkeypatch, tmp_path):
         stems_dir = tmp_path / "stems"

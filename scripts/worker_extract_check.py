@@ -83,8 +83,8 @@ def main() -> None:
         for name, extra in (("from stems", ["--stems-dir", str(root / "stems")]), ("from the song", [])):
             out = root / f"midi-{len(extra)}"
             midi = run("midi", "--source", str(song), "--bpm", "120", *extra, out=out)
-            if not midi:
-                sys.exit(f"midi {name} gave no files")
+            if sorted(midi) != ["bass", "chords", "drums", "melody"]:
+                sys.exit(f"midi {name} gave {sorted(midi)}, expected all four parts")
             for label, path in midi.items():
                 mido.MidiFile(path)
             leftovers = sorted(p.name for p in out.iterdir() if p.suffix != ".mid")

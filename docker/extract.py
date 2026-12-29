@@ -10,8 +10,8 @@ ends, and the handler never starts the ACE-Step server for it, so a stems or MID
 ``stems`` writes ``drums.wav``, ``bass.wav``, ``other.wav`` and ``vocals.wav`` to ``--out``: 48 kHz, 24-bit,
 stereo, all the same length, starting where the song starts (what a DAW expects).
 
-``midi`` writes ``melody.mid``, ``chords.mid``, ``bass.mid`` and ``drums.mid`` (a file is left out when it has no
-notes). It transcribes the separated parts, not the full mix: the melody from the vocals, the chords from the other
+``midi`` writes ``melody.mid``, ``chords.mid``, ``bass.mid`` and ``drums.mid``, all four even when a part has no
+notes (an instrumental has no melody), and fails only when the song has no notes at all. It transcribes the separated parts, not the full mix: the melody from the vocals, the chords from the other
 instruments, the bass from the bass, and the drum hits from the drums. Stems already made for the song can be passed
 with ``--stems-dir``; otherwise it separates first into a temporary folder and keeps none of those stems.
 
@@ -224,15 +224,16 @@ def extract_midi(source: Path, out_dir: Path, bpm: float, stems_dir: Path | None
             # Separated only to transcribe from: written to a temporary folder and never returned.
             stems = separate(source, Path(scratch))
         notes = midi_notes(stems)
+    if not any(notes.get(label) for label in MIDI_LABELS):
+        raise ExtractError("No notes were found in the song")
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: dict[str, Path] = {}
     for label in MIDI_LABELS:
-        if notes.get(label):
-            path = out_dir / f"{label}.mid"
-            write_midi(path, label, notes[label], bpm)
-            paths[label] = path
-    if not paths:
-        raise ExtractError("No notes were found in the song")
+        # Every part gets its file, an empty part too (tempo and time signature, no notes): an instrumental has no
+        # melody, and the DAW pack and the clip's MIDI set expect all four.
+        path = out_dir / f"{label}.mid"
+        write_midi(path, label, notes.get(label) or [], bpm)
+        paths[label] = path
     return paths
 
 
