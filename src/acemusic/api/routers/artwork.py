@@ -23,11 +23,19 @@ from acemusic.constants import ARTWORK_MAX_UPLOAD_BYTES, ARTWORK_PROMPT_MAX_LENG
 from acemusic.image_processing import ImageValidationError
 from acemusic.storage import get_storage_backend
 
-from ..auth.dependencies import CurrentUser, get_current_user, get_current_user_optional, require_existing_user
+from ..auth.dependencies import (
+    CurrentUser,
+    get_current_user,
+    get_current_user_optional,
+    get_settings,
+    require_existing_user,
+)
 from ..models import Clip
-from ..services import artwork as artwork_service, clips as clip_service, credits as credits_service
+from ..services import artwork as artwork_service, availability, clips as clip_service, credits as credits_service
 from ..services.artwork import ArtworkNotFoundError
 from ..services.clips import get_clip_for_streaming
+from ..settings import ApiSettings
+from ._validators import refuse_unless_available
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +90,11 @@ async def generate_artwork(
     clip_id: str,
     request: ArtworkGenerateRequest,
     current: CurrentUser = Depends(require_existing_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> ArtworkJobResponse:
     """Enqueue cover-art generation for ``clip_id``; poll the job for the options."""
     clip = await clip_service.get_owned_clip(clip_id, current.user_id)
+    refuse_unless_available(availability.artwork_available(settings), availability.ARTWORK_COMING_SOON_DETAIL)
     params = await artwork_service.artwork_job_params(clip=clip, style_prompt=request.style_prompt)
     job = await credits_service.charge_and_create(
         user_id=clip.user_id,
