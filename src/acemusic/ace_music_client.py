@@ -12,6 +12,7 @@ status.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,26 +59,54 @@ class AceMusicError(Exception):
         return self.status in (401, 402, 403)
 
 
-def _error(response: httpx.Response) -> AceMusicError:
-    # A 413 from the edge can come back without a JSON body; the status alone still says what happened.
+def _seconds(value: object) -> float | None:
+    """A wait in seconds from ACE's ``retry_after_sec`` or a ``Retry-After`` header; None when it isn't one."""
     try:
-        body = response.json().get("error") or {}
-    except (ValueError, AttributeError):
+        seconds = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _error(response: httpx.Response) -> AceMusicError:
+    """ACE's error for a 4xx/5xx answer, whatever shape its body has: a body that isn't ACE's error object (an edge's
+    HTML page, a bare string) still gives an error with the status, never an exception of another kind."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    body = data.get("error") if isinstance(data, dict) else None
+    if isinstance(body, str):
+        body = {"message": body}
+    if not isinstance(body, dict):
         body = {}
-    retry_after = body.get("retry_after_sec")
+    retry_after = _seconds(body.get("retry_after_sec"))
     if retry_after is None:
-        try:
-            retry_after = float(response.headers.get("Retry-After", ""))
-        except ValueError:
-            retry_after = None
+        retry_after = _seconds(response.headers.get("Retry-After"))
+    code = body.get("code")
+    retryable = body.get("retryable")
     return AceMusicError(
         status=response.status_code,
         type=str(body.get("type") or "unknown"),
         message=str(body.get("message") or "")[:300],
-        retryable=bool(body.get("retryable", response.status_code >= 500)),
-        code=body.get("code"),
-        retry_after=float(retry_after) if retry_after is not None else None,
+        retryable=retryable if isinstance(retryable, bool) else response.status_code >= 500,
+        code=str(code) if code is not None else None,
+        retry_after=retry_after,
     )
+
+
+def _json_object(response: httpx.Response) -> dict[str, Any]:
+    """A success answer's JSON object. Anything else (HTML from an edge, a list, a cut-off body) is an AceMusicError
+    marked retryable: a resent submit carries the same idempotency key, so it can't make a second song."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise AceMusicError(
+            status=response.status_code, type="bad_response", message="the answer wasn't a JSON object", retryable=True
+        )
+    return data
 
 
 class AceMusicClient:
@@ -120,14 +149,16 @@ class AceMusicClient:
             json={"capability": "song_generate", "params": params},
             headers={**self._headers, "Idempotency-Key": idempotency_key},
         )
-        task_id = response.json().get("task_id")
+        task_id = _json_object(response).get("task_id")
         if not isinstance(task_id, str) or not task_id:
-            raise AceMusicError(status=response.status_code, type="bad_response", message="no task_id in the answer")
+            raise AceMusicError(
+                status=response.status_code, type="bad_response", message="no task_id in the answer", retryable=True
+            )
         return task_id
 
     def get_task(self, task_id: str) -> dict[str, Any]:
         """The task as ACE reports it: ``status`` is queued, running, streaming, succeeded or failed."""
-        return self._send("GET", f"{self._base_url}/tasks/{task_id}", headers=self._headers).json()
+        return _json_object(self._send("GET", f"{self._base_url}/tasks/{task_id}", headers=self._headers))
 
     def download(self, url: str) -> bytes:
         """Fetch a result link. It needs no key (the link is the credential), so none is sent."""

@@ -95,6 +95,64 @@ class TestClient:
             _client(lambda r: httpx.Response(413, text="too large")).submit({}, idempotency_key="k")
         assert exc.value.status == 413
 
+    @pytest.mark.parametrize(
+        ("response", "status", "message", "retryable", "retry_after"),
+        [
+            (httpx.Response(429, json={"error": "slow down"}), 429, "slow down", False, None),
+            (httpx.Response(503, json={"error": ["odd"]}), 503, "", True, None),
+            (httpx.Response(502, text="<html>Bad gateway</html>"), 502, "", True, None),
+            (httpx.Response(429, json=["not", "an", "object"]), 429, "", False, None),
+            (
+                httpx.Response(429, json={"error": {"type": "rate_limited", "retry_after_sec": "soon"}}),
+                429,
+                "",
+                False,
+                None,
+            ),
+            (
+                httpx.Response(
+                    429, headers={"Retry-After": "7"}, json={"error": {"retry_after_sec": [1], "retryable": "yes"}}
+                ),
+                429,
+                "",
+                False,
+                7.0,
+            ),
+            (httpx.Response(429, content=b'{"error": {"retry_after_sec": NaN}}'), 429, "", False, None),
+            (httpx.Response(429, json={"error": {"retry_after_sec": -3}}), 429, "", False, None),
+        ],
+    )
+    def test_any_error_shape_is_an_ace_error(self, response, status, message, retryable, retry_after):
+        with pytest.raises(AceMusicError) as exc:
+            _client(lambda r: response).submit({}, idempotency_key="k")
+        assert (exc.value.status, exc.value.message, exc.value.retryable, exc.value.retry_after) == (
+            status,
+            message,
+            retryable,
+            retry_after,
+        )
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            httpx.Response(202, text="<html>maintenance</html>"),
+            httpx.Response(202, json=["t_1"]),
+            httpx.Response(202, json="t_1"),
+            httpx.Response(202, json={"task": "t_1"}),
+        ],
+    )
+    def test_a_malformed_submit_answer_is_a_retryable_ace_error(self, response):
+        """Resent, it carries the same idempotency key, so it can't make a second song."""
+        with pytest.raises(AceMusicError) as exc:
+            _client(lambda r: response).submit({}, idempotency_key="k")
+        assert exc.value.type == "bad_response" and exc.value.retryable
+
+    @pytest.mark.parametrize("response", [httpx.Response(200, text="<html/>"), httpx.Response(200, json=[1])])
+    def test_a_malformed_task_answer_is_a_retryable_ace_error(self, response):
+        with pytest.raises(AceMusicError) as exc:
+            _client(lambda r: response).get_task("t_1")
+        assert exc.value.type == "bad_response" and exc.value.retryable
+
     def test_the_key_never_appears_in_an_error_or_repr(self):
         client = _client(lambda r: _error(403, "forbidden", code="key_disabled"))
         with pytest.raises(AceMusicError) as exc:
