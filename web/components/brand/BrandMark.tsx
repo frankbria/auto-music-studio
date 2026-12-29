@@ -1,5 +1,10 @@
+"use client"
+
+import { useContext } from "react"
 import Link from "next/link"
 
+import { AdTagLink } from "@/components/home/AdTags"
+import { AuthContext } from "@/contexts/auth-context"
 import { cn } from "@/lib/utils"
 
 const BARS = [
@@ -49,8 +54,12 @@ export function BrandLink({
   compact?: boolean
   className?: string
 }) {
+  // A signed-out visitor keeps a link's ad tags going home, so a later sign-up records them (lib/signup-source).
+  const auth = useContext(AuthContext)
+  const signedOut = !!auth && !auth.isLoading && !auth.isAuthenticated
+  const HomeLink = signedOut ? AdTagLink : Link
   return (
-    <Link
+    <HomeLink
       href="/"
       aria-label="Auto Music Studio home"
       className={cn(
@@ -65,6 +74,6 @@ export function BrandLink({
           Auto Music Studio
         </span>
       )}
-    </Link>
+    </HomeLink>
   )
 }
