@@ -1,5 +1,5 @@
 # Keep the build context tiny: the Dockerfile clones ACE-Step from GitHub at build
-# time, so the only file the build actually needs from this context is handler.py.
+# time, so the only files the build actually needs from this context are handler.py and extract.py.
 .git
 __pycache__
 *.pyc

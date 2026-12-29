@@ -49,6 +49,7 @@ import mimetypes
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -501,7 +502,13 @@ def handler(event: dict) -> dict:
     Returns the platform-facing output shape:
         {"status": "completed", "audio_urls": [...]}                  on success
         {"status": "failed", "error": "...", "audio_urls": []}        on any failure
+
+    A stems or MIDI job (``"worker_task": "stems" | "midi"``) runs :func:`run_extraction` instead and never starts
+    the ACE-Step server.
     """
+    input_data = (event or {}).get("input") or {}
+    if "worker_task" in input_data:
+        return run_extraction(input_data, (event or {}).get("id"))
     try:
         require_model_volume(os.environ)
         started = start_api_server()
@@ -515,7 +522,6 @@ def handler(event: dict) -> dict:
     if not started:
         return _failure("ACE-Step API server failed to start")
 
-    input_data = (event or {}).get("input") or {}
     source_dir = None
     try:
         input_data, source_dir = _fetch_source_audio(input_data)
@@ -593,6 +599,140 @@ def _download_source(url: str, folder: str, field: str) -> str:
     if size == 0:
         raise HandlerError(f"The source audio ({field}) was empty")
     return path
+
+
+# Stems and MIDI run ``extract.py`` (beside this file) as a separate program, with this same Python: the image
+# installs demucs and basic-pitch into it. A separate program frees the GPU when each job ends.
+EXTRACT_PYTHON = os.getenv("ACEMUSIC_EXTRACT_PYTHON") or sys.executable
+EXTRACT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract.py")
+EXTRACTION_TASKS = ("stems", "midi")
+STEM_LABELS = ("drums", "bass", "other", "vocals")
+_EXTRACT_OUTPUTS = {"stems": STEM_LABELS, "midi": ("melody", "chords", "drums", "bass")}
+# Separation of a long song on a cold worker, plus MIDI after it, stays well inside this.
+_EXTRACT_TIMEOUT = 900.0
+_EXTRACT_ERROR_CHARS = 300
+
+
+def run_extraction(input_data: dict, job_id: object) -> dict:
+    """Run a stems or MIDI job and return presigned links to its files.
+
+    Input: ``worker_task`` ("stems" or "midi"), ``src_audio_url`` (the song, staged by the platform), and for MIDI
+    an optional ``bpm`` and ``stem_urls`` ({drums, bass, other, vocals}: stems already made for the song, so it
+    isn't separated again).
+
+    Output: ``{"status": "completed", "files": {label: link}, "audio_urls": [links]}``, or the usual failure. A MIDI
+    job that separates first keeps none of those stems: only the MIDI files come back.
+    """
+    task = input_data.get("worker_task")
+    if task not in EXTRACTION_TASKS:
+        return _failure(f"Unknown worker task: {str(task)[:40]!r}")
+    folder = tempfile.mkdtemp(prefix=f"{task}-")
+    try:
+        args = _extraction_args(task, input_data, folder)
+        files = _run_extract(task, args, os.path.join(folder, "out"))
+        links = _deliver_files(files, _job_key(job_id))
+        return {"status": "completed", "files": links, "audio_urls": list(links.values())}
+    except HandlerError as exc:
+        return _failure(str(exc))
+    except OSError as exc:
+        logger.exception("%s job failed on the worker's disk", task)
+        return _failure(f"{task.capitalize()} failed on the worker's disk: {type(exc).__name__}")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _extraction_args(task: str, input_data: dict, folder: str) -> list[str]:
+    url = input_data.get("src_audio_url")
+    if not url:
+        raise HandlerError(f"A {task} job needs src_audio_url")
+    source = _download_source(str(url), folder, "src_audio_url")
+    args = [EXTRACT_PYTHON, EXTRACT_SCRIPT, task, "--source", source, "--out", os.path.join(folder, "out")]
+    if task != "midi":
+        return args
+    bpm = input_data.get("bpm")
+    if bpm is not None:
+        try:
+            bpm = float(bpm)
+        except (TypeError, ValueError):
+            raise HandlerError("bpm must be a number") from None
+        if not math.isfinite(bpm):
+            raise HandlerError("bpm must be a number")
+        args += ["--bpm", str(bpm)]
+    stem_urls = input_data.get("stem_urls")
+    if stem_urls:
+        if not isinstance(stem_urls, dict) or set(stem_urls) != set(STEM_LABELS):
+            raise HandlerError(f"stem_urls must name exactly: {', '.join(STEM_LABELS)}")
+        stems_dir = os.path.join(folder, "stems")
+        os.mkdir(stems_dir)
+        for label in STEM_LABELS:
+            downloaded = _download_source(str(stem_urls[label]), folder, f"stem_{label}_url")
+            os.replace(downloaded, os.path.join(stems_dir, f"{label}.wav"))
+        args += ["--stems-dir", stems_dir]
+    return args
+
+
+def _run_extract(task: str, args: list[str], out_dir: str) -> dict[str, str]:
+    """Run extract.py; return label -> file path, each checked to be one of the task's files inside ``out_dir``."""
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=_EXTRACT_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise HandlerError(f"{task.capitalize()} took longer than {int(_EXTRACT_TIMEOUT)} s and was stopped") from None
+    except OSError as exc:
+        raise HandlerError(f"Couldn't start the {task} program: {exc}") from None
+    if done.returncode != 0:
+        lines = [line for line in (done.stderr or "").splitlines() if line.strip()]
+        reason = lines[-1][:_EXTRACT_ERROR_CHARS] if lines else f"exit code {done.returncode}"
+        logger.error("%s failed:\n%s", task, done.stderr)
+        raise HandlerError(f"{task.capitalize()} failed: {reason}")
+    try:
+        files = json.loads((done.stdout or "").strip().splitlines()[-1])["files"]
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise HandlerError(f"The {task} program gave no file list") from None
+    out_root = os.path.realpath(out_dir)
+    checked: dict[str, str] = {}
+    for label in _EXTRACT_OUTPUTS[task]:
+        path = files.get(label) if isinstance(files, dict) else None
+        if path is None:
+            continue
+        real = os.path.realpath(str(path))
+        if os.path.dirname(real) != out_root or not os.path.isfile(real):
+            raise HandlerError(f"The {task} program named a file outside its output folder")
+        checked[label] = real
+    if not checked:
+        raise HandlerError(f"The {task} program produced no files")
+    if task == "stems" and set(checked) != set(STEM_LABELS):
+        raise HandlerError(f"Separation produced only: {', '.join(checked)}")
+    return checked
+
+
+def _job_key(job_id: object) -> str:
+    """A storage-safe folder name for the job's files: RunPod's job id when it is plain, else a fresh one."""
+    text = str(job_id or "")
+    if text and len(text) <= 100 and all(ch.isalnum() or ch in "-_" for ch in text):
+        return text
+    return os.urandom(12).hex()
+
+
+def _deliver_files(files: dict[str, str], job_key: str) -> dict[str, str]:
+    """Upload each file to the staging bucket and return label -> presigned link (the bucket is required)."""
+    if not os.getenv("ACEMUSIC_S3_BUCKET"):
+        raise HandlerError("Stems and MIDI need ACEMUSIC_S3_BUCKET set on the worker to return their files")
+    if boto3 is None:
+        raise HandlerError("ACEMUSIC_S3_BUCKET is set but boto3 is not installed")
+    links: dict[str, str] = {}
+    try:
+        client, bucket, prefix, expiry = _s3_target()
+        for label, path in files.items():
+            ext = os.path.splitext(path)[1]
+            key = "/".join(part for part in (prefix, "runpod", job_key, f"{label}{ext}") if part)
+            with open(path, "rb") as body:
+                client.put_object(Bucket=bucket, Key=key, Body=body, ContentType=_content_type(ext))
+            links[label] = client.generate_presigned_url(
+                "get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=expiry
+            )
+    except Exception as exc:  # noqa: BLE001 - any upload failure means undeliverable files
+        raise HandlerError(f"Failed to deliver the files to S3: {type(exc).__name__}") from exc
+    return links
 
 
 # create_sample runs ACE-Step's language model in the request, so it answers only when the
@@ -767,15 +907,8 @@ def _deliver_audio(urls: list[str], task_id: str) -> list[str]:
         return urls
     if boto3 is None:
         raise HandlerError("ACEMUSIC_S3_BUCKET is set but boto3 is not installed")
-
-    prefix = (os.getenv("ACEMUSIC_S3_PREFIX") or "").strip("/")
-    expiry = _s3_url_expiry()
     try:
-        client = boto3.client(
-            "s3",
-            region_name=os.getenv("ACEMUSIC_S3_REGION") or None,
-            endpoint_url=os.getenv("ACEMUSIC_S3_ENDPOINT_URL") or None,
-        )
+        client, bucket, prefix, expiry = _s3_target()
         delivered: list[str] = []
         for index, url in enumerate(urls):
             ext = _audio_ext(url)
@@ -795,6 +928,19 @@ def _deliver_audio(urls: list[str], task_id: str) -> list[str]:
         return delivered
     except Exception as exc:  # noqa: BLE001 - any download/upload failure means undeliverable audio
         raise HandlerError(f"Failed to deliver audio to S3: {exc}") from exc
+
+
+def _s3_target():
+    """The staging bucket's client, bucket name, key prefix and link lifetime, from the ``ACEMUSIC_S3_*`` settings."""
+    if boto3 is None:
+        raise HandlerError("ACEMUSIC_S3_BUCKET is set but boto3 is not installed")
+    client = boto3.client(
+        "s3",
+        region_name=os.getenv("ACEMUSIC_S3_REGION") or None,
+        endpoint_url=os.getenv("ACEMUSIC_S3_ENDPOINT_URL") or None,
+    )
+    prefix = (os.getenv("ACEMUSIC_S3_PREFIX") or "").strip("/")
+    return client, os.environ["ACEMUSIC_S3_BUCKET"], prefix, _s3_url_expiry()
 
 
 def _download_clip(url: str) -> bytes:
@@ -833,6 +979,9 @@ def _audio_ext(url: str) -> str:
 
 def _content_type(ext: str) -> str:
     """MIME type for an audio extension, defaulting to a generic binary type."""
+    if ext.lower() in (".mid", ".midi"):
+        # The system's type table varies (some name it audio/sp-midi); MIDI files are audio/midi.
+        return "audio/midi"
     return mimetypes.guess_type(f"clip{ext}")[0] or "application/octet-stream"
 
 
