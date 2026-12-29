@@ -81,9 +81,12 @@ export function MoreOptionsSection({
   value,
   onChange,
   errors = {},
+  musicControls = true,
 }: {
   value: MoreOptions
   onChange: (patch: Partial<MoreOptions>) => void
+  /** Whether the model takes a set tempo, key, time signature and seed; ACE Music takes none, so they're hidden. */
+  musicControls?: boolean
   /** #339: messages shown beside their field; the section opens to show them. */
   errors?: Partial<Record<"bpm" | "duration", string>>
 }) {
@@ -116,30 +119,32 @@ export function MoreOptionsSection({
         hidden={!expanded}
         className="grid grid-cols-1 gap-4 sm:grid-cols-2"
       >
-        <Field label="BPM" htmlFor={id("bpm")}>
-          <div className="flex items-center gap-2">
-            <Input
-              id={id("bpm")}
-              type="number"
-              min={BPM_MIN}
-              max={BPM_MAX}
-              disabled={value.bpmAuto}
-              value={value.bpm}
-              onChange={(e) => onChange({ bpm: e.target.value })}
-              aria-invalid={!!errors.bpm}
-              aria-describedby={errors.bpm ? id("bpm-error") : undefined}
-            />
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Switch
-                id={id("bpm-auto")}
-                checked={value.bpmAuto}
-                onCheckedChange={(c) => onChange({ bpmAuto: c })}
+        {musicControls && (
+          <Field label="BPM" htmlFor={id("bpm")}>
+            <div className="flex items-center gap-2">
+              <Input
+                id={id("bpm")}
+                type="number"
+                min={BPM_MIN}
+                max={BPM_MAX}
+                disabled={value.bpmAuto}
+                value={value.bpm}
+                onChange={(e) => onChange({ bpm: e.target.value })}
+                aria-invalid={!!errors.bpm}
+                aria-describedby={errors.bpm ? id("bpm-error") : undefined}
               />
-              <Label htmlFor={id("bpm-auto")}>Auto</Label>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Switch
+                  id={id("bpm-auto")}
+                  checked={value.bpmAuto}
+                  onCheckedChange={(c) => onChange({ bpmAuto: c })}
+                />
+                <Label htmlFor={id("bpm-auto")}>Auto</Label>
+              </div>
             </div>
-          </div>
-          <FieldError id={id("bpm-error")} message={errors.bpm} />
-        </Field>
+            <FieldError id={id("bpm-error")} message={errors.bpm} />
+          </Field>
+        )}
 
         <Field label="Duration (seconds)" htmlFor={id("duration")}>
           <div className="flex flex-col gap-1.5">
@@ -188,37 +193,41 @@ export function MoreOptionsSection({
         {/* No style-influence slider: the song engine's turbo model has no matching
             setting (its guidance control is non-turbo only), so it would do nothing. */}
 
-        <Field label="Key" htmlFor={id("key")}>
-          <select
-            id={id("key")}
-            className={SELECT_CLASS}
-            value={value.key}
-            onChange={(e) => onChange({ key: e.target.value })}
-          >
-            <option value="">Any</option>
-            {KEY_OPTIONS.map((k) => (
-              <option key={k} value={k}>
-                {k}
-              </option>
-            ))}
-          </select>
-        </Field>
+        {musicControls && (
+          <>
+            <Field label="Key" htmlFor={id("key")}>
+              <select
+                id={id("key")}
+                className={SELECT_CLASS}
+                value={value.key}
+                onChange={(e) => onChange({ key: e.target.value })}
+              >
+                <option value="">Any</option>
+                {KEY_OPTIONS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </Field>
 
-        <Field label="Time signature" htmlFor={id("time-signature")}>
-          <select
-            id={id("time-signature")}
-            className={SELECT_CLASS}
-            value={value.timeSignature}
-            onChange={(e) => onChange({ timeSignature: e.target.value })}
-          >
-            <option value="">Any</option>
-            {VALID_TIME_SIGNATURES.map((ts) => (
-              <option key={ts} value={ts}>
-                {ts}
-              </option>
-            ))}
-          </select>
-        </Field>
+            <Field label="Time signature" htmlFor={id("time-signature")}>
+              <select
+                id={id("time-signature")}
+                className={SELECT_CLASS}
+                value={value.timeSignature}
+                onChange={(e) => onChange({ timeSignature: e.target.value })}
+              >
+                <option value="">Any</option>
+                {VALID_TIME_SIGNATURES.map((ts) => (
+                  <option key={ts} value={ts}>
+                    {ts}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </>
+        )}
 
         <Field label="Vocal gender">
           <div className="flex gap-1.5">
@@ -238,26 +247,28 @@ export function MoreOptionsSection({
           </div>
         </Field>
 
-        <Field label="Seed" htmlFor={id("seed")}>
-          <div className="flex items-center gap-2">
-            <Input
-              id={id("seed")}
-              type="number"
-              placeholder="Random"
-              disabled={value.seedRandom}
-              value={value.seed}
-              onChange={(e) => onChange({ seed: e.target.value })}
-            />
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Switch
-                id={id("seed-random")}
-                checked={value.seedRandom}
-                onCheckedChange={(c) => onChange({ seedRandom: c })}
+        {musicControls && (
+          <Field label="Seed" htmlFor={id("seed")}>
+            <div className="flex items-center gap-2">
+              <Input
+                id={id("seed")}
+                type="number"
+                placeholder="Random"
+                disabled={value.seedRandom}
+                value={value.seed}
+                onChange={(e) => onChange({ seed: e.target.value })}
               />
-              <Label htmlFor={id("seed-random")}>Random</Label>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Switch
+                  id={id("seed-random")}
+                  checked={value.seedRandom}
+                  onCheckedChange={(c) => onChange({ seedRandom: c })}
+                />
+                <Label htmlFor={id("seed-random")}>Random</Label>
+              </div>
             </div>
-          </div>
-        </Field>
+          </Field>
+        )}
 
         <Field label="Exclude styles" htmlFor={id("exclude")}>
           <Input

@@ -27,6 +27,40 @@ export type ModelInfo = {
 /** The fallback selection when a user has no saved default model preference. */
 export const DEFAULT_MODEL_KEY = "base"
 
+/** ACE Music's key: a hosted song model that makes new songs only, from a style and the musician's own lyrics. */
+export const ACE_MUSIC_MODEL_KEY = "ace-music-v1.1"
+
+/**
+ * The approved message for an ACE song with vocals and no lyrics (the API's own refusal says the same): ACE writes no
+ * lyrics, so the form asks for them, or Instrumental, before Create.
+ */
+export const ACE_LYRICS_NEEDED =
+  "ACE Music needs lyrics for a song with vocals. Add lyrics, choose Instrumental, or choose another model to have lyrics written for you."
+
+/** Whether `key` is ACE Music. */
+export function isAceMusic(key: string): boolean {
+  return key === ACE_MUSIC_MODEL_KEY
+}
+
+/**
+ * The model a sound is made with. ACE Music makes songs only, so with it picked a sound uses the model a song would
+ * fall back to (the standard default, else the first this account can use).
+ */
+export function soundModelKey(
+  models: ModelInfo[],
+  selected: string,
+  isPro: boolean
+): string {
+  if (!isAceMusic(selected)) return selected
+  const usable = models.filter(
+    (m) => !isAceMusic(m.key) && isModelAvailable(m) && (isPro || !m.pro_only)
+  )
+  return (
+    (usable.find((m) => m.key === DEFAULT_MODEL_KEY) ?? usable[0])?.key ??
+    DEFAULT_MODEL_KEY
+  )
+}
+
 /** Whether the engine can run `model` now. */
 export function isModelAvailable(model: ModelInfo): boolean {
   return model.available !== false
@@ -37,11 +71,17 @@ export function isModelAvailable(model: ModelInfo): boolean {
  * account. Prefers the standard default, then the first model this account can use. `selected` itself when it can
  * be used, or when the list hasn't loaded yet.
  */
-export function usableModelKey(models: ModelInfo[], selected: string, isPro: boolean): string {
+export function usableModelKey(
+  models: ModelInfo[],
+  selected: string,
+  isPro: boolean
+): string {
   const canUse = (m: ModelInfo) => isModelAvailable(m) && (isPro || !m.pro_only)
   const current = models.find((m) => m.key === selected)
   if (!current || canUse(current)) return selected
-  const fallback = models.find((m) => m.key === DEFAULT_MODEL_KEY && canUse(m)) ?? models.find(canUse)
+  const fallback =
+    models.find((m) => m.key === DEFAULT_MODEL_KEY && canUse(m)) ??
+    models.find(canUse)
   return fallback?.key ?? selected
 }
 
