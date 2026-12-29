@@ -52,6 +52,17 @@ JOB_TYPE = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _local_engine_available(monkeypatch):
+    """Editing jobs are routed before charging (as POST /generate is); no engine runs in CI, so report local up."""
+    from acemusic.api.services import routing
+
+    async def _up(url, timeout=routing.LOCAL_AVAILABILITY_TIMEOUT):
+        return True
+
+    monkeypatch.setattr(routing, "check_local_availability", _up)
+
+
 def _op_url(clip_id, operation: str) -> str:
     return f"{CLIPS_URL}/{clip_id}/{operation}"
 
