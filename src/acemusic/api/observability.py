@@ -6,7 +6,8 @@ incoming ``X-Request-ID`` (when it looks like one) or is generated, and goes bac
 reference, the access line and the traceback can be joined. Uvicorn's own access log can't see the request id, so
 this module writes the access line and the image runs uvicorn with ``--no-access-log``.
 
-Sentry is initialised only when ``ACEMUSIC_API_SENTRY_DSN`` is set; each event is tagged with the request id.
+Sentry is initialised only when ``ACEMUSIC_API_SENTRY_DSN`` is set; each event is tagged with the request id, and
+carries no cookies, headers, request body, query string, user or local variables.
 """
 
 import json
@@ -93,16 +94,36 @@ def configure_error_tracking(settings: ApiSettings) -> None:
         request_id = request_id_var.get()
         if request_id:
             event.setdefault("tags", {})["request_id"] = request_id
-        return event
+        return scrub_event(event)
 
+    # What leaves the API is limited here, not only in Sentry's project settings: no personal data, no request
+    # bodies, no local variables from stack frames, and no tracing. `scrub_event` is a second guard on top.
     sentry_sdk.init(
         dsn=settings.sentry_dsn,
         environment=settings.sentry_environment,
         release=os.environ.get("ACEMUSIC_BUILD_SHA") or None,
         traces_sample_rate=0.0,
         send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
         before_send=tag_request,
     )
+
+
+# The parts of an event's `request` that are kept: which route failed, not who asked or what they sent.
+_KEPT_REQUEST_FIELDS = ("method", "url")
+
+
+def scrub_event(event: dict) -> dict:
+    """Drop what could identify a person or carry what they sent: cookies, headers, body, query string, user."""
+    request = event.get("request")
+    if isinstance(request, dict):
+        kept = {key: request[key] for key in _KEPT_REQUEST_FIELDS if key in request}
+        if isinstance(kept.get("url"), str):
+            kept["url"] = kept["url"].split("?", 1)[0].split("#", 1)[0]
+        event["request"] = kept
+    event.pop("user", None)
+    return event
 
 
 class RequestIdMiddleware:
