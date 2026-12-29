@@ -29,6 +29,7 @@ from functools import partial
 from typing import Any
 
 from beanie import PydanticObjectId
+from beanie.operators import In
 from pymongo import ASCENDING, DESCENDING, ReturnDocument
 
 from acemusic.ace_music_client import AceMusicClient
@@ -803,8 +804,7 @@ class JobProcessor:
         storage = self._storage_factory()
         stored: list[tuple[Clip, str]] = []
 
-        async def store_clip(data: bytes, fmt: str, sha256: str) -> Clip:
-            clip_id = PydanticObjectId()
+        async def store_clip(data: bytes, fmt: str, sha256: str, clip_id: PydanticObjectId) -> Clip:
             path = f"{job.user_id}/{job.workspace_id}/clips/{clip_id}.{fmt}"
             await asyncio.to_thread(storage.upload, path, data)
             clip = self._build_clip(job, params, clip_id, path, fmt, self._measured_duration(data))
@@ -818,10 +818,11 @@ class JobProcessor:
                 job, client, store_clip, poll_interval=self._ace_music_poll_interval, timeout=self._ace_timeout
             )
         except Exception:
-            if stored:
-                await job.set(
-                    {Job.kept_credits: (job.kept_credits or 0.0) + credits_service.ACE_SONG_COST * len(stored)}
-                )
+            # Every song stored for this job, before a restart too, is the musician's to keep, at its price.
+            recorded = [PydanticObjectId(entry["clip_id"]) for entry in job.provider_clips or []]
+            delivered = await Clip.find(In(Clip.id, recorded)).count() if recorded else 0
+            if delivered:
+                await job.set({Job.kept_credits: credits_service.ACE_SONG_COST * delivered})
             raise
         except BaseException:
             await self._rollback_clips(storage, stored)

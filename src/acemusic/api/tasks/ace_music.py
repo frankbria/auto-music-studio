@@ -11,6 +11,8 @@ only ACE's slot, never one of the slots other jobs share.
 * **Polling:** every ``poll_interval`` seconds, as ACE asks, within ``timeout`` from the start of the run. ACE has no
   cancel, so a task given up on may still finish and be charged; its id is logged at error level so it can be
   collected (ACE keeps it for 7 days).
+* **Storing:** each song's clip id is saved on the job (``Job.provider_clips``) before the clip is stored. A requeued
+  job reuses a clip that is there, and stores a missing one under the same id, so a crash never stores a song twice.
 * **Downloading:** each song is downloaded as soon as it succeeds and stored with our others. ACE's links are never
   stored or shown: anyone holding one can download the file. A failed download is retried before the job fails.
 * **Failing:** an account problem (balance out, key refused, model not enabled) is logged at error level, which
@@ -26,6 +28,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from beanie import PydanticObjectId
+
 from acemusic.ace_music_client import AceMusicClient, AceMusicError, audio_format, song_links
 
 from ..models import Clip, Job
@@ -39,7 +43,8 @@ _DOWNLOAD_BACKOFF = 2.0
 #: The longest a 429 or a retryable error makes a submit wait before it tries again.
 _MAX_WAIT = 30.0
 
-StoreClip = Callable[[bytes, str, str], Awaitable[Clip]]
+#: ``store_clip(data, fmt, sha256, clip_id)``: upload one song and insert its clip under ``clip_id``.
+StoreClip = Callable[[bytes, str, str, PydanticObjectId], Awaitable[Clip]]
 
 
 def idempotency_key(job: Job, n: int) -> str:
@@ -112,8 +117,8 @@ async def run_ace_job(
 ) -> dict[str, Any]:
     """Make the request's songs at ACE and store them; returns ``{"clip_ids": [...]}``.
 
-    ``store_clip(data, fmt, sha256)`` uploads one song and inserts its clip; any clip stored before a later failure is
-    removed by the caller's rollback, so a failed request leaves nothing that looks made.
+    ``store_clip(data, fmt, sha256, clip_id)`` uploads one song and inserts its clip. A task whose clip is already
+    stored (a requeued job) is not fetched again.
     """
     params = dict(job.input_params or {})
     versions = int(params.get("ace_versions") or 1)
@@ -133,8 +138,12 @@ async def run_ace_job(
             break
         await job.set({Job.provider_task_ids: task_ids})
 
+    clips = {entry["task_id"]: entry["clip_id"] for entry in job.provider_clips or []}
     clip_ids: list[str] = []
     for task_id in task_ids[:versions]:
+        if task_id in clips and await Clip.get(PydanticObjectId(clips[task_id])) is not None:
+            clip_ids.append(clips[task_id])  # stored before a restart
+            continue
         try:
             task = await _poll(client, job, task_id, poll_interval, deadline)
             links = song_links(task)
@@ -146,7 +155,10 @@ async def run_ace_job(
             failure = failure or exc
             continue
         fmt = audio_format(data, fallback=wanted if links.get(wanted) else "mp3")
-        clip = await store_clip(data, fmt, hashlib.sha256(data).hexdigest())
+        if task_id not in clips:
+            clips[task_id] = str(PydanticObjectId())
+            await job.set({Job.provider_clips: [{"task_id": t, "clip_id": c} for t, c in clips.items()]})
+        clip = await store_clip(data, fmt, hashlib.sha256(data).hexdigest(), PydanticObjectId(clips[task_id]))
         clip_ids.append(str(clip.id))
     if failure is not None:
         raise failure

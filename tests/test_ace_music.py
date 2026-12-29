@@ -623,6 +623,68 @@ class TestHandler:
         await _processor(ace, storage)._handle_generate(job)
         assert ace.submits == []
 
+    async def test_a_song_stored_before_a_crash_is_not_stored_again(self, mongo_db, storage):
+        """A hard crash between storing the clip and completing the job: the requeued job reuses that clip."""
+        user, job = await _ace_job("ace-crash-stored@example.com")
+        ace = _FakeAce()
+        first = await _processor(ace, storage)._handle_generate(job)  # stored; the crash comes before completion
+        crashed = await Job.get(job.id)
+        assert crashed.provider_clips == [{"task_id": "t_1", "clip_id": first["clip_ids"][0]}]
+
+        polls = ace.polls
+        again = await _processor(ace, storage)._handle_generate(crashed)
+
+        assert again["clip_ids"] == first["clip_ids"]
+        assert await Clip.find(Clip.user_id == user.id).count() == 1
+        assert len(ace.submits) == 1 and ace.polls == polls  # neither resubmitted nor fetched again
+
+    async def test_a_song_recorded_but_not_yet_stored_keeps_its_id(self, mongo_db, storage):
+        """A crash after the clip id was saved but before the clip was: the song is stored once, under that id."""
+        user, job = await _ace_job("ace-crash-unstored@example.com")
+        recorded = str(PydanticObjectId())
+        await job.set({Job.provider_task_ids: ["t_1"], Job.provider_clips: [{"task_id": "t_1", "clip_id": recorded}]})
+        out = await _processor(_FakeAce(), storage)._handle_generate(job)
+        assert out["clip_ids"] == [recorded]
+        assert await Clip.find(Clip.user_id == user.id).count() == 1
+
+    async def test_a_song_stored_before_a_crash_is_kept_and_paid_for_when_the_next_fails(
+        self, mongo_db, storage, monkeypatch
+    ):
+        import asyncio
+
+        user, job = await _ace_job("ace-crash-then-fail@example.com", versions=2, cost=6.0)
+
+        class _CrashOnSecond(_FakeAce):
+            def get_task(self, task_id):
+                if task_id == "t_2":
+                    raise asyncio.CancelledError
+                return super().get_task(task_id)
+
+        class _SecondFails(_FakeAce):
+            def submit(self, params, *, idempotency_key):  # pragma: no cover - both tasks were saved
+                raise AssertionError("resubmitted")
+
+            def get_task(self, task_id):
+                if task_id == "t_2":
+                    return {"status": "failed", "error": {"type": "upstream_error", "message": "m"}}
+                return super().get_task(task_id)
+
+        # A hard crash: song 1 is stored and nothing is rolled back.
+        crashing = _processor(_CrashOnSecond(), storage)
+
+        async def no_rollback(*args):
+            return None
+
+        monkeypatch.setattr(crashing, "_rollback_clips", no_rollback)
+        with pytest.raises(asyncio.CancelledError):
+            await crashing._handle_generate(job)
+
+        await _processor(_SecondFails(), storage)._process_job(await Job.get(job.id))
+
+        assert (await Job.get(job.id)).status == JobStatus.FAILED
+        assert await Clip.find(Clip.user_id == user.id).count() == 1
+        assert await _balance(user) == 7.0  # paid 6; song 1 kept at its price, the failed song's 3 refunded
+
     async def test_versions_come_from_the_job(self, mongo_db, storage):
         _, job = await _ace_job("ace-two@example.com", versions=2)
         ace = _FakeAce()

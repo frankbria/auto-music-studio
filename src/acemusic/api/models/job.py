@@ -45,6 +45,9 @@ class Job(Document):
     #: ACE Music's task id for each song of an ACE request, saved as soon as ACE accepts it, so a job requeued after
     #: a restart goes on polling those tasks instead of submitting (and paying for) them again.
     provider_task_ids: list[str] = Field(default_factory=list)
+    #: The clip each ACE task's song is stored as (``{"task_id", "clip_id"}``), saved before the clip is, so a job
+    #: requeued after a crash reuses that clip, or stores the song under the same id, instead of storing it twice.
+    provider_clips: list[dict[str, str]] = Field(default_factory=list)
     #: What the musician is told when the job fails (#339): guidance, never an exception's text.
     error: str | None = None
     #: The failure's own text, for operators and the log; never sent to the job's owner (#339).
