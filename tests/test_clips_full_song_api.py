@@ -33,6 +33,17 @@ from tests.users import make_user
 CLIPS_URL = f"{API_V1_PREFIX}/clips"
 
 
+@pytest.fixture(autouse=True)
+def _local_engine_available(monkeypatch):
+    """Editing jobs are routed before charging (as POST /generate is); no engine runs in CI, so report local up."""
+    from acemusic.api.services import routing
+
+    async def _up(url, timeout=routing.LOCAL_AVAILABILITY_TIMEOUT):
+        return True
+
+    monkeypatch.setattr(routing, "check_local_availability", _up)
+
+
 def _url(clip_id) -> str:
     return f"{CLIPS_URL}/{clip_id}/full-song"
 
@@ -212,11 +223,16 @@ class TestValidation:
         assert resp.status_code == 422
         assert await Job.count() == 0
 
-    async def test_non_wav_source_returns_422(self, client, settings) -> None:
-        user, _, clip = await _user_with_clip("fs-mp3@example.com", duration=10.0, fmt="mp3")
+    async def test_an_unsupported_source_format_returns_422(self, client, settings) -> None:
+        user, _, clip = await _user_with_clip("fs-ogg@example.com", duration=10.0, fmt="ogg")
         resp = await client.post(_url(clip.id), json={}, headers=_auth_headers(user, settings))
         assert resp.status_code == 422
         assert await Job.count() == 0
+
+    async def test_an_mp3_source_is_accepted(self, client, settings) -> None:
+        user, _, clip = await _user_with_clip("fs-mp3@example.com", duration=10.0, fmt="mp3")
+        resp = await client.post(_url(clip.id), json={}, headers=_auth_headers(user, settings))
+        assert resp.status_code == 202
 
 
 # ---------------------------------------------------------------------------

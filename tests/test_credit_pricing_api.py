@@ -12,7 +12,7 @@ from beanie import PydanticObjectId
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
-from acemusic.api.models import Clip, CreditTransaction, Job, User
+from acemusic.api.models import Clip, CreditTransaction, Job, JobStatus, User
 from acemusic.api.services import credits as credits_service
 from acemusic.api.services.tiers import PRO
 from acemusic.api.settings import ApiSettings
@@ -71,6 +71,45 @@ async def _wav_clip(user: User) -> Clip:
 
 async def _balance(user: User) -> float:
     return (await User.get(user.id)).credits_balance
+
+
+class TestDawExport:
+    """The DAW pack (a song's stems and MIDI) costs what those two cost on their own: 2 credits."""
+
+    _URL = "export/daw"
+
+    async def test_two_credits_are_charged_and_recorded(self, client, settings) -> None:
+        user = await make_user("daw-cost@example.com", tier=PRO, credits_balance=10.0)
+        clip = await _wav_clip(user)
+
+        resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/{self._URL}", headers=_auth(user, settings))
+
+        assert resp.status_code == 202, resp.text
+        assert await _balance(user) == 8.0
+        rows = await CreditTransaction.find(CreditTransaction.job_id == resp.json()["job_id"]).to_list()
+        assert [(r.action_type, r.amount) for r in rows] == [("daw_export", -2.0)]
+
+    async def test_too_few_credits_is_refused_and_charges_nothing(self, client, settings) -> None:
+        user = await make_user("daw-short@example.com", tier=PRO, credits_balance=1.0)
+        clip = await _wav_clip(user)
+
+        resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/{self._URL}", headers=_auth(user, settings))
+
+        assert resp.status_code == 402, resp.text
+        assert await _balance(user) == 1.0
+        assert await Job.find(Job.user_id == user.id).count() == 0
+
+    async def test_a_failed_export_is_refunded(self, client, settings) -> None:
+        user = await make_user("daw-refund@example.com", tier=PRO, credits_balance=10.0)
+        clip = await _wav_clip(user)
+        resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/{self._URL}", headers=_auth(user, settings))
+        job = await Job.get(PydanticObjectId(resp.json()["job_id"]))
+        job.status = JobStatus.FAILED
+        await job.save()
+
+        await credits_service.refund_failed_job(job)
+
+        assert await _balance(user) == 10.0
 
 
 class TestNewlyPricedActions:

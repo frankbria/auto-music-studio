@@ -8,7 +8,8 @@ a queued :class:`~acemusic.api.models.job.Job`, return 202. The build (stems +
 MIDI resolution and ZIP assembly) runs in the background worker, which uploads
 the bundle to a predictable per-clip key. The GET serves that object directly —
 no job id needed — using the same owner-or-public visibility rule as the audio
-download. Like editing/extraction, DAW export deducts no credits.
+download. The pack costs :data:`~acemusic.api.services.credits.DAW_EXPORT_COST` credits, charged when the job is
+queued and refunded if it fails, like stems and MIDI.
 """
 
 import asyncio
@@ -19,12 +20,15 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel
 
 from acemusic.daw_export import project_slug
+from acemusic.stems_client import STEM_LABELS
 from acemusic.storage import get_storage_backend
 
 from ..auth.dependencies import CurrentUser, get_current_user, require_capability, require_existing_user
 from ..models import Clip
-from ..services import clips as clip_service, daw_export as daw_export_service
+from ..services import availability, clips as clip_service, credits as credits_service, daw_export as daw_export_service
 from ..services.tiers import Capability
+from ..tasks.daw_export import midi_complete, stem_children
+from ._validators import refuse_unless_available
 
 logger = logging.getLogger(__name__)
 
@@ -70,10 +74,25 @@ async def create_daw_export(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"unsupported format {fmt!r} for DAW export; currently only wav is supported.",
         )
-    job = await daw_export_service.create_daw_export_job(
+    # The build separates stems and transcribes MIDI for whatever isn't already stored, so it needs those libraries
+    # unless the song's stems and MIDI are all there. Refused up front, like the stems and MIDI routes.
+    needs_stems = len(await stem_children(clip.id)) < len(STEM_LABELS)
+    needs_midi = not midi_complete(clip)
+    refuse_unless_available(
+        (not needs_stems or availability.stems_available()) and (not needs_midi or availability.midi_available()),
+        availability.DAW_EXPORT_COMING_SOON_DETAIL,
+    )
+    # Charged only once the format and availability checks have passed, so a request that was never going to run
+    # costs nothing; a job that fails later is refunded by the worker.
+    job = await credits_service.charge_and_create(
         user_id=clip.user_id,
-        workspace_id=clip.workspace_id,
-        clip_id=clip.id,
+        cost=credits_service.DAW_EXPORT_COST,
+        action_type=daw_export_service.DAW_EXPORT_JOB_TYPE,
+        create=lambda: daw_export_service.create_daw_export_job(
+            user_id=clip.user_id,
+            workspace_id=clip.workspace_id,
+            clip_id=clip.id,
+        ),
     )
     return DawExportJobResponse(job_id=str(job.id))
 

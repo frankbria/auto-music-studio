@@ -1199,3 +1199,169 @@ class TestModuleContract:
         # proving runpod.serverless.start is not invoked at import time.
         assert callable(handler_mod.handler)
         assert callable(handler_mod.start_api_server)
+
+
+class TestSourceAudio:
+    """Editing jobs name their source song by a presigned link; the worker downloads it and passes the engine a path."""
+
+    @pytest.fixture(autouse=True)
+    def _staging_host(self, monkeypatch):
+        monkeypatch.setenv("ACEMUSIC_S3_ENDPOINT_URL", "https://bucket.example")
+
+    @staticmethod
+    def _stream(chunks=(b"RIFFdata",), status=200, error=None):
+        seen = {}
+
+        class _Response:
+            status_code = status
+
+            def iter_bytes(self):
+                yield from chunks
+
+        class _Ctx:
+            def __enter__(self):
+                return _Response()
+
+            def __exit__(self, *exc):
+                return False
+
+        def stream(method, url, **kwargs):
+            seen.setdefault("urls", []).append(url)
+            seen["kwargs"] = kwargs
+            if error:
+                raise error
+            return _Ctx()
+
+        return stream, seen
+
+    def _run(self, handler_mod, task_input, stream):
+        post = MagicMock(side_effect=[_release("t"), _query(1, result=_RESULT_TWO_CLIPS)])
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.httpx, "stream", stream),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler({"input": task_input})
+        return out, post
+
+    def test_downloads_the_sources_and_sends_paths(self, handler_mod):
+        stream, seen = self._stream()
+        sent = {}
+
+        def post_side(url, **kwargs):
+            if url.endswith("/release_task"):
+                body = kwargs["json"]
+                sent.update(body)
+                # The files exist while the engine is asked to read them.
+                sent["exists"] = all(os.path.exists(body[f]) for f in ("src_audio_path", "reference_audio_path"))
+                return _release("t")
+            return _query(1, result=_RESULT_TWO_CLIPS)
+
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", MagicMock(side_effect=post_side)),
+            patch.object(handler_mod.httpx, "stream", stream),
+            patch.object(handler_mod.time, "sleep"),
+        ):
+            out = handler_mod.handler(
+                {
+                    "input": {
+                        "task_type": "repaint",
+                        "src_audio_url": "https://bucket.example/runpod/sources/j1/source.mp3?X-Amz-Signature=s",
+                        "reference_audio_url": "https://bucket.example/runpod/sources/j1/ref.wav?X-Amz-Signature=s",
+                    }
+                }
+            )
+        assert out["status"] == "completed"
+        assert "src_audio_url" not in sent and "reference_audio_url" not in sent
+        assert sent["src_audio_path"].endswith(".mp3")
+        assert sent["exists"] is True
+        # Removed once the job is over.
+        assert not os.path.exists(sent["src_audio_path"])
+        assert "headers" not in seen["kwargs"]  # no worker credential goes to the bucket
+
+    def test_a_job_without_sources_is_unchanged(self, handler_mod):
+        stream, seen = self._stream()
+        _, post = self._run(handler_mod, {"prompt": "x"}, stream)
+        assert post.call_args_list[0].kwargs["json"] == {"prompt": "x"}
+        assert "urls" not in seen
+
+    def test_only_https_links(self, handler_mod):
+        stream, seen = self._stream()
+        out, post = self._run(handler_mod, {"src_audio_url": "file:///etc/passwd"}, stream)
+        assert out["status"] == "failed"
+        assert "https" in out["error"]
+        assert "urls" not in seen
+        post.assert_not_called()
+
+    def test_a_failed_download_fails_the_job_without_naming_the_link(self, handler_mod):
+        stream, _ = self._stream(status=403)
+        out, post = self._run(
+            handler_mod, {"src_audio_url": "https://bucket.example/x.wav?X-Amz-Signature=secret"}, stream
+        )
+        assert out["status"] == "failed"
+        assert "HTTP 403" in out["error"]
+        assert "secret" not in out["error"]
+        post.assert_not_called()
+
+    def test_a_network_error_does_not_leak_the_link(self, handler_mod):
+        stream, _ = self._stream(error=httpx.ConnectError("boom https://bucket.example/x?X-Amz-Signature=secret"))
+        out, _ = self._run(
+            handler_mod, {"src_audio_url": "https://bucket.example/x.wav?X-Amz-Signature=secret"}, stream
+        )
+        assert out["status"] == "failed"
+        assert "secret" not in out["error"]
+
+    def test_an_oversized_source_is_refused(self, handler_mod, monkeypatch):
+        monkeypatch.setattr(handler_mod, "_SOURCE_AUDIO_MAX_BYTES", 4)
+        stream, _ = self._stream(chunks=(b"abc", b"def"))
+        out, _ = self._run(handler_mod, {"src_audio_url": "https://bucket.example/x.wav"}, stream)
+        assert out["status"] == "failed"
+        assert "larger" in out["error"]
+
+    def test_an_empty_source_is_refused(self, handler_mod):
+        stream, _ = self._stream(chunks=())
+        out, _ = self._run(handler_mod, {"src_audio_url": "https://bucket.example/x.wav"}, stream)
+        assert out["status"] == "failed"
+        assert "empty" in out["error"]
+
+
+class TestSourceAudioHost:
+    """Source links are fetched only from the staging bucket's host (the worker's ACEMUSIC_S3_ENDPOINT_URL)."""
+
+    def _run(self, handler_mod, url):
+        stream, seen = TestSourceAudio._stream()
+        out, post = TestSourceAudio()._run(handler_mod, {"src_audio_url": url}, stream)
+        return out, post, seen
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://evil.example/runpod/sources/j/x.wav",
+            "https://bucket.example.evil.example/x.wav",
+            "https://bucket.example@evil.example/x.wav",
+            "https://bucket.example:8443/x.wav",
+            "https://169.254.169.254/latest/meta-data",
+        ],
+    )
+    def test_any_other_host_is_refused(self, handler_mod, monkeypatch, url):
+        monkeypatch.setenv("ACEMUSIC_S3_ENDPOINT_URL", "https://bucket.example")
+        out, post, seen = self._run(handler_mod, url)
+        assert out["status"] == "failed"
+        assert "not on the staging bucket's host" in out["error"]
+        assert "urls" not in seen
+        post.assert_not_called()
+
+    def test_the_staging_host_is_fetched(self, handler_mod, monkeypatch):
+        monkeypatch.setenv("ACEMUSIC_S3_ENDPOINT_URL", "https://Bucket.Example")
+        out, _, seen = self._run(handler_mod, "https://bucket.example/ams-runpod-audio/runpod/sources/j/x.wav?sig=s")
+        assert out["status"] == "completed"
+        assert len(seen["urls"]) == 1
+
+    def test_without_the_endpoint_setting_every_link_is_refused(self, handler_mod, monkeypatch):
+        monkeypatch.delenv("ACEMUSIC_S3_ENDPOINT_URL", raising=False)
+        out, post, seen = self._run(handler_mod, "https://bucket.example/x.wav")
+        assert out["status"] == "failed"
+        assert "ACEMUSIC_S3_ENDPOINT_URL" in out["error"]
+        assert "urls" not in seen
