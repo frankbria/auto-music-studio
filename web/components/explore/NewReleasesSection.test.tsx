@@ -43,4 +43,17 @@ describe("NewReleasesSection viewer ownership (#653)", () => {
     const [, init] = fetchMock.mock.calls[0]
     expect(new Headers(init?.headers).get("authorization")).toBeNull()
   })
+
+  it("carries a visitor's ad tags on Make one yourself when there are no songs yet (#909)", async () => {
+    stubViewerAwareDiscover([], "mine")
+    window.history.replaceState(null, "", "/explore?utm_source=youtube&ref=x")
+    try {
+      render(<NewReleasesSection />)
+      expect(
+        await screen.findByRole("link", { name: "Make one yourself" })
+      ).toHaveAttribute("href", "/create?utm_source=youtube")
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
+  })
 })

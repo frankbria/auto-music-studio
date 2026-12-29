@@ -22,13 +22,14 @@ import {
   parseJsonObject,
   readBodyCapped,
 } from "@/lib/proxy-fetch"
+import { isSourceValue } from "@/lib/signup-source"
 
 // Check an emailed sign-in code in the browser that asked for it: forward the challenge cookie, the
 // visitor's IP and the code to the backend, then keep the session the same way the OAuth callback does.
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const raw = await readBodyCapped(request)
   if (raw === null) return bodyTooLarge()
-  const { email, code } = parseJsonObject(raw)
+  const { email, code, source } = parseJsonObject(raw)
   if (typeof email !== "string" || typeof code !== "string" || !code.trim()) {
     return NextResponse.json(
       { detail: "Enter the code from the email." },
@@ -50,7 +51,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         ...clientIpHeaders(request),
         ...(cookieHeader ? { cookie: cookieHeader } : {}),
       },
-      body: JSON.stringify({ email, code }),
+      body: JSON.stringify({
+        email,
+        code,
+        ...(isSourceValue(source) ? { source } : {}),
+      }),
     })
   } catch {
     return NextResponse.json(

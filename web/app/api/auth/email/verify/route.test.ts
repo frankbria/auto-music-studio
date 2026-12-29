@@ -37,6 +37,28 @@ function backend(status: number, body: unknown) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe("email verify route", () => {
+  it("sends on a well-formed signup source and drops anything else", async () => {
+    const fetchMock = backend(200, {
+      access_token: "a",
+      refresh_token: "r",
+      expires_in: 900,
+    })
+    await POST(
+      request({ email: "a@example.com", code: "1", source: "tiktok|paid" })
+    )
+    await POST(request({ email: "a@example.com", code: "1", source: "<b>" }))
+
+    const bodies = fetchMock.mock.calls.map((call) =>
+      JSON.parse((call as unknown as [string, RequestInit])[1].body as string)
+    )
+    expect(bodies[0]).toEqual({
+      email: "a@example.com",
+      code: "1",
+      source: "tiktok|paid",
+    })
+    expect(bodies[1]).toEqual({ email: "a@example.com", code: "1" })
+  })
+
   it("forwards the free-credit mark and sets it for as long as the backend says", async () => {
     const fetchMock = backend(200, {
       access_token: "a",

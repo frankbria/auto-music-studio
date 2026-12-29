@@ -1,5 +1,3 @@
-import Link from "next/link"
-
 import { FeaturedSongs } from "@/components/explore/FeaturedSongs"
 import { AdTagFields, AdTagLink } from "@/components/home/AdTags"
 import { SignInLink } from "@/components/layout/SignInLink"
@@ -360,7 +358,7 @@ export default function HomePage() {
               <AdTagLink href="/create">Make a song free</AdTagLink>
             </Button>
             <Button asChild size="lg" variant="outline">
-              <Link href="/pricing">See plans and prices</Link>
+              <AdTagLink href="/pricing">See plans and prices</AdTagLink>
             </Button>
           </div>
         </section>
@@ -384,9 +382,9 @@ export default function HomePage() {
         </section>
 
         <p className="text-sm">
-          <Link href="/explore" className="underline">
+          <AdTagLink href="/explore" className="underline">
             Explore music
-          </Link>
+          </AdTagLink>
         </p>
 
         <SiteFooter />

@@ -4,6 +4,8 @@ import { Suspense, type ComponentProps } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 
+import { withUtm } from "@/lib/signup-source"
+
 // A link's ad tags go on to Create and sign-in in the URL, so a new account can record them. Nothing is stored.
 const AD_TAGS = ["utm_source", "utm_medium", "utm_campaign"] as const
 
@@ -33,12 +35,15 @@ export function AdTagFields() {
 type LinkProps = Omit<ComponentProps<typeof Link>, "href"> & { href: string }
 
 function TaggedLink({ href, ...props }: LinkProps) {
-  const tags = useAdTags()
-  const query = new URLSearchParams(tags).toString()
-  return <Link href={query ? `${href}?${query}` : href} {...props} />
+  const search = useSearchParams()
+  return <Link href={withUtm(href, search.toString())} {...props} />
 }
 
-/** A link that carries this page's ad tags. Other props (a Button's class, for one) reach the link itself. */
+/**
+ * A link that carries this page's ad tags, added to any query the link already has. Every link from a landing page
+ * on towards Create or sign-in uses it (Create, Pricing, Explore, and Pricing's plan buttons), so a visitor who looks
+ * around first still brings the tags to sign-in. Other props (a Button's class, for one) reach the link itself.
+ */
 export function AdTagLink(props: LinkProps) {
   return (
     <Suspense fallback={<Link {...props} />}>

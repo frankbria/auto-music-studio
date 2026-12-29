@@ -75,7 +75,7 @@ from ..auth.tokens import create_access_token, create_refresh_token
 from ..errors import error_response
 from ..exceptions import EmailAlreadyRegisteredError
 from ..models import SigninCode, User
-from ..services import free_credits, users as user_service, workspaces as workspace_service
+from ..services import free_credits, signup_source, users as user_service, workspaces as workspace_service
 from ..settings import ApiSettings
 from ..utils.rate_limit import client_key
 
@@ -95,6 +95,8 @@ class LoginResponse(BaseModel):
 class CallbackRequest(BaseModel):
     code: str
     state: str
+    #: The ad tags of the link that brought this browser, if any (``services/signup_source``).
+    source: str | None = Field(default=None, max_length=200)
 
 
 class RefreshRequest(BaseModel):
@@ -113,6 +115,8 @@ class EmailStartResponse(BaseModel):
 class EmailVerifyRequest(BaseModel):
     email: EmailStr
     code: str = Field(min_length=1, max_length=20)
+    #: As on :class:`CallbackRequest`.
+    source: str | None = Field(default=None, max_length=200)
 
 
 class LogoutRequest(BaseModel):
@@ -307,6 +311,7 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
             # permission move together if either is ever changed.
             email_verified=info.email_verified,
             signup_rules=free_credits.rules_for(request, settings),
+            source=signup_source.parse(body.source),
         )
     except EmailAlreadyRegisteredError as exc:
         # Unreachable from here while the 403 gate above stands, and kept deliberately:
@@ -545,7 +550,9 @@ async def email_verify(body: EmailVerifyRequest, request: Request, response: Res
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_BAD_CODE)
 
     response.delete_cookie(email_code.CHALLENGE_COOKIE, path=_state_cookie_path(request))
-    user = await user_service.get_or_create_email_user(email, signup_rules=free_credits.rules_for(request, settings))
+    user = await user_service.get_or_create_email_user(
+        email, signup_rules=free_credits.rules_for(request, settings), source=signup_source.parse(body.source)
+    )
     return await _complete_sign_in(user, settings)
 
 
