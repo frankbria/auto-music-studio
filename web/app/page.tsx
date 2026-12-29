@@ -7,8 +7,14 @@ import { SignInLink } from "@/components/layout/SignInLink"
 import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { COMING_SOON_LABEL, EDITING_TOOLS_COMING_SOON } from "@/lib/coming-soon"
 
-const features: { title: string; description: string; pro?: boolean }[] = [
+const features: {
+  title: string
+  description: string
+  pro?: boolean
+  comingSoon?: boolean
+}[] = [
   {
     title: "Make a song from a sentence",
     description:
@@ -16,20 +22,19 @@ const features: { title: string; description: string; pro?: boolean }[] = [
   },
   {
     title: "Rework it until it's right",
+    comingSoon: EDITING_TOOLS_COMING_SOON,
     description:
       "Extend a song, cover it in another style, repaint a section, add vocals or mash two songs together.",
   },
   {
     title: "Mix it in the Studio",
     pro: true,
-    description:
-      "Arrange songs on tracks and export the mix, or split a song into stems for your DAW.",
+    description: "Arrange songs on tracks and export the mix.",
   },
   {
-    title: "Master it and release it",
+    title: "Master it",
     pro: true,
-    description:
-      "Master your track, generate cover art, and publish to SoundCloud without leaving the app.",
+    description: "Master your track to a professional loudness target.",
   },
 ]
 
@@ -60,6 +65,9 @@ export default function HomePage() {
               <h2 className="flex items-center gap-2 font-semibold">
                 {feature.title}
                 {feature.pro && <Badge variant="secondary">Pro</Badge>}
+                {feature.comingSoon && (
+                  <Badge variant="outline">{COMING_SOON_LABEL}</Badge>
+                )}
               </h2>
               <p className="text-sm leading-relaxed text-muted-foreground">
                 {feature.description}
@@ -69,8 +77,8 @@ export default function HomePage() {
         </ul>
 
         <p className="text-sm leading-relaxed text-muted-foreground">
-          The Free plan covers making and editing songs and downloading them as
-          MP3, with no card needed. Pro adds the features marked above.
+          The Free plan covers making songs and downloading them as MP3, with no
+          card needed. Pro adds the features marked Pro.
         </p>
 
         <div className="flex flex-wrap gap-3">
