@@ -27,8 +27,14 @@ from acemusic.stems_client import STEM_LABELS
 
 from ..auth.dependencies import CurrentUser, get_current_user, require_capability, require_existing_user
 from ..models import Clip
-from ..services import clips as clip_service, credits as credits_service, extraction as extraction_service
+from ..services import (
+    availability,
+    clips as clip_service,
+    credits as credits_service,
+    extraction as extraction_service,
+)
 from ..services.tiers import Capability
+from ._validators import refuse_unless_available
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +133,7 @@ async def separate_stems(
         return _stems_result(clip, existing)
 
     _require_wav(clip)
+    refuse_unless_available(availability.stems_available(), availability.STEMS_COMING_SOON_DETAIL)
     # Charged only once the cache miss and the format check have passed, so a
     # request that was never going to run costs nothing (US-26.1).
     job = await credits_service.charge_and_create(
@@ -180,6 +187,7 @@ async def extract_midi(
         return await _midi_result(clip)
 
     _require_wav(clip)
+    refuse_unless_available(availability.midi_available(), availability.MIDI_COMING_SOON_DETAIL)
     job = await credits_service.charge_and_create(
         user_id=clip.user_id,
         cost=credits_service.MIDI_COST,
