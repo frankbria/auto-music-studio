@@ -8,6 +8,9 @@ import {
   clearStateCookies,
   collectStateCookies,
   cookieOptions,
+  freeClaimedCookie,
+  joinCookies,
+  markFreeClaimed,
 } from "@/lib/auth-server"
 import {
   bodyTooLarge,
@@ -41,7 +44,10 @@ export async function POST(
     )
   }
 
-  const cookieHeader = collectStateCookies(request)
+  const cookieHeader = joinCookies(
+    collectStateCookies(request),
+    freeClaimedCookie(request)
+  )
   const res = await fetch(`${BACKEND_URL}/api/v1/auth/callback/${provider}`, {
     method: "POST",
     headers: {
@@ -80,6 +86,7 @@ export async function POST(
     body.access_token,
     accessCookieOptions(body.expires_in)
   )
+  markFreeClaimed(request, out, body.free_credits_browser_mark)
   clearStateCookies(request, out)
   return out
 }
