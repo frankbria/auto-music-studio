@@ -38,6 +38,11 @@ class TestCanonicalEmail:
             ("musician+a+b@example.com", "musician@example.com"),
             ("Jo.Smith@gmail.com", "josmith@gmail.com"),
             ("j.o.smith+x@googlemail.com", "josmith@gmail.com"),
+            ("musician-shop@yahoo.com", "musician@yahoo.com"),
+            ("Musician-Shop@ymail.com", "musician@ymail.com"),
+            ("musician-x@yahoo.co.uk", "musician@yahoo.co.uk"),
+            # A hyphen is part of the name elsewhere.
+            ("jo-smith@example.com", "jo-smith@example.com"),
             # Dots matter outside Gmail: they can be different inboxes.
             ("jo.smith@example.com", "jo.smith@example.com"),
             # Nothing left before the tag: keep the address as it was.
@@ -60,6 +65,32 @@ class TestThrowaway:
 
     def test_the_list_is_the_pinned_copy(self):
         assert len(free_credits._throwaway_domains()) == 12731
+
+
+class TestRelay:
+    @pytest.mark.parametrize(
+        "email", ["a1b2@simplelogin.com", "x.y@aleeas.com", "abc123@mozmail.com", "me@duck.com", "q@user.anonaddy.com"]
+    )
+    def test_relay_services_are_relays(self, email):
+        assert free_credits.is_relay(email)
+
+    @pytest.mark.parametrize("email", ["me@privaterelay.appleid.com", "me@gmail.com", "me@proton.me"])
+    def test_apple_hide_my_email_and_ordinary_providers_are_not(self, email):
+        assert not free_credits.is_relay(email)
+
+
+class TestNetworkOf:
+    def test_ipv6_counts_by_its_64(self):
+        same = free_credits.network_slot("2001:db8:1:2::5", "x" * 40).key
+        assert free_credits.network_slot("2001:db8:1:2:ffff::9", "x" * 40).key == same
+        assert free_credits.network_slot("2001:db8:1:3::5", "x" * 40).key != same
+
+    def test_ipv4_counts_by_address(self):
+        assert free_credits.network_of("203.0.113.7") == "203.0.113.7"
+        assert (
+            free_credits.network_slot("203.0.113.8", "x" * 40).key
+            != free_credits.network_slot("203.0.113.7", "x" * 40).key
+        )
 
 
 class TestNetworkKey:
@@ -165,6 +196,12 @@ class TestNotice:
             self._refused(free_credits.NETWORK_LIMIT), self._settings(**_OPEN, sales_paused=True)
         )
 
+    def test_a_relay_address_is_told_why(self):
+        note = free_credits.notice(self._refused(free_credits.RELAY_ADDRESS), self._settings(**_OPEN))
+        assert note == (
+            "Free credits don't go to accounts on email relay addresses. You can still buy credits or a plan."
+        )
+
     def test_nor_while_billing_is_not_set_up(self):
         assert "buy" not in free_credits.notice(self._refused(), self._settings())
 
@@ -247,6 +284,12 @@ class TestEmailSignup:
         await _sign_in(app, outbox, "person1@example.com")
         assert (await _account("person1@example.com")).free_credits_withheld is None
         assert await User.find_all().count() == 2
+
+    async def test_a_relay_address_signs_up_with_no_free_credits(self, app, outbox):  # noqa: F811
+        assert (await _sign_in(app, outbox, "a1b2c3@simplelogin.com")).status_code == 200
+        user = await _account("a1b2c3@simplelogin.com")
+        assert user.free_credits_withheld == free_credits.RELAY_ADDRESS
+        assert user.credits_balance == 0.0
 
     async def test_throwaway_domains_get_no_code(self, app, outbox):  # noqa: F811
         async with _client(app) as client:
