@@ -18,7 +18,14 @@ from acemusic.api.main import API_V1_PREFIX, create_app
 from acemusic.api.models import SignupNetworkCount, User
 from acemusic.api.services import credits as credits_service, free_credits, users as user_service
 from acemusic.api.settings import ApiSettings
-from tests.test_email_signin import START, VERIFY, _client, _enabled, outbox  # noqa: F401  (outbox is a fixture)
+from tests.test_email_signin import (
+    START,
+    VERIFY,
+    _age_codes,
+    _client,
+    _enabled,
+    outbox,  # noqa: F401  (outbox is a fixture)
+)
 from tests.users import make_user
 
 BALANCE = f"{API_V1_PREFIX}/credits/balance"
@@ -413,3 +420,77 @@ class TestMonthlyTopUp:
     async def test_a_paid_plan_still_gets_its_allocation(self, mongo_db):
         user = await credits_service.apply_monthly_reset(await self._overdue(tier="pro"))
         assert user.credits_balance == 500.0
+
+
+# ---------------------------------------------------------------------------
+# One free allowance per browser every 30 days (abuse.md P4)
+# ---------------------------------------------------------------------------
+
+
+async def _sign_in_marked(app, outbox, email, *, marked: bool, ip="203.0.113.7"):  # noqa: F811
+    async with _client(app, ip) as client:
+        if marked:
+            client.cookies.set(free_credits.BROWSER_COOKIE, "1")
+        started = await client.post(START, json={"email": email})
+        assert started.status_code == 200, started.text
+        return await client.post(VERIFY, json={"email": email, "code": outbox[-1]["code"]})
+
+
+@pytest.mark.integration
+class TestOneAllowancePerBrowser:
+    async def test_an_account_with_the_free_credits_marks_its_browser_for_30_days(self, app, outbox):  # noqa: F811
+        resp = await _sign_in_marked(app, outbox, "first@example.com", marked=False)
+        assert resp.status_code == 200
+        mark = resp.json()["free_credits_browser_mark"]
+        assert 30 * 86400 - 60 < mark <= 30 * 86400
+
+    async def test_a_new_account_in_a_marked_browser_gets_no_free_credits(self, app, outbox):  # noqa: F811
+        resp = await _sign_in_marked(app, outbox, "second@example.com", marked=True)
+        assert resp.status_code == 200
+        user = await _account("second@example.com")
+        assert user.free_credits_withheld == free_credits.BROWSER_LIMIT
+        assert user.credits_balance == 0.0
+        assert resp.json()["free_credits_browser_mark"] is None
+
+    async def test_signing_in_to_an_existing_account_is_unaffected(self, app, outbox):  # noqa: F811
+        await _sign_in_marked(app, outbox, "first@example.com", marked=False)
+        await _age_codes(60)
+        resp = await _sign_in_marked(app, outbox, "first@example.com", marked=True, ip="198.51.100.40")
+        assert resp.status_code == 200
+        user = await _account("first@example.com")
+        assert user.free_credits_withheld is None
+        assert user.credits_balance == 10.0
+
+
+class TestBrowserMarkSeconds:
+    def _settings(self, on=True) -> ApiSettings:
+        return ApiSettings(_env_file=None, free_credit_rules_enabled=on)
+
+    def _user(self, *, days_old: float, tier="free", withheld=None) -> User:
+        return User.model_construct(
+            email="u@example.com",
+            name="",
+            subscription_tier=tier,
+            free_credits_withheld=withheld,
+            created_at=datetime.now(timezone.utc) - timedelta(days=days_old),
+        )
+
+    def test_the_rest_of_the_30_days_after_the_account_opened(self):
+        seconds = free_credits.browser_mark_seconds(self._user(days_old=10), self._settings())
+        assert 20 * 86400 - 60 < seconds <= 20 * 86400
+
+    def test_an_older_account_marks_nothing(self):
+        assert free_credits.browser_mark_seconds(self._user(days_old=31), self._settings()) is None
+
+    def test_an_account_without_the_free_credits_or_on_a_paid_plan_marks_nothing(self):
+        settings = self._settings()
+        assert free_credits.browser_mark_seconds(self._user(days_old=1, withheld="network_limit"), settings) is None
+        assert free_credits.browser_mark_seconds(self._user(days_old=1, tier="pro"), settings) is None
+
+    def test_nothing_while_the_rules_are_off(self):
+        assert free_credits.browser_mark_seconds(self._user(days_old=1), self._settings(on=False)) is None
+
+    def test_a_stored_time_without_a_zone_reads_as_utc(self):
+        user = self._user(days_old=0)
+        user.created_at = user.created_at.replace(tzinfo=None)
+        assert free_credits.browser_mark_seconds(user, self._settings()) > 29 * 86400

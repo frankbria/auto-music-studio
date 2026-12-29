@@ -26,6 +26,36 @@ export function cookieOptions(maxAge: number) {
   }
 }
 
+/**
+ * Marks a browser in which an account with the free credits was opened lately, so a second new account there gets
+ * none (abuse prevention; the backend's `free_credits.BROWSER_COOKIE`). Holds only its presence and is used for
+ * nothing else. Scoped to the sign-in handlers, the only routes that read it.
+ */
+export const FREE_CLAIMED_COOKIE = "ams_free_claimed"
+const FREE_CLAIMED_PATH = "/api/auth"
+
+/** The mark as a cookie pair for the backend, or "" when this browser has none. */
+export function freeClaimedCookie(request: NextRequest): string {
+  return request.cookies.get(FREE_CLAIMED_COOKIE)?.value === "1"
+    ? `${FREE_CLAIMED_COOKIE}=1`
+    : ""
+}
+
+/** Set the mark for as long as the backend says (`free_credits_browser_mark`, seconds); nothing when it says none. */
+export function markFreeClaimed(response: NextResponse, seconds: unknown) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0)
+    return
+  response.cookies.set(FREE_CLAIMED_COOKIE, "1", {
+    ...cookieOptions(Math.floor(seconds)),
+    path: FREE_CLAIMED_PATH,
+  })
+}
+
+/** Join cookie pairs into one header value, leaving out empty ones. */
+export function joinCookies(...pairs: string[]): string {
+  return pairs.filter(Boolean).join("; ")
+}
+
 /** Fallback access-cookie lifetime (15 min) when the backend omits `expires_in`. */
 const ACCESS_COOKIE_FALLBACK_MAX_AGE = 15 * 60
 
@@ -54,7 +84,10 @@ export function collectStateCookies(request: NextRequest): string {
 }
 
 /** Expire any `oauth_state_*` cookies on the response once the flow is consumed. */
-export function clearStateCookies(request: NextRequest, response: NextResponse) {
+export function clearStateCookies(
+  request: NextRequest,
+  response: NextResponse
+) {
   for (const c of request.cookies.getAll()) {
     if (c.name.startsWith(OAUTH_STATE_PREFIX)) {
       response.cookies.set(c.name, "", cookieOptions(0))

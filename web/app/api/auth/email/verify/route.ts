@@ -11,6 +11,9 @@ import {
   REFRESH_MAX_AGE,
   accessCookieOptions,
   cookieOptions,
+  freeClaimedCookie,
+  joinCookies,
+  markFreeClaimed,
 } from "@/lib/auth-server"
 import {
   bodyTooLarge,
@@ -34,6 +37,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const challenge = request.cookies.get(EMAIL_CHALLENGE_COOKIE)?.value
+  const cookieHeader = joinCookies(
+    challenge ? `${EMAIL_CHALLENGE_COOKIE}=${challenge}` : "",
+    freeClaimedCookie(request)
+  )
   let res: Response
   try {
     res = await fetchWithTimeout(`${BACKEND_URL}/api/v1/auth/email/verify`, {
@@ -41,9 +48,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       headers: {
         "content-type": "application/json",
         ...clientIpHeaders(request),
-        ...(challenge
-          ? { cookie: `${EMAIL_CHALLENGE_COOKIE}=${challenge}` }
-          : {}),
+        ...(cookieHeader ? { cookie: cookieHeader } : {}),
       },
       body: JSON.stringify({ email, code }),
     })
@@ -82,6 +87,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     body.access_token,
     accessCookieOptions(body.expires_in)
   )
+  markFreeClaimed(out, body.free_credits_browser_mark)
   // The code is spent: drop the challenge.
   out.cookies.set(EMAIL_CHALLENGE_COOKIE, "", {
     ...cookieOptions(0),

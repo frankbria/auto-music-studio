@@ -134,6 +134,8 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     expires_in: int  # seconds until the access token expires
+    #: Seconds the web app keeps ``free_credits.BROWSER_COOKIE`` in this browser, or None to set nothing.
+    free_credits_browser_mark: int | None = None
 
 
 def _settings(request: Request) -> ApiSettings:
@@ -321,6 +323,7 @@ async def _complete_sign_in(user: User, settings: ApiSettings) -> TokenResponse:
         access_token=access,
         refresh_token=refresh,
         expires_in=settings.access_token_expire_minutes * 60,
+        free_credits_browser_mark=free_credits.browser_mark_seconds(user, settings),
     )
 
 
