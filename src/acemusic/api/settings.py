@@ -167,6 +167,11 @@ class ApiSettings(BaseSettings):
     runpod_base_url: str = "https://api.runpod.ai/v2"
     runpod_timeout: float = Field(default=1200.0, gt=0)
     runpod_poll_interval: float = Field(default=5.0, gt=0)
+    #: The most a remote job may wait in RunPod's queue before it is failed as "temporarily unavailable" (refunded),
+    #: whatever ``/health`` says. Above a cold start's longest wait (the image, 3-5 minutes, then up to 480 s loading
+    #: the models), below ``runpod_timeout``. A queue with no live worker at all fails sooner (the processor's
+    #: health check, about 3-4 minutes).
+    runpod_queue_timeout: float = Field(default=900.0, gt=0)
     #: The models the RunPod endpoint has loaded, comma-separated app names (``turbo,xl-turbo``): its
     #: ACESTEP_CONFIG_PATH, ACESTEP_CONFIG_PATH2 and ACESTEP_CONFIG_PATH3, at most three. ACE-Step quietly runs its
     #: primary model for any other name, so a remote request for one is refused before charging instead.
