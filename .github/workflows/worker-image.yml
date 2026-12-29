@@ -15,6 +15,7 @@ on:
       - "docker/**"
       - ".github/workflows/worker-image.yml"
       - "scripts/worker_audio_formats.py"
+      - "scripts/worker_extract_check.py"
 
 permissions:
   contents: read
@@ -69,3 +70,17 @@ jobs:
         run: >-
           docker run --rm -v "$PWD/scripts:/checks:ro" --entrypoint /app/ACE-Step-1.5/.venv/bin/python
           ace-step-worker:ci /checks/worker_audio_formats.py
+
+      # Stems and MIDI share the system Python with the handler, on the base image's CUDA torch: the install must not
+      # have swapped torch for another build.
+      - name: Stems and MIDI packages sit on the base image's CUDA torch
+        run: >-
+          docker run --rm --entrypoint python ace-step-worker:ci
+          -c "import torch, demucs.pretrained, basic_pitch.inference, soundfile, librosa, mido; assert torch.version.cuda, 'torch lost its CUDA build'; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
+
+      # A few seconds of made-up music through /app/extract.py on CPU: four stems at 48 kHz 24-bit of one length, and
+      # MIDI files both from those stems and from the song alone.
+      - name: Stems and MIDI run
+        run: >-
+          docker run --rm -v "$PWD/scripts:/checks:ro" --entrypoint python
+          ace-step-worker:ci /checks/worker_extract_check.py
