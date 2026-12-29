@@ -128,18 +128,28 @@ describe("LoginPage", () => {
   })
 
   describe("email sign-in by code", () => {
-    type Answer = { status: number; body: unknown }
+    type Answer = {
+      status: number
+      body: unknown
+      headers?: Record<string, string>
+    }
     // Route each fetch by URL: the providers list, then the answers queued for start and verify.
     function stubEmail(start: Answer[], verify: Answer[] = []) {
       const calls: { url: string; body: unknown }[] = []
       const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-        calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null })
+        calls.push({
+          url,
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        })
         if (url === "/api/auth/providers") {
           return new Response('{"providers":["google","email"]}')
         }
         const queue = url === "/api/auth/email/start" ? start : verify
         const next = queue.shift()!
-        return new Response(JSON.stringify(next.body), { status: next.status })
+        return new Response(JSON.stringify(next.body), {
+          status: next.status,
+          headers: next.headers,
+        })
       })
       vi.stubGlobal("fetch", fetchMock)
       return calls
@@ -149,35 +159,47 @@ describe("LoginPage", () => {
 
     async function askForCode(user: ReturnType<typeof userEvent.setup>) {
       await user.type(await screen.findByLabelText("Email"), " a@example.com ")
-      await user.click(screen.getByRole("button", { name: /Email me a sign-in code/ }))
+      await user.click(
+        screen.getByRole("button", { name: /Email me a sign-in code/ })
+      )
     }
 
     it("sends a code, then signs in with it and returns where the visitor was going", async () => {
       const assign = vi.fn()
       vi.stubGlobal("location", { ...window.location, assign })
-      const calls = stubEmail([sent], [{ status: 200, body: { access_token: "a" } }])
+      const calls = stubEmail(
+        [sent],
+        [{ status: 200, body: { access_token: "a" } }]
+      )
       const user = userEvent.setup()
       renderLogin()
 
       await askForCode(user)
-      expect(await screen.findByText(/We sent a 6-digit code to/)).toHaveTextContent(
-        "a@example.com"
-      )
+      expect(
+        await screen.findByText(/We sent a 6-digit code to/)
+      ).toHaveTextContent("a@example.com")
       await user.type(screen.getByLabelText("Code"), "123456")
       await user.click(screen.getByRole("button", { name: "Sign in" }))
 
       expect(calls.filter((c) => c.url !== "/api/auth/providers")).toEqual([
         { url: "/api/auth/email/start", body: { email: "a@example.com" } },
-        { url: "/api/auth/email/verify", body: { email: "a@example.com", code: "123456" } },
+        {
+          url: "/api/auth/email/verify",
+          body: { email: "a@example.com", code: "123456" },
+        },
       ])
       await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/create"))
     })
 
-    it("shows the backend's reason when a code can't be sent yet", async () => {
+    it("says plainly why and how long when the code went to another browser", async () => {
       stubEmail([
         {
           status: 429,
-          body: { detail: "A code was sent to this address recently. Please wait before asking for another." },
+          body: {
+            detail: "A code was sent to this address recently.",
+            code: "rate_limited",
+          },
+          headers: { "retry-after": "45" },
         },
       ])
       const user = userEvent.setup()
@@ -185,14 +207,97 @@ describe("LoginPage", () => {
 
       await askForCode(user)
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Please wait before asking for another.")
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "A code only works in the browser that asked for it."
+      )
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /You can ask for a new code in 4[45] seconds\./
+      )
+      // No code box that could never work, and no asking again until the wait is over.
       expect(screen.queryByLabelText("Code")).toBeNull()
+      expect(
+        screen.getByRole("button", { name: /Email me a sign-in code/ })
+      ).toBeDisabled()
+    })
+
+    it("opens the code box when this browser already holds a code (the owner's 29 Dec report)", async () => {
+      const assign = vi.fn()
+      vi.stubGlobal("location", { ...window.location, assign })
+      const calls = stubEmail(
+        [
+          {
+            status: 429,
+            body: {
+              detail: "We already sent a code.",
+              code: "code_already_sent",
+            },
+            headers: { "retry-after": "120" },
+          },
+        ],
+        [{ status: 200, body: { access_token: "a" } }]
+      )
+      const user = userEvent.setup()
+      renderLogin()
+
+      await askForCode(user)
+
+      expect(
+        await screen.findByText(/We already sent a 6-digit code to/)
+      ).toHaveTextContent("a@example.com")
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "You can ask for a new code in 2 minutes."
+      )
+      expect(
+        screen.getByRole("button", { name: "Send a new code" })
+      ).toBeDisabled()
+      await user.type(screen.getByLabelText("Code"), "123456")
+      await user.click(screen.getByRole("button", { name: "Sign in" }))
+
+      expect(calls.at(-1)).toEqual({
+        url: "/api/auth/email/verify",
+        body: { email: "a@example.com", code: "123456" },
+      })
+      await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/create"))
+    })
+
+    it("offers a new code once the wait is over", async () => {
+      const calls = stubEmail([
+        {
+          status: 429,
+          body: {
+            detail: "We already sent a code.",
+            code: "code_already_sent",
+          },
+          headers: { "retry-after": "1" },
+        },
+        sent,
+      ])
+      const user = userEvent.setup()
+      renderLogin()
+
+      await askForCode(user)
+      const resend = await screen.findByRole("button", {
+        name: "Send a new code",
+      })
+      expect(resend).toBeDisabled()
+      await vi.waitFor(() => expect(resend).toBeEnabled(), { timeout: 3000 })
+      await user.click(resend)
+
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Only the newest one works."
+      )
+      expect(
+        calls.filter((c) => c.url === "/api/auth/email/start")
+      ).toHaveLength(2)
     })
 
     it("says a wrong code didn't work and lets the visitor try again", async () => {
       const assign = vi.fn()
       vi.stubGlobal("location", { ...window.location, assign })
-      stubEmail([sent], [{ status: 400, body: { detail: "That code didn't work." } }])
+      stubEmail(
+        [sent],
+        [{ status: 400, body: { detail: "That code didn't work." } }]
+      )
       const user = userEvent.setup()
       renderLogin()
 
@@ -200,7 +305,9 @@ describe("LoginPage", () => {
       await user.type(await screen.findByLabelText("Code"), "000000")
       await user.click(screen.getByRole("button", { name: "Sign in" }))
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("That code didn't work.")
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "That code didn't work."
+      )
       expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled()
       expect(assign).not.toHaveBeenCalled()
     })
@@ -223,10 +330,16 @@ describe("LoginPage", () => {
       renderLogin()
 
       await askForCode(user)
-      await user.click(await screen.findByRole("button", { name: "Send a new code" }))
+      await user.click(
+        await screen.findByRole("button", { name: "Send a new code" })
+      )
 
-      expect(await screen.findByRole("status")).toHaveTextContent("Only the newest one works.")
-      expect(calls.filter((c) => c.url === "/api/auth/email/start")).toHaveLength(2)
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Only the newest one works."
+      )
+      expect(
+        calls.filter((c) => c.url === "/api/auth/email/start")
+      ).toHaveLength(2)
     })
 
     it("goes back to the address to use a different one", async () => {
@@ -235,7 +348,9 @@ describe("LoginPage", () => {
       renderLogin()
 
       await askForCode(user)
-      await user.click(await screen.findByRole("button", { name: "Use a different email" }))
+      await user.click(
+        await screen.findByRole("button", { name: "Use a different email" })
+      )
 
       // An email field trims its own value.
       expect(screen.getByLabelText("Email")).toHaveValue("a@example.com")

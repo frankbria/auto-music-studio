@@ -308,6 +308,34 @@ class TestStart:
         assert 1 <= int(again.headers["retry-after"]) <= 61
         assert len(outbox) == 1
 
+    async def test_too_soon_in_the_browser_that_asked_says_its_code_still_works(self, client, outbox):
+        assert (await _start(client)).status_code == 200
+        again = await _start(client)
+        assert again.status_code == 429
+        assert again.json()["code"] == "code_already_sent"
+        assert "Enter it below" in again.json()["detail"]
+        assert 1 <= int(again.headers["retry-after"]) <= 61
+        # The code it holds still signs in.
+        signed_in = await client.post(VERIFY, json={"email": "musician@example.com", "code": outbox[-1]["code"]})
+        assert signed_in.status_code == 200
+
+    async def test_too_soon_from_another_browser_is_a_plain_wait(self, app, client, outbox):
+        assert (await _start(client)).status_code == 200
+        async with _client(app, ip="198.51.100.9") as other:
+            blocked = await _start(other)
+            assert blocked.status_code == 429
+            assert blocked.json()["code"] == "rate_limited"
+            other.cookies.set(email_code.CHALLENGE_COOKIE, "someone-elses-nonce")
+            assert (await _start(other)).json()["code"] == "rate_limited"
+
+    async def test_too_soon_after_this_browsers_code_was_used_is_a_plain_wait(self, client, outbox):
+        assert (await _start(client)).status_code == 200
+        nonce = client.cookies.get(email_code.CHALLENGE_COOKIE)
+        verified = await client.post(VERIFY, json={"email": "musician@example.com", "code": outbox[-1]["code"]})
+        assert verified.status_code == 200
+        client.cookies.set(email_code.CHALLENGE_COOKIE, nonce)  # the same cookie, its code now spent
+        assert (await _start(client)).json()["code"] == "rate_limited"
+
     async def test_ten_codes_a_day_per_address(self, client, outbox):
         old = datetime.now(timezone.utc) - timedelta(hours=2)
         for i in range(10):

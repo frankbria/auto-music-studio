@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Loading03Icon, Mail01Icon } from "@hugeicons/core-free-icons"
 
@@ -10,12 +10,57 @@ import { Label } from "@/components/ui/label"
 
 type Step = "email" | "code"
 
+/** What asking for a code came to. `alreadySent`: this browser holds a code it can still use (the API's 429 code). */
+type SendResult =
+  { ok: true } | { ok: false; alreadySent: boolean; waitSeconds: number | null }
+
+/** The API's answer when this browser already holds a usable code for the address. */
+const CODE_ALREADY_SENT = "code_already_sent"
+
+function retryAfterSeconds(res: Response): number {
+  const seconds = Number.parseInt(res.headers.get("retry-after") ?? "", 10)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : 60
+}
+
+function formatWait(seconds: number): string {
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`
+  const minutes = Math.ceil(seconds / 60)
+  return `${minutes} minute${minutes === 1 ? "" : "s"}`
+}
+
 /** The backend's own words when it gives them (wait times, a suspended account), else `fallback`. */
 async function reason(res: Response, fallback: string): Promise<string> {
   const { detail } = (await res.json().catch(() => ({}))) as {
     detail?: unknown
   }
   return typeof detail === "string" && detail ? detail : fallback
+}
+
+/**
+ * A countdown to when a new code may be asked for: the seconds left (0 with none), `start(seconds)` and `clear()`.
+ * It ticks each second while running.
+ */
+function useWait() {
+  const [until, setUntil] = useState<number | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (until === null) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [until])
+  const secondsLeft =
+    until === null ? 0 : Math.max(0, Math.ceil((until - now) / 1000))
+  return {
+    secondsLeft,
+    start(seconds: number) {
+      const at = Date.now()
+      setNow(at)
+      setUntil(at + seconds * 1000)
+    },
+    clear() {
+      setUntil(null)
+    },
+  }
 }
 
 /**
@@ -35,8 +80,13 @@ export function EmailCodeForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  // After "sent too recently": when a new code may be asked for, and whether this browser holds a usable one.
+  const wait = useWait()
+  const [alreadySent, setAlreadySent] = useState(false)
+  const secondsLeft = wait.secondsLeft
+  const waiting = secondsLeft > 0
 
-  async function sendCode(): Promise<boolean> {
+  async function sendCode(): Promise<SendResult> {
     setError(null)
     setNotice(null)
     setBusy(true)
@@ -46,16 +96,25 @@ export function EmailCodeForm({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ email: email.trim() }),
       })
-      if (!res.ok) {
-        setError(
-          await reason(res, "We couldn't send a code. Please try again.")
-        )
-        return false
+      if (res.ok) {
+        wait.clear()
+        return { ok: true }
       }
-      return true
+      if (res.status === 429) {
+        const waitSeconds = retryAfterSeconds(res)
+        const body = (await res.json().catch(() => ({}))) as { code?: unknown }
+        wait.start(waitSeconds)
+        return {
+          ok: false,
+          alreadySent: body.code === CODE_ALREADY_SENT,
+          waitSeconds,
+        }
+      }
+      setError(await reason(res, "We couldn't send a code. Please try again."))
+      return { ok: false, alreadySent: false, waitSeconds: null }
     } catch {
       setError("We couldn't send a code. Please try again.")
-      return false
+      return { ok: false, alreadySent: false, waitSeconds: null }
     } finally {
       setBusy(false)
     }
@@ -63,18 +122,36 @@ export function EmailCodeForm({
 
   async function handleEmail(event: FormEvent) {
     event.preventDefault()
-    if (await sendCode()) {
+    const result = await sendCode()
+    if (result.ok || result.alreadySent) {
+      setAlreadySent(!result.ok)
       setCode("")
       setStep("code")
+    } else if (result.waitSeconds !== null) {
+      setError(
+        "A code was sent to this address recently, maybe from another browser or device. A code only works in the browser that asked for it."
+      )
     }
   }
 
   async function handleResend() {
-    if (await sendCode()) {
+    const result = await sendCode()
+    if (result.ok) {
+      setAlreadySent(false)
       setCode("")
       setNotice("We sent a new code. Only the newest one works.")
+    } else if (result.waitSeconds !== null && !result.alreadySent) {
+      setError(
+        "This browser's code no longer works. Wait, then ask for a new one."
+      )
     }
   }
+
+  const waitLine = waiting && (
+    <p role="status" className="text-center text-sm text-muted-foreground">
+      You can ask for a new code in {formatWait(secondsLeft)}.
+    </p>
+  )
 
   async function handleCode(event: FormEvent) {
     event.preventDefault()
@@ -112,7 +189,11 @@ export function EmailCodeForm({
           required
           maxLength={320}
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          onChange={(e) => {
+            setEmail(e.target.value)
+            wait.clear()
+            setError(null)
+          }}
           disabled={disabled || busy}
         />
         <Button
@@ -120,7 +201,7 @@ export function EmailCodeForm({
           variant="outline"
           size="lg"
           className="w-full justify-center"
-          disabled={disabled || busy || !email.trim()}
+          disabled={disabled || busy || waiting || !email.trim()}
         >
           <HugeiconsIcon
             icon={busy ? Loading03Icon : Mail01Icon}
@@ -134,6 +215,7 @@ export function EmailCodeForm({
             {error}
           </p>
         )}
+        {waitLine}
       </form>
     )
   }
@@ -141,9 +223,11 @@ export function EmailCodeForm({
   return (
     <form className="flex flex-col gap-2" onSubmit={handleCode}>
       <p className="text-sm text-muted-foreground">
-        We sent a 6-digit code to{" "}
-        <span className="font-medium">{email.trim()}</span>. It works for 10
-        minutes, in this browser.
+        {alreadySent ? "We already sent" : "We sent"} a 6-digit code to{" "}
+        <span className="font-medium">{email.trim()}</span>.{" "}
+        {alreadySent
+          ? "Enter it here: it works for 10 minutes from when it was sent, in this browser."
+          : "It works for 10 minutes, in this browser."}
       </p>
       <Label htmlFor="signin-code">Code</Label>
       <Input
@@ -181,11 +265,12 @@ export function EmailCodeForm({
           {notice}
         </p>
       )}
+      {waitLine}
       <div className="flex justify-between text-sm">
         <button
           type="button"
           className="underline disabled:opacity-50"
-          disabled={disabled || busy}
+          disabled={disabled || busy || waiting}
           onClick={handleResend}
         >
           Send a new code
@@ -199,6 +284,8 @@ export function EmailCodeForm({
             setCode("")
             setError(null)
             setNotice(null)
+            wait.clear()
+            setAlreadySent(false)
           }}
         >
           Use a different email
