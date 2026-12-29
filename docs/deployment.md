@@ -202,8 +202,8 @@ A song on RunPod passes three limits, and each must be longer than the one befor
 3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 1200 s) from submission, queue included,
    then fails the job itself and **cancels it at RunPod**, so a job still queued there never starts later for a
    song that has already failed and been refunded. If the cancel fails, the API logs "Could not cancel RunPod job".
-4. A job RunPod won't take fails sooner, with "Song making is temporarily unavailable. You haven't been charged.", is
-   refunded, and is cancelled at RunPod:
+4. A job RunPod won't take fails sooner, with "Song making is temporarily unavailable. Your credits have been
+   refunded.", is refunded, and is cancelled at RunPod:
    - **Refused:** `/run` answers 401, 402, 403, 429 or a 5xx that outlived the retries, as an empty balance or a bad
      key would. A 400 or 422 is a request the app built wrongly. It keeps the generic message and logs "rejected job
      ... as a bad request" as an error.

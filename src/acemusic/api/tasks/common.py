@@ -40,12 +40,15 @@ class UserFacingJobError(JobProcessingError):
 
 SUPPORT_HINT = "If it keeps happening, contact support."
 
-COMPUTE_UNAVAILABLE_MESSAGE = "Song making is temporarily unavailable. You haven't been charged. Try again later."
+COMPUTE_UNAVAILABLE_MESSAGE = (
+    "Song making is temporarily unavailable. Your credits have been refunded. Try again later."
+)
 
 
 class ComputeRefusedError(UserFacingJobError):
     """The GPU service turned the work away (it refused the job, or no worker can start to take it). The job fails
-    with :data:`COMPUTE_UNAVAILABLE_MESSAGE`, and the usual failure refund means the person wasn't charged."""
+    with :data:`COMPUTE_UNAVAILABLE_MESSAGE`; the job was charged when it was made, and the usual failure refund
+    returns the credits."""
 
     def __init__(self, message: str = COMPUTE_UNAVAILABLE_MESSAGE) -> None:
         super().__init__(message)

@@ -140,6 +140,13 @@ async def _run_until_failed(proc: JobProcessor, job: Job, timeout: float = 5.0) 
     return await Job.get(job.id)
 
 
+def test_the_message_says_the_credits_were_refunded() -> None:
+    # The job was charged when it was made and refunded when it failed, so "not charged" would be untrue.
+    assert COMPUTE_UNAVAILABLE_MESSAGE == (
+        "Song making is temporarily unavailable. Your credits have been refunded. Try again later."
+    )
+
+
 class TestSubmitRefused:
     @pytest.mark.parametrize("status", [401, 402, 403, 429, 500, 503])
     async def test_a_refusal_fails_as_unavailable_and_refunds(self, mongo_db, tmp_path, refunds, status) -> None:
