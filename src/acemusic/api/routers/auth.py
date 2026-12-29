@@ -273,6 +273,18 @@ async def callback(provider: str, body: CallbackRequest, request: Request, respo
             detail=_unverified_email_detail(info, settings),
         )
 
+    # The same refusal as email sign-in: a new account on a temporary address gets nothing. An existing one still signs in.
+    if (
+        settings.free_credit_rules_enabled
+        and free_credits.is_throwaway(info.email)
+        and not await user_service.has_oauth_account(info.provider, info.oauth_id, info.email)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Please use an account with a permanent email address: your {info.provider.capitalize()} "
+            "account's email is a temporary one.",
+        )
+
     # Upsert the user for this verified OAuth identity (US-8.4 owns the service;
     # it also seeds the profile display_name from the provider name on creation).
     #
