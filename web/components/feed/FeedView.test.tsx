@@ -41,10 +41,16 @@ class MockIO {
   }
 }
 
-/** Fire an intersection for `el` at `ratio` on whichever observer watches it. */
-function fireIntersect(el: Element, ratio: number) {
-  const inst = instances.find((i) => i.els.has(el))
-  if (!inst) throw new Error("no observer for element")
+/**
+ * Fire an intersection for `el` at `ratio` on whichever observer watches it. An element can render before the
+ * effect that observes it has run, so this first waits until an observer holds it.
+ */
+async function fireIntersect(el: Element, ratio: number) {
+  const inst = await waitFor(() => {
+    const found = instances.find((i) => i.els.has(el))
+    if (!found) throw new Error("no observer for element")
+    return found
+  })
   act(() => {
     inst.cb(
       [
@@ -166,7 +172,7 @@ describe("FeedView", () => {
     await screen.findAllByTestId("feed-item")
     expect(items()[0]).toHaveAttribute("data-active", "true")
 
-    fireIntersect(wrappers(container)[1], 0.9)
+    await fireIntersect(wrappers(container)[1], 0.9)
     expect(items()[1]).toHaveAttribute("data-active", "true")
     expect(items()[0]).toHaveAttribute("data-active", "false")
   })
@@ -183,8 +189,8 @@ describe("FeedView", () => {
     const { container } = renderFeed()
     await screen.findAllByTestId("feed-item")
 
-    fireIntersect(sentinel(container), 1)
-    fireIntersect(sentinel(container), 1)
+    await fireIntersect(sentinel(container), 1)
+    await fireIntersect(sentinel(container), 1)
     await act(async () => releasePage2())
 
     expect(items()).toHaveLength(4)
@@ -237,7 +243,7 @@ describe("FeedView", () => {
     const { container } = renderFeed()
     await screen.findAllByTestId("feed-item")
 
-    fireIntersect(sentinel(container), 1)
+    await fireIntersect(sentinel(container), 1)
     expect(await screen.findByRole("alert")).toBeInTheDocument()
     expect(items()).toHaveLength(2)
     expect(screen.queryByTestId("feed-sentinel")).not.toBeInTheDocument()

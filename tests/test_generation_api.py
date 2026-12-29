@@ -112,7 +112,7 @@ class TestSuccessfulGeneration:
                 "model": "xl-base",
                 "weirdness": 70,
                 "style_influence": 30,
-                "format": "flac",
+                "format": "wav",
                 "thinking": True,
                 "mode": "song",
             },

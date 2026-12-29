@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
-from acemusic.api.models import Job, Preset
+from acemusic.api.models import Job, Preset, User
 from acemusic.api.services import routing
 from acemusic.api.settings import ApiSettings
 from tests.users import make_user
@@ -49,7 +49,7 @@ FULL_PARAMS = {
     "model": "xl-base",
     "weirdness": 80,
     "style_influence": 20,
-    "format": "flac",
+    "format": "wav",
     "thinking": True,
     "mode": "song",
 }
@@ -69,6 +69,32 @@ class TestPresetParamFieldsParity:
 
         identity_fields = {"id", "name", "user_id", "created_at", "updated_at", "revision_id"}
         assert set(PRESET_PARAM_FIELDS) == set(Preset.model_fields) - identity_fields
+
+
+class TestNewSongsAreWavOnly:
+    """Until the music server proves each other format, a new song or a saved preset is WAV only, refused before
+    anything is charged; downloads still convert a finished song on the song page."""
+
+    @pytest.mark.parametrize("fmt", ["mp3", "flac", "aac", "opus"])
+    def test_generation_and_presets_refuse_other_formats_plainly(self, fmt: str) -> None:
+        from pydantic import ValidationError
+
+        from acemusic.api.routers.generation import GenerationRequest
+        from acemusic.api.routers.presets import PresetCreate
+
+        for model, body in ((GenerationRequest, {"prompt": "x"}), (PresetCreate, {"name": "X"})):
+            with pytest.raises(ValidationError) as caught:
+                model.model_validate({**body, "format": fmt})
+            message = caught.value.errors()[0]["msg"]
+            assert "WAV for now" in message and "download the song as MP3" in message
+
+    def test_wav_is_still_accepted(self) -> None:
+        from acemusic.api.routers.generation import GenerationRequest
+        from acemusic.api.routers.presets import PresetCreate
+
+        assert GenerationRequest.model_validate({"prompt": "x"}).format == "wav"
+        assert GenerationRequest.model_validate({"prompt": "x", "format": "wav"}).format == "wav"
+        assert PresetCreate.model_validate({"name": "X", "format": "wav"}).format == "wav"
 
 
 # ---------------------------------------------------------------------------
@@ -544,6 +570,22 @@ class TestGenerateWithPreset:
             headers=_auth_headers(other, settings),
         )
         assert resp.status_code == 404
+
+    async def test_a_stored_mp3_preset_is_refused_before_anything_is_charged(self, client, settings) -> None:
+        # A preset saved before WAV-only (stored straight in the database here) must not reach the music server.
+        user = await make_user("gen-preset-mp3@example.com", credits_balance=10.0)
+        preset = await _insert_preset(user, "Old MP3", format="mp3")
+
+        resp = await client.post(
+            GENERATE_URL,
+            json={"prompt": "x", "preset_id": str(preset.id)},
+            headers=_auth_headers(user, settings),
+        )
+        assert resp.status_code == 422
+        assert "WAV for now" in resp.text
+        assert await Job.find(Job.user_id == user.id).count() == 0
+        reloaded = await User.get(user.id)
+        assert reloaded.credits_balance == 10.0
 
     async def test_generate_without_preset_id_is_unchanged(self, client, settings) -> None:
         user = await make_user("gen-no-preset@example.com")
