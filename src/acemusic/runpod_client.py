@@ -131,6 +131,7 @@ class RunPodClient:
               - status: "pending" | "completed" | "failed"
               - audio_urls: list of audio URLs (empty until completed)
               - error: error message string or None
+              - delay_ms / execution_ms: RunPod's own timings, only when it sends them
 
         Transient 5xx responses are retried with backoff before failing.
 
@@ -154,7 +155,14 @@ class RunPodClient:
         status = _STATUS_MAP.get(str(data.get("status", "")).lower(), "pending")
         error = data.get("error")
         audio_urls = _extract_audio_urls(data.get("output")) if status == "completed" else []
-        return {"status": status, "audio_urls": audio_urls, "error": error}
+        result: dict = {"status": status, "audio_urls": audio_urls, "error": error}
+        # RunPod's own timings, in milliseconds: delayTime is the wait before a worker took the job (queue and cold
+        # start), executionTime the run itself. Passed on when RunPod sends them, for measuring GPU cost per job.
+        for source, key in (("delayTime", "delay_ms"), ("executionTime", "execution_ms")):
+            value = data.get(source)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+                result[key] = int(value)
+        return result
 
     def cancel(self, job_id: str, timeout: float = 10.0) -> None:
         """Cancel a job via POST ``/cancel/{job_id}``, so a queued job never starts later with nobody waiting.

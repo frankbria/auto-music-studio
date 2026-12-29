@@ -63,6 +63,25 @@ _SUBMIT_GRACE_SECONDS = 15.0
 # query_result already normalises ACE-Step's integer status codes to these.
 _TERMINAL_STATES = {"completed", "failed"}
 
+
+def _runpod_timing(job: Job, task_id: str, result: dict[str, Any]) -> dict[str, int] | None:
+    """Log RunPod's timings for a finished job, failed ones included (they use GPU time too), and return them for
+    the job's stored result. GPU cost per song is measured from these; users never see them."""
+    timing = {key: result[key] for key in ("delay_ms", "execution_ms") if key in result}
+    if not timing:
+        return None
+    logger.info(
+        "RunPod job %s (job %s) %s: delay %s ms, execution %s ms",
+        task_id,
+        job.id,
+        result.get("status"),
+        timing.get("delay_ms"),
+        timing.get("execution_ms"),
+        extra={"fields": {"runpod_job": task_id, "job_id": str(job.id), **timing}},
+    )
+    return timing
+
+
 # input_params is the verbatim GenerationRequest snapshot. submit_task accepts a
 # focused subset; anything else (API-only fields) is ignored. prompt/duration/
 # format are mapped explicitly below.
@@ -513,6 +532,7 @@ class JobProcessor:
                 if remote:
                     await self._cancel_remote(client, task_id)
                 raise
+        timing = _runpod_timing(job, task_id, result) if remote else None
         if result.get("status") == "failed":
             raise JobProcessingError(result.get("error") or f"{backend} generation failed")
 
@@ -521,7 +541,7 @@ class JobProcessor:
             raise JobProcessingError(f"{backend} completed but returned no audio")
 
         clip_ids = await self._store_clips(job, params, client, audio_urls)
-        return {"clip_ids": clip_ids}
+        return {"clip_ids": clip_ids, **({"runpod": timing} if timing else {})}
 
     @classmethod
     async def _cancel_submitted(cls, client: RunPodClient, submit: asyncio.Future) -> None:

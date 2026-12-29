@@ -160,6 +160,19 @@ class TestQueryResult:
             result = _client().query_result("job-1")
         assert result["audio_urls"] == ["http://x/a.wav", "http://x/b.wav"]
 
+    def test_runpods_own_timings_are_passed_on(self):
+        resp = _ok({"status": "COMPLETED", "output": ["http://x/a.wav"], "delayTime": 41250, "executionTime": 23400})
+        with patch("acemusic.runpod_client.httpx.get", return_value=resp):
+            result = _client().query_result("job-1")
+        assert (result["delay_ms"], result["execution_ms"]) == (41250, 23400)
+
+    @pytest.mark.parametrize("bad", [None, "12", -1, True])
+    def test_a_missing_or_odd_timing_is_left_out(self, bad):
+        resp = _ok({"status": "FAILED", "error": "x", "delayTime": bad, "executionTime": bad})
+        with patch("acemusic.runpod_client.httpx.get", return_value=resp):
+            result = _client().query_result("job-1")
+        assert "delay_ms" not in result and "execution_ms" not in result
+
     @pytest.mark.parametrize("raw_status", ["IN_QUEUE", "IN_PROGRESS"])
     def test_in_flight_states_normalise_to_pending(self, raw_status):
         resp = _ok({"status": raw_status})
