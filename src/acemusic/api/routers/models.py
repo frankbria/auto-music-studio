@@ -125,13 +125,16 @@ def available_models(settings: ApiSettings) -> frozenset[str] | None:
 
 @router.get("", response_model=ModelsListResponse)
 def list_models(settings: ApiSettings = Depends(get_settings)) -> ModelsListResponse:
-    """Return all model variants with display metadata for the UI selector, marking those the engine can't run."""
+    """Return all model variants with display metadata for the UI selector, marking those the engine can't run.
+
+    ACE Music is left out entirely until it is switched on with its key: no name or price shows before go-live, and
+    ``POST /generate`` refuses it before any charge meanwhile."""
     limit = available_models(settings)
 
     def available(model: ModelInfo) -> bool:
-        # ACE Music is available only while it is switched on, whatever the engine.
+        # ACE Music is listed only while it is switched on (below), so listed means available.
         if model.key == ace_music.MODEL_KEY:
-            return settings.ace_ready
+            return True
         return limit is None or model.key in limit
 
     def update(model: ModelInfo) -> dict:
@@ -140,4 +143,10 @@ def list_models(settings: ApiSettings = Depends(get_settings)) -> ModelsListResp
             return {"available": available(model), "credits": credits_service.ace_request_cost(settings.ace_versions)}
         return {"available": available(model)}
 
-    return ModelsListResponse(models=[model.model_copy(update=update(model)) for model in _MODELS_LIST])
+    return ModelsListResponse(
+        models=[
+            model.model_copy(update=update(model))
+            for model in _MODELS_LIST
+            if model.key != ace_music.MODEL_KEY or settings.ace_ready
+        ]
+    )

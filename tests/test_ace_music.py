@@ -475,7 +475,7 @@ class TestRoute:
         transport = httpx.ASGITransport(app=create_app(settings.model_copy(update={"ace_enabled": False})))
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
             off = (await ac.get(f"{API_V1_PREFIX}/models")).json()["models"]
-        assert not next(m for m in off if m["key"] == ace_music.MODEL_KEY)["available"]
+        assert ace_music.MODEL_KEY not in {m["key"] for m in off}  # hidden, not "coming soon"
 
 
 # ---------------------------------------------------------------------------
