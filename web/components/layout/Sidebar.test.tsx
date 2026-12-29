@@ -115,6 +115,7 @@ describe("Sidebar navigation (US-15.3)", () => {
       await screen.findByRole("link", { name: "Sign in" })
       const tags = "utm_source=youtube&utm_campaign=launch"
       for (const [name, href] of [
+        ["Auto Music Studio home", "/"],
         ["Home", "/"],
         ["Explore", "/explore"],
         ["Search", "/search"],
@@ -125,6 +126,22 @@ describe("Sidebar navigation (US-15.3)", () => {
           "href",
           `${href}?${tags}`
         )
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
+  })
+
+  it("keeps the logo link plain once signed in", () => {
+    window.history.replaceState(null, "", "/explore?utm_source=youtube")
+    try {
+      render(
+        <SignedIn>
+          <Sidebar />
+        </SignedIn>
+      )
+      expect(
+        screen.getByRole("link", { name: "Auto Music Studio home" })
+      ).toHaveAttribute("href", "/")
     } finally {
       window.history.replaceState(null, "", "/")
     }
