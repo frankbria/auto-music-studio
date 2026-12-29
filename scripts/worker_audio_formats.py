@@ -7,7 +7,13 @@ RunPod are needed to exercise it.
 
 It prints, for each format, whether the save worked and the error if not, and the raw torchaudio.save result. The
 WAV and FLAC paths quietly fall back to soundfile when torchaudio.save fails, so that result shows a failure the
-fallback would hide. It exits non-zero if any format the platform accepts fails.
+fallback would hide.
+
+It fails only if WAV or FLAC fails: those are the formats the worker must write (the platform asks it for WAV only;
+MP3 downloads are converted by the API). MP3, Opus and AAC are known to fail in this image and are reported, not
+failed on. torchaudio 2.10 saves through torchcodec, which here cannot load: it needs libnvrtc.so.13 (CUDA 13)
+and the image is CUDA 12.8. MP3 writes its temporary WAV with torchaudio.save and has no fallback; Opus and AAC fall
+back to soundfile, which cannot write them. Tracked in issue #895.
 """
 
 import math
@@ -21,7 +27,8 @@ import torchaudio
 from acestep.audio_utils import AudioSaver
 
 RATE = 48000
-FORMATS = ("wav", "flac", "mp3", "opus", "aac")
+REQUIRED = ("wav", "flac")
+KNOWN_BROKEN = ("mp3", "opus", "aac")
 
 
 def tone() -> torch.Tensor:
@@ -41,7 +48,7 @@ def main() -> int:
         except Exception as exc:  # informational: AudioSaver's wav/flac fallback hides this
             print(f"torchaudio.save(wav, backend=soundfile): FAILED: {type(exc).__name__}: {exc}")
         saver = AudioSaver()
-        for fmt in FORMATS:
+        for fmt in REQUIRED + KNOWN_BROKEN:
             target = Path(tmp) / f"tone.{fmt}"
             try:
                 path = Path(saver.save_audio(audio, target, sample_rate=RATE, format=fmt))
@@ -51,12 +58,17 @@ def main() -> int:
                 print(f"{fmt}: ok ({size} bytes)")
             except Exception as exc:
                 failed.append(fmt)
-                print(f"{fmt}: FAILED: {type(exc).__name__}: {exc}")
+                label = "FAILED" if fmt in REQUIRED else "fails (known, not required)"
+                print(f"{fmt}: {label}: {type(exc).__name__}: {exc}")
                 traceback.print_exc(limit=3)
-    if failed:
-        print(f"Formats that fail to save: {', '.join(failed)}")
+    required_failed = [fmt for fmt in failed if fmt in REQUIRED]
+    now_working = [fmt for fmt in KNOWN_BROKEN if fmt not in failed]
+    if now_working:
+        print(f"Now saving, previously broken: {', '.join(now_working)}")
+    if required_failed:
+        print(f"Required formats that fail to save: {', '.join(required_failed)}")
         return 1
-    print("Every format saves.")
+    print(f"Required formats save: {', '.join(REQUIRED)}.")
     return 0
 
 
