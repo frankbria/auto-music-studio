@@ -14,12 +14,16 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import HTTPException, status
 
 from acemusic import ace_music_client
 
 from ..models import Job, JobStatus
 from ..settings import ApiSettings
+
+logger = logging.getLogger(__name__)
 
 #: The model's key in our model menu and job params.
 MODEL_KEY = "ace-music-v1.1"
@@ -40,6 +44,13 @@ VOICE_TRAINING_DETAIL = "This recording was made with ACE Music, whose songs can
 
 #: Our own song length cap (4 minutes) is below ACE's (6), so ours is the upper bound.
 DURATION_MAX = 240
+
+
+def log_at_startup(settings: ApiSettings) -> None:
+    """Say at start whether ACE Music is on, never its key."""
+    logger.info(
+        "ACE Music: %s", "on" if settings.ace_ready else ("switched on but no key" if settings.ace_enabled else "off")
+    )
 
 
 def caption(prompt: str, style: str | None) -> str:

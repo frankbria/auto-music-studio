@@ -174,6 +174,21 @@ class TestSettings:
     def test_switched_on_without_a_key_stays_off(self):
         assert not ApiSettings(_env_file=None, ace_enabled=True).ace_ready
 
+    @pytest.mark.parametrize(
+        ("update", "said"),
+        [
+            ({}, "off"),
+            ({"ace_enabled": True}, "switched on but no key"),
+            ({"ace_enabled": True, "ace_api_key": KEY}, "on"),
+        ],
+    )
+    def test_the_startup_line_says_whether_it_is_on_and_never_the_key(self, caplog, update, said):
+        caplog.set_level(logging.INFO, logger="acemusic.api.services.ace_music")
+        ace_music.log_at_startup(ApiSettings(_env_file=None, **update))
+        lines = [r.getMessage() for r in caplog.records if r.name == "acemusic.api.services.ace_music"]
+        assert lines == [f"ACE Music: {said}"]
+        assert KEY not in caplog.text
+
     def test_the_price_is_three_credits(self):
         assert credits_service.ace_request_cost(1) == 3.0
         assert credits_service.ace_request_cost(2) == 6.0

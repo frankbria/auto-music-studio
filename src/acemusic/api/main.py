@@ -55,7 +55,7 @@ from .routers import (
     voice_models,
     workspaces,
 )
-from .services import editing_modes, extraction_modes, free_credits, moderation as moderation_service
+from .services import ace_music, editing_modes, extraction_modes, free_credits, moderation as moderation_service
 from .services.credits import UPGRADE_URL, FreeCreditsTomorrowError, InsufficientCreditsError
 from .services.screening import ContentBlockedError
 from .services.source_staging import SourceStager
@@ -114,11 +114,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         logger.info("OAuth sign-in providers configured: %s", ", ".join(oauth.configured_providers(settings)) or "none")
         editing_modes.log_at_startup(settings)
         extraction_modes.log_at_startup(settings)
-        # Whether ACE Music is on, never its key.
-        logger.info(
-            "ACE Music: %s",
-            "on" if settings.ace_ready else ("switched on but no key" if settings.ace_enabled else "off"),
-        )
+        ace_music.log_at_startup(settings)
         await moderation_service.reconcile_owner_stamps()
         # Start the background job processor (US-9.2) once the DB is up. It polls
         # for queued jobs and runs them in-process; disable it (or run a
