@@ -986,6 +986,101 @@ class TestModelWeights:
         popen.assert_not_called()
 
 
+class TestBakedModels:
+    """The image builds the weights in: the worker uses them with no volume, prefers them to one, never downloads."""
+
+    LM = "acestep-5Hz-lm-1.7B"
+
+    @pytest.fixture
+    def real(self, monkeypatch, tmp_path):
+        mod = _load_handler()  # its own module: the autouse fixture stubs the checks on handler_mod
+        monkeypatch.setattr(mod, "SERVERLESS_VOLUME_ROOT", str(tmp_path / "runpod-volume"))
+        link = tmp_path / "ace" / "checkpoints"
+        link.parent.mkdir()
+        real_link = mod.link_checkpoints
+        monkeypatch.setattr(mod, "link_checkpoints", lambda cache: real_link(cache, str(link)))
+        mod.test_link = link
+        return mod
+
+    def _bake(self, real, root, env):
+        for name in real.required_weight_files(env):
+            path = root / "checkpoints" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x" * 8)
+
+    def _run(self, real, env):
+        popen = MagicMock()
+        popen.return_value.poll.return_value = None
+        with (
+            patch.dict(real.os.environ, env, clear=True),
+            patch.object(real.subprocess, "Popen", popen),
+            patch.object(real.httpx, "get", side_effect=_ready_server(_health(llm=True, lm_path=self.LM))),
+            patch.object(real.httpx, "post"),
+            patch.object(real.time, "sleep"),
+            patch.object(real, "_submit_task", side_effect=real.HandlerError("stop after start")),
+        ):
+            out = real.handler({"input": {}})
+        return out, popen
+
+    def test_the_baked_cache_wins_over_a_volume_and_a_preset(self, real, tmp_path):
+        os.mkdir(real.SERVERLESS_VOLUME_ROOT)
+        env = {"ACESTEP_BAKED_MODELS": "/app/models", "HF_HOME": "/runpod-volume/models/.cache"}
+        assert real.resolve_model_cache(env) == "/app/models/.cache"
+
+    def test_no_volume_is_needed(self, real):
+        real.require_model_volume({"ACESTEP_BAKED_MODELS": "/app/models"})  # no volume mounted: passes
+
+    def test_a_worker_with_no_volume_starts_on_the_baked_weights(self, real, tmp_path):
+        baked = tmp_path / "models"
+        env = {"ACESTEP_BAKED_MODELS": str(baked), "ACESTEP_LM_MODEL_PATH": self.LM}
+        self._bake(real, baked, env)
+        out, popen = self._run(real, env)
+        popen.assert_called_once()
+        assert popen.call_args.kwargs["env"]["HF_HOME"] == str(baked / ".cache")
+        assert popen.call_args.kwargs["env"]["HF_HUB_OFFLINE"] == "1"  # never a download at start
+        assert os.readlink(real.test_link) == str(baked / "checkpoints")
+        assert out["error"].endswith("stop after start")  # got past the start, to the request
+
+    def test_baked_weights_are_used_even_with_a_volume_attached(self, real, tmp_path):
+        os.mkdir(real.SERVERLESS_VOLUME_ROOT)
+        baked = tmp_path / "models"
+        env = {"ACESTEP_BAKED_MODELS": str(baked), "ACESTEP_LM_MODEL_PATH": self.LM}
+        self._bake(real, baked, env)
+        _, popen = self._run(real, env)
+        assert popen.call_args.kwargs["env"]["HF_HOME"] == str(baked / ".cache")
+        assert os.listdir(real.SERVERLESS_VOLUME_ROOT) == []  # nothing written to the volume
+
+    def test_missing_baked_weights_fail_loudly_and_nothing_starts(self, real, tmp_path):
+        env = {"ACESTEP_BAKED_MODELS": str(tmp_path / "models"), "ACESTEP_LM_MODEL_PATH": self.LM}
+        out, popen = self._run(real, env)
+        assert out["status"] == "failed"
+        assert "model weights missing from the image" in out["error"]
+        assert "acestep-v15-turbo/model.safetensors" in out["error"]
+        popen.assert_not_called()
+
+    def test_the_volume_path_is_unchanged(self, real, tmp_path):
+        os.mkdir(real.SERVERLESS_VOLUME_ROOT)
+        env = {"ACESTEP_BAKED_MODELS": "", "ACESTEP_INIT_LLM": "false"}
+        with patch.dict(real.os.environ, env, clear=True):
+            server_env = real._server_env()
+        assert server_env["HF_HOME"] == f"{real.SERVERLESS_VOLUME_ROOT}/models/.cache"
+        assert "HF_HUB_OFFLINE" not in server_env
+
+    def test_empty_goes_back_to_the_volume(self, real):
+        env = {"ACESTEP_BAKED_MODELS": "", "ACESTEP_LM_MODEL_PATH": self.LM}
+        out, popen = self._run(real, env)
+        assert "no network volume is mounted" in out["error"]
+        popen.assert_not_called()
+
+    def test_the_manifest_bakes_every_file_the_endpoint_loads(self, real):
+        manifest = json.loads((_HANDLER_PATH.parent / "weights-manifest.json").read_text())
+        baked = {entry["path"] for entry in manifest["files"]}
+        needed = real.required_weight_files(
+            {"ACESTEP_CONFIG_PATH": "acestep-v15-turbo", "ACESTEP_LM_MODEL_PATH": self.LM}
+        )
+        assert set(needed) <= baked
+
+
 class TestAudioUrlExtraction:
     def test_parses_json_string_result(self, handler_mod):
         urls = handler_mod._extract_audio_urls({"result": _RESULT_TWO_CLIPS})
