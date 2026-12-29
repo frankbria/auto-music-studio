@@ -27,6 +27,20 @@ describe("legal pages (#805)", () => {
     expect(container).toHaveTextContent("the laws of [to be confirmed],")
   })
 
+  it("allows commercial use of output on every plan, without undoing the disclaimer", async () => {
+    const { container } = render(await TermsPage())
+
+    expect(container).toHaveTextContent(
+      "You may use Your Output commercially, for example in videos, podcasts, games or releases, on every plan, including Free."
+    )
+    expect(container).toHaveTextContent(
+      "we do not promise that any particular output is fit for commercial release"
+    )
+    expect(container).toHaveTextContent(
+      "ACCURATE, ORIGINAL OR FIT FOR COMMERCIAL RELEASE."
+    )
+  })
+
   it("fills in what the deployment sets", async () => {
     vi.stubEnv("LEGAL_OPERATOR_NAME", "Example Music LLC")
     vi.stubEnv("LEGAL_CONTACT_EMAIL", "legal@example.com")
