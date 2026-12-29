@@ -91,6 +91,8 @@ _VOICE_TRAINING_COSTS = {"lora": 75.0, "lokr": 5.0}
 # would wrongly suggest otherwise.
 STEMS_COST = 1.0
 MIDI_COST = 1.0
+# The DAW pack holds a song's stems and MIDI, so it costs what those two do on their own (owner, 29 Dec 2026).
+DAW_EXPORT_COST = STEMS_COST + MIDI_COST
 REMASTER_COST = 0.5
 
 # #693: four cover-art options in one OpenAI image request (about $0.05 at gpt-image-2.5-flare medium), priced
