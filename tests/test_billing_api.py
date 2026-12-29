@@ -1719,7 +1719,6 @@ class TestPlans:
         assert resp.status_code == 200, resp.text
         assert stripe.params["managed_payments"] == {"enabled": True}
         product = stripe.params["line_items"][0]["price_data"]["product_data"]
-        # Pinned as a literal, so a change to the constant fails here: SaaS, the same code as the plan products.
         assert product["tax_code"] == "txcd_10103000"
 
     async def test_an_unknown_price_keeps_the_subscribers_current_plan(self, client) -> None:
