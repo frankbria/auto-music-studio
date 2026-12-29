@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -668,6 +669,20 @@ class TestWriteLyrics:
 
 
 class TestHandlerFailurePaths:
+    def test_a_failed_job_logs_one_line_with_its_id_and_reason(self, handler_mod, caplog):
+        post = MagicMock(side_effect=[_release("t"), _query(2, error="OOM on GPU")])
+        with (
+            patch.object(handler_mod, "start_api_server", return_value=True),
+            patch.object(handler_mod.httpx, "post", post),
+            patch.object(handler_mod.time, "sleep"),
+            caplog.at_level(logging.INFO),
+        ):
+            out = handler_mod.handler({"input": {"prompt": "kept out"}, "id": "job-oom"})
+        assert out["status"] == "failed"
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert errors == ["Job job-oom failed on the worker: OOM on GPU"]
+        assert "kept out" not in caplog.text
+
     def test_failed_status_surfaces_error(self, handler_mod):
         post = MagicMock(side_effect=[_release("t"), _query(2, error="OOM on GPU")])
         with (

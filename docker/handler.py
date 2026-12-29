@@ -616,6 +616,16 @@ def handler(event: dict) -> dict:
     A stems or MIDI job (``"worker_task": "stems" | "midi"``) runs :func:`run_extraction` instead and never starts
     the ACE-Step server.
     """
+    out = _handle(event)
+    if out.get("status") == "failed":
+        # One line on the worker's own log per failed job: our job id and the reason, which names what failed and
+        # never the request's prompt, style or lyrics. The engine's own output stays in its file (server_output_path).
+        logger.error("Job %s failed on the worker: %s", (event or {}).get("id"), out.get("error"))
+    return out
+
+
+def _handle(event: dict) -> dict:
+    """:func:`handler`'s work: an extraction job, or a song or edit through the ACE-Step server."""
     input_data = (event or {}).get("input") or {}
     if "worker_task" in input_data:
         return run_extraction(input_data, (event or {}).get("id"))
@@ -965,7 +975,7 @@ def _poll_until_complete(task_id: str) -> dict:
                 # so a finished task with no file is a failed song, not a finished one.
                 return _failure(
                     "ACE-Step finished without an audio file: saving the audio failed "
-                    "(see 'Failed to save audio file' in the worker log)"
+                    f"(see 'Failed to save audio file' in {server_output_path(os.environ)} on the worker)"
                 )
             urls = _deliver_audio(clip_urls, task_id)
             return {"status": "completed", "audio_urls": urls}
