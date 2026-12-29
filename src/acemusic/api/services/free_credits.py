@@ -2,11 +2,12 @@
 
 Off unless ``ACEMUSIC_API_FREE_CREDIT_RULES_ENABLED`` is on. While on:
 
-* Email sign-in refuses throwaway domains (``data/disposable_email_domains.txt``) and their subdomains.
+* Every sign-in path (email, Google, Discord) refuses a new account on a throwaway domain
+  (``data/disposable_email_domains.txt``) or its subdomains.
 * A new account starts without the free monthly credits, and isn't topped up to them each
   month, when its address read canonically (:func:`canonical_email`) already has an account,
-  or when its network has already opened :data:`NEW_ACCOUNTS_PER_IP_PER_DAY` new accounts
-  that UTC day. It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
+  when its network (an IPv4 address, or an IPv6 /64) has already opened :data:`NEW_ACCOUNTS_PER_IP_PER_DAY`
+  new accounts that UTC day, or when the address is on an email relay service (:data:`RELAY_DOMAINS`). It can still sign in, and buy credits or a plan while sales are open; :func:`notice` says why it has none.
 
 Signing in to an existing account is never affected. Every new account stores its canonical
 address whether or not the rules are on, so turning them on later also sees accounts opened before.
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -50,6 +52,8 @@ ACTIVE_WINDOW = timedelta(days=60)
 #: Why a new account was opened without the free credits (stored on ``User.free_credits_withheld``).
 ADDRESS_HAS_ACCOUNT = "address_has_account"
 NETWORK_LIMIT = "network_limit"
+#: Opened on an email relay address (SimpleLogin, Firefox Relay and the like), which gives unlimited addresses.
+RELAY_ADDRESS = "relay_address"
 
 _NOTICES = {
     ADDRESS_HAS_ACCOUNT: "Free credits go to one account per email address, and this address already has one.",
@@ -57,6 +61,7 @@ _NOTICES = {
         f"Free credits go to at most {NEW_ACCOUNTS_PER_IP_PER_DAY} new accounts per network each day, "
         "and this account was opened after that."
     ),
+    RELAY_ADDRESS: "Free credits don't go to accounts on email relay addresses.",
 }
 _PENDING_NOTICE = "Your free credits arrive when you first create something."
 DEFERRED_NOTICE = "Free credits for new accounts ran out for today. Yours arrive tomorrow, with the first thing you create after midnight UTC."
@@ -65,14 +70,16 @@ DEFERRED_NOTICE = "Free credits for new accounts ran out for today. Yours arrive
 _CAN_BUY = " You can still buy credits or a plan."
 
 _GMAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+#: Yahoo's disposable addresses are ``base-keyword@``; a Yahoo username itself can't contain a hyphen.
+_YAHOO_DOMAINS = {"yahoo.com", "ymail.com", "rocketmail.com"}
 _DOMAIN_LIST = Path(__file__).resolve().parent.parent / "data" / "disposable_email_domains.txt"
 
 
 def canonical_email(email: str) -> str:
     """The form two addresses share when they reach the same inbox.
 
-    Lower case, with a ``+tag`` removed; for Gmail, dots removed and googlemail.com read as
-    gmail.com. Only used to tell whether an address already has an account: the account
+    Lower case, with a ``+tag`` removed; for Yahoo, a ``-keyword`` removed; for Gmail, dots removed and
+    googlemail.com read as gmail.com. Only used to tell whether an address already has an account: the account
     keeps, and signs in with, the address as it was given.
     """
     email = email.strip().lower()
@@ -80,6 +87,8 @@ def canonical_email(email: str) -> str:
     if not at or not local:
         return email
     local = local.split("+", 1)[0]
+    if domain in _YAHOO_DOMAINS or domain.startswith("yahoo."):
+        local = local.split("-", 1)[0]
     if domain in _GMAIL_DOMAINS:
         local, domain = local.replace(".", ""), "gmail.com"
     return f"{local}@{domain}" if local else email
@@ -89,6 +98,42 @@ def canonical_email(email: str) -> str:
 def _throwaway_domains() -> frozenset[str]:
     lines = _DOMAIN_LIST.read_text(encoding="utf-8").splitlines()
     return frozenset(line.strip() for line in lines if line.strip() and not line.startswith("#"))
+
+
+#: Email relay services: each gives its user unlimited addresses that all reach one inbox. Such an address can sign up
+#: and buy, but gets no free credits.
+RELAY_DOMAINS = frozenset(
+    {
+        "simplelogin.com",
+        "simplelogin.co",
+        "simplelogin.fr",
+        "aleeas.com",
+        "slmails.com",
+        "slmail.me",
+        "silomails.com",
+        "passinbox.com",
+        "passmail.net",
+        "passmail.com",
+        "passfwd.com",
+        "mozmail.com",
+        "duck.com",
+        "anonaddy.com",
+        "anonaddy.me",
+        "addy.io",
+        "33mail.com",
+        "privaterelay.appleid.com",
+    }
+)
+
+
+def _under(domain: str, listed: frozenset[str]) -> bool:
+    parts = domain.split(".")
+    return any(".".join(parts[i:]) in listed for i in range(len(parts) - 1))
+
+
+def is_relay(email: str) -> bool:
+    """True when the address's domain, or a domain it is under, is an email relay service."""
+    return _under(email.strip().lower().rpartition("@")[2], RELAY_DOMAINS)
 
 
 def is_throwaway(email: str) -> bool:
@@ -101,6 +146,7 @@ def is_throwaway(email: str) -> bool:
 
 #: Keeps these keys apart from every other HMAC made with the same secret (the sign-in codes use their own label).
 _NETWORK_HMAC_DOMAIN = b"acemusic-signup-network\x00"
+
 #: How long after the UTC day ends its documents stay before the TTL index deletes them.
 _EXPIRY_GRACE = timedelta(hours=1)
 
@@ -130,13 +176,25 @@ def network_key(ip: str, day: str, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
+def network_of(ip: str) -> str:
+    """What counts as one network: an IPv4 address, or an IPv6 address's /64 (one home or server usually has a whole
+    /64, so counting single IPv6 addresses would let one network open unlimited accounts)."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, ipaddress.IPv6Address):
+        return str(ipaddress.IPv6Network(f"{address}/64", strict=False))
+    return ip
+
+
 def network_slot(ip: str, secret: str, now: datetime | None = None) -> NetworkSlot:
     """The slot ``ip`` is counted in on the UTC day of ``now``; worked out once per request, so a sign-in that
     runs past midnight counts and gives back the same day's slot."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     return NetworkSlot(
-        key=network_key(ip, day_start.strftime("%Y-%m-%d"), secret),
+        key=network_key(network_of(ip), day_start.strftime("%Y-%m-%d"), secret),
         expire_at=day_start + timedelta(days=1) + _EXPIRY_GRACE,
     )
 
@@ -270,6 +328,8 @@ async def withheld_reason(canonical: str, rules: SignupRules | None) -> str | No
         return ADDRESS_HAS_ACCOUNT
     if not within_network_limit:
         return NETWORK_LIMIT
+    if is_relay(canonical):
+        return RELAY_ADDRESS
     return None
 
 
