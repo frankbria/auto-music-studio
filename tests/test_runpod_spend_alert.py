@@ -29,8 +29,7 @@ def _load_script():
 
 sa = _load_script()
 
-KEY = "test-billing-key"
-ENV = {sa.KEY_NAME: KEY}
+KEY = "test-agents-key"
 
 
 def _billing(days: dict[str, float]) -> bytes:
@@ -77,8 +76,10 @@ class _Rig:
         return subprocess.CompletedProcess(command, self.returncode, stdout="", stderr="queue is down")
 
 
-def _run(tmp_path, today: date, fetch, rig=None, environ=ENV, dry_run=False, out=None):
+def _run(tmp_path, today: date, fetch, rig=None, key=KEY, dry_run=False, out=None):
     rig = rig or _Rig()
+    if key is not None:
+        (tmp_path / "keys.env").write_text(f"{sa.KEY_NAME}={key}\n")
     code = sa.run(
         today=today,
         keys_file=tmp_path / "keys.env",
@@ -86,7 +87,6 @@ def _run(tmp_path, today: date, fetch, rig=None, environ=ENV, dry_run=False, out
         destination="advisor-lead@kernel",
         rig="rig",
         dry_run=dry_run,
-        environ=environ,
         fetch=fetch,
         runner=rig,
         out=out or io.StringIO(),
@@ -99,19 +99,36 @@ WED = date(2026, 12, 16)
 
 
 class TestKey:
-    def test_the_environment_wins(self, tmp_path) -> None:
-        assert sa.load_key(tmp_path / "missing.env", ENV) == KEY
+    def test_it_is_the_agents_key_file(self) -> None:
+        assert sa.KEY_NAME == "RUNPOD_API_KEY"
+        assert sa.DEFAULT_KEYS_FILE == Path.home() / ".openrig" / "secrets" / "runpod-agents.env"
 
     def test_read_from_the_keys_file_without_a_shell(self, tmp_path) -> None:
         keys = tmp_path / "keys.env"
-        keys.write_text(f"RUNPOD_API_KEY=other\nexport {sa.KEY_NAME}='{KEY}'\n")
-        assert sa.load_key(keys, {}) == KEY
+        keys.write_text(f"OTHER_KEY=other\nexport {sa.KEY_NAME}='{KEY}'\n")
+        assert sa.load_key(keys) == KEY
+
+    def test_the_environment_is_never_read(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setenv(sa.KEY_NAME, "from-the-environment")
+        keys = tmp_path / "keys.env"
+        keys.write_text(f"{sa.KEY_NAME}={KEY}\n")
+        assert sa.load_key(keys) == KEY
+        with pytest.raises(sa.SpendError):
+            sa.load_key(tmp_path / "missing.env")
+
+    def test_the_retired_keys_are_never_read(self, tmp_path) -> None:
+        keys = tmp_path / "keys.env"
+        keys.write_text("RUNPOD_BILLING_API_KEY=old\nR2_API_TOKEN=old\n")
+        with pytest.raises(sa.SpendError) as exc:
+            sa.load_key(keys)
+        assert "old" not in str(exc.value)
+        assert "runpod-setup.env" not in Path(sa.__file__).read_text()
 
     def test_missing_key_is_a_failure_that_names_no_value(self, tmp_path) -> None:
         keys = tmp_path / "keys.env"
-        keys.write_text("RUNPOD_API_KEY=other\n")
+        keys.write_text("OTHER_KEY=other\n")
         with pytest.raises(sa.SpendError) as exc:
-            sa.load_key(keys, {})
+            sa.load_key(keys)
         assert "other" not in str(exc.value)
 
 
@@ -225,7 +242,7 @@ class TestFailures:
     def test_a_403_says_plainly_the_key_lacks_billing_read(self, tmp_path) -> None:
         error = urllib.error.HTTPError("https://api.runpod.io/v2/billing", 403, "Forbidden", {}, None)
         _, rig = _run(tmp_path, WED, self._raising(error))
-        assert "the key lacks the billing:read scope" in rig.rows[0]["body"]
+        assert "(HTTP 403): it lacks the billing:read scope" in rig.rows[0]["body"]
 
     def test_a_401_says_the_key_is_wrong_or_revoked(self, tmp_path) -> None:
         error = urllib.error.HTTPError("https://api.runpod.io/v2/billing", 401, "Unauthorized", {}, None)
@@ -233,13 +250,13 @@ class TestFailures:
         assert "wrong or has been revoked" in rig.rows[0]["body"]
 
     def test_no_key_files_a_failure_row(self, tmp_path) -> None:
-        code, rig = _run(tmp_path, WED, _Fetch(), environ={})
+        code, rig = _run(tmp_path, WED, _Fetch(), key=None)
         assert code == 1
         assert sa.KEY_NAME in rig.rows[0]["body"]
 
     def test_a_failure_is_reported_once_a_day(self, tmp_path) -> None:
-        _run(tmp_path, WED, _Fetch(), environ={})
-        _, rig = _run(tmp_path, WED, _Fetch(), environ={})
+        _run(tmp_path, WED, _Fetch(), key=None)
+        _, rig = _run(tmp_path, WED, _Fetch(), key=None)
         assert rig.rows == []
 
     def test_when_the_row_itself_cannot_be_filed_it_exits_2_and_retries_next_run(self, tmp_path) -> None:

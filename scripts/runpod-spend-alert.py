@@ -20,9 +20,10 @@ It reads the account's spend per UTC day from RunPod's billing API (``GET /v2/bi
   "under the limits", never "broken".
 
 Each level alerts once a month and each failure once a day (a state file records what went out), and on Mondays a
-short summary row shows the check is alive. The key comes from ``RUNPOD_BILLING_API_KEY`` in the environment, or from
-that line in the keys file; it is never printed, logged or sent anywhere but RunPod. Standard library only, so the
-system Python runs it.
+short summary row shows the check is alive. The key is the agents' RunPod key: the ``RUNPOD_API_KEY=`` line of
+``~/.openrig/secrets/runpod-agents.env`` (mode 600) on this machine, and only that file, never the environment, where
+another RunPod key may be set. It is never printed, logged or sent anywhere but RunPod, and an error names only the
+HTTP status. Standard library only, so the system Python runs it.
 """
 
 from __future__ import annotations
@@ -53,8 +54,9 @@ PROJECTION_LIMIT = 10.00
 #: ...once this many days of the month are complete, so day 1's few requests can't raise a false alarm.
 PROJECTION_FROM_DAY = 5
 
-KEY_NAME = "RUNPOD_BILLING_API_KEY"
-DEFAULT_KEYS_FILE = Path.home() / ".config" / "auto-music-studio" / "runpod-setup.env"
+KEY_NAME = "RUNPOD_API_KEY"
+#: The agents' RunPod key, which can read billing (advisor, 29 Dec 2026).
+DEFAULT_KEYS_FILE = Path.home() / ".openrig" / "secrets" / "runpod-agents.env"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ams-spend-alert" / "state.json"
 DEFAULT_DESTINATION = "advisor-lead@kernel"
 #: Who the rows say they come from. Cron runs outside any seat, where ``rig queue create`` refuses a row with no source;
@@ -74,15 +76,12 @@ class SpendError(Exception):
 # ---------------------------------------------------------------------------
 
 
-def load_key(keys_file: Path, environ: dict[str, str] | None = None) -> str:
-    """The billing key, from the environment or the keys file's ``RUNPOD_BILLING_API_KEY=`` line."""
-    environ = os.environ if environ is None else environ
-    if environ.get(KEY_NAME):
-        return environ[KEY_NAME]
+def load_key(keys_file: Path) -> str:
+    """The key, from the keys file's ``RUNPOD_API_KEY=`` line only."""
     try:
         lines = keys_file.read_text().splitlines()
     except OSError:
-        raise SpendError(f"{KEY_NAME} isn't set, and the keys file {keys_file} can't be read") from None
+        raise SpendError(f"the keys file {keys_file}, which holds {KEY_NAME}, can't be read") from None
     for line in lines:
         name, sep, value = line.strip().removeprefix("export ").partition("=")
         if sep and name.strip() == KEY_NAME:
@@ -103,12 +102,13 @@ def _http_get(url: str, key: str) -> bytes:
     except urllib.error.HTTPError as exc:
         if exc.code == 403:
             raise SpendError(
-                f"RunPod refused the billing key (HTTP 403): the key lacks the billing:read scope. "
-                f"Replace {KEY_NAME} in the keys file with a key that can read billing (a Read Only key should)"
+                f"RunPod refused the key (HTTP 403): it lacks the billing:read scope. "
+                f"{KEY_NAME} in {DEFAULT_KEYS_FILE.name} needs a key that can read billing"
             ) from None
         if exc.code == 401:
             raise SpendError(
-                f"RunPod didn't accept the billing key (HTTP 401): {KEY_NAME} is wrong or has been revoked"
+                f"RunPod didn't accept the key (HTTP 401): {KEY_NAME} in {DEFAULT_KEYS_FILE.name} is wrong or has "
+                "been revoked"
             ) from None
         raise SpendError(f"RunPod's billing API answered HTTP {exc.code}") from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
@@ -431,7 +431,6 @@ def _check(
     destination: str,
     rig: str,
     dry_run: bool,
-    environ: dict[str, str] | None = None,
     fetch: Fetch = _http_get,
     runner: Runner = _run,
     out=sys.stdout,
@@ -448,7 +447,7 @@ def _check(
         state.save(state_file)
 
     try:
-        key = load_key(keys_file, environ)
+        key = load_key(keys_file)
         # From the first of last month: a level crossed on a month's last day is caught on the next month's first run.
         daily = fetch_daily(key, _previous_month_first(today), today, fetch)
         figures = figures_for(daily, today)
@@ -501,7 +500,6 @@ def run(
     destination: str,
     rig: str,
     dry_run: bool,
-    environ: dict[str, str] | None = None,
     fetch: Fetch = _http_get,
     runner: Runner = _run,
     out=sys.stdout,
@@ -517,7 +515,6 @@ def run(
             destination=destination,
             rig=rig,
             dry_run=dry_run,
-            environ=environ,
             fetch=fetch,
             runner=runner,
             out=out,
