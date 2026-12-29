@@ -362,6 +362,8 @@ class TestShutdownDuringSubmit:
         await asyncio.to_thread(runpod.returned.wait, 5)
         await asyncio.sleep(0.05)
         assert runpod.cancelled == ["rp-1"]
+        # The job's clean-up ran before this upload was recorded; the late submit removes it itself.
+        assert stager.cleaned == 2
 
     def test_no_new_submit_after_close(self) -> None:
         client = RemoteEditClient(_RunPod(), _Stager())
