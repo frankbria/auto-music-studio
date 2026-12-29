@@ -34,17 +34,49 @@ export function isSupportedProvider(provider: string): boolean {
   return (OAUTH_PROVIDERS as readonly string[]).includes(provider)
 }
 
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
 /**
  * Clamp a post-login redirect target to a same-site absolute path. Rejects
  * external (`//host`, `/\host`), absolute, and protocol URLs so a crafted
- * `?from=` can't turn the login into an open redirect.
+ * `?from=` can't turn the login into an open redirect. The result is also resolved
+ * against this site and returned in its resolved form, refused unless that is still
+ * a plain path on this site.
  */
 export function safeInternalPath(
   raw: string | null,
   fallback = "/create"
 ): string {
-  if (raw && raw[0] === "/" && raw[1] !== "/" && raw[1] !== "\\") return raw
-  return fallback
+  if (
+    !raw ||
+    hasControlCharacter(raw) ||
+    raw[0] !== "/" ||
+    raw[1] === "/" ||
+    raw[1] === "\\"
+  )
+    return fallback
+  const origin =
+    typeof window === "undefined"
+      ? "http://localhost.invalid"
+      : window.location.origin
+  let url: URL
+  try {
+    url = new URL(raw, origin)
+  } catch {
+    return fallback
+  }
+  if (url.origin !== origin) return fallback
+  const path = url.pathname + url.search + url.hash
+  // The resolved path must itself read as a path on this site.
+  if (path[0] !== "/" || path[1] === "/" || path[1] === "\\") return fallback
+  if (new URL(path, origin).origin !== origin) return fallback
+  return path
 }
 
 /**
@@ -119,7 +151,10 @@ export function parseStateSetCookies(
 }
 
 /** The value of the cookie `name` in a backend `Set-Cookie` header list, or null when it isn't set there. */
-export function setCookieValue(setCookies: string[], name: string): string | null {
+export function setCookieValue(
+  setCookies: string[],
+  name: string
+): string | null {
   for (const raw of setCookies) {
     const pair = raw.split(";", 1)[0]
     const eq = pair.indexOf("=")

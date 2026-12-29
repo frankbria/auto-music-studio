@@ -122,6 +122,11 @@ async def has_account(email: str) -> bool:
     return await _find_by_email(normalize_email(email)) is not None
 
 
+async def has_oauth_account(provider: str, oauth_id: str, email: str) -> bool:
+    """Whether this provider identity, or its address, already belongs to an account."""
+    return await _find_by_identity(provider, oauth_id) is not None or await has_account(email)
+
+
 async def get_or_create_email_user(email: str, *, signup_rules: free_credits.SignupRules | None = None) -> User:
     """The account for an address whose inbox the caller has just proved control of.
 

@@ -9,7 +9,10 @@ export function proxy(request: NextRequest) {
   if (request.cookies.has(REFRESH_COOKIE)) return NextResponse.next()
 
   const url = new URL("/login", request.url)
-  url.searchParams.set("from", request.nextUrl.pathname)
+  url.searchParams.set(
+    "from",
+    request.nextUrl.pathname + request.nextUrl.search
+  )
   return NextResponse.redirect(url)
 }
 

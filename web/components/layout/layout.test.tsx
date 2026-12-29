@@ -50,6 +50,14 @@ describe("AppShell", () => {
     expect(main).toHaveAttribute("tabindex", "-1")
   })
 
+  it("puts the Sound peak mark and name in a top bar on phones only", () => {
+    render(<AppShell>x</AppShell>)
+    const bar = screen.getByTestId("mobile-brand-bar")
+    expect(bar).toHaveClass("md:hidden")
+    expect(bar).toHaveTextContent("Auto Music Studio")
+    expect(bar.querySelector('a[href="/"]')).not.toBeNull()
+  })
+
   it("always renders the sidebar", () => {
     render(<AppShell>x</AppShell>)
     expect(screen.getByTestId("app-sidebar")).toBeInTheDocument()
