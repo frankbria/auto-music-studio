@@ -39,8 +39,37 @@ class TestListModels:
         resp = await client.get(f"{API_V1_PREFIX}/models")
         body = resp.json()
         keys = {m["key"] for m in body["models"]}
-        # Our engine's models, plus ACE Music, which runs at ACE (services/ace_music.py).
-        assert keys == set(MODELS.keys()) | {"ace-music-v1.1"}
+        # Our engine's models. ACE Music is off by default, so it is not listed.
+        assert keys == set(MODELS.keys())
+
+
+class TestAceMusicListing:
+    """ACE Music (services/ace_music.py) is hidden entirely until go-live: no partner name or price while off."""
+
+    _BASE = {"jwt_secret_key": "test-secret-key-at-least-32-bytes-long-xx"}
+
+    async def _models(self, **overrides) -> list[dict]:
+        settings = ApiSettings(_env_file=None, **self._BASE, **overrides)
+        async with _async_client(create_app(settings)) as ac:
+            resp = await ac.get(f"{API_V1_PREFIX}/models")
+        assert resp.status_code == 200
+        return resp.json()["models"]
+
+    async def test_switched_off_it_is_not_listed_and_nothing_names_it(self):
+        models = await self._models(ace_enabled=False, ace_api_key="ace-test-key")
+        assert "ace-music-v1.1" not in {m["key"] for m in models}
+        assert not any("ACE Music" in m["display_name"] or m["category"] == "ACE Music" for m in models)
+        assert all(m["credits"] is None for m in models)
+
+    async def test_switched_on_without_its_key_it_is_not_listed(self):
+        models = await self._models(ace_enabled=True)
+        assert "ace-music-v1.1" not in {m["key"] for m in models}
+
+    async def test_switched_on_it_is_listed_available_with_its_price(self):
+        models = await self._models(ace_enabled=True, ace_api_key="ace-test-key")
+        entry = next(m for m in models if m["key"] == "ace-music-v1.1")
+        assert entry["available"] is True and entry["pro_only"] is True
+        assert entry["credits"] == 3.0
 
     async def test_each_model_has_display_and_technical_metadata(self, client):
         resp = await client.get(f"{API_V1_PREFIX}/models")
