@@ -28,7 +28,7 @@ from ..services import (
     notifications as notification_service,
     users as user_service,
 )
-from ._validators import validate_model
+from ._validators import validate_song_model
 
 # Free-text profile fields are stored verbatim and re-served on every
 # GET /users/me, so cap them: one PATCH must not be able to bloat the document
@@ -105,7 +105,7 @@ class UserProfileUpdate(BaseModel):
     def _check_default_model(cls, value: str | None) -> str | None:
         # Reuses the generation schema's model validator so the allowed set has
         # one home (constants.VALID_MODELS). None passes through (clear preference).
-        return validate_model(value)
+        return validate_song_model(value)
 
     @field_validator("handle")
     @classmethod

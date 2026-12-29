@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import time
+import urllib.parse
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -64,8 +65,15 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
+QUIET_HTTP_LOGGERS = ("httpx", "httpcore")
+
+
 def configure_logging(settings: ApiSettings) -> None:
     """Send the app's and uvicorn's logs through one JSON handler on stderr, unless plain text was asked for."""
+    # httpx logs every request's full address at INFO, and some addresses are credentials in themselves: an ACE
+    # Music result link, a signed storage link. Only its warnings are kept, in either format.
+    for name in QUIET_HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
     if settings.log_format != "json":
         return
     root = logging.getLogger()
@@ -112,7 +120,8 @@ def configure_error_tracking(settings: ApiSettings) -> None:
 
 # The parts of an event's `request` that are kept: which route failed, not who asked or what they sent.
 _KEPT_REQUEST_FIELDS = ("method", "url")
-# The parts of a breadcrumb's data that are kept: the call it records, not what it carried.
+# The parts of a breadcrumb's data that are kept: the call it records, not what it carried. Its URL keeps only the
+# scheme and host: some links are credentials in their path (an ACE Music result link, a signed storage link).
 _KEPT_BREADCRUMB_DATA = ("method", "url", "status_code")
 # What can name a person in free text (a log message, an exception's value): an email address, a database id, and
 # the query string or fragment of a URL.
@@ -122,6 +131,12 @@ _URL_QUERY = re.compile(r"(https?://[^\s?#\"']+)[?#][^\s\"']*")
 
 def _without_query(url: str) -> str:
     return url.split("?", 1)[0].split("#", 1)[0]
+
+
+def _origin(url: str) -> str:
+    """``https://host`` of a URL: no path, query or fragment."""
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}" if parts.scheme and parts.netloc else "[url]"
 
 
 def _redact(text: object) -> object:
@@ -139,7 +154,7 @@ def _scrub_breadcrumb(crumb: dict) -> dict:
     if isinstance(data, dict):
         kept["data"] = {key: data[key] for key in _KEPT_BREADCRUMB_DATA if key in data}
         if isinstance(kept["data"].get("url"), str):
-            kept["data"]["url"] = _without_query(kept["data"]["url"])
+            kept["data"]["url"] = _origin(kept["data"]["url"])
     return kept
 
 

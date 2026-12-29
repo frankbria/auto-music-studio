@@ -16,7 +16,7 @@ from fastapi import Depends, HTTPException, status
 from acemusic.constants import VALID_FORMATS, VALID_MODELS, VALID_TIME_SIGNATURES
 
 from ..auth.dependencies import get_settings, require_tier_capability
-from ..services import editing_modes, voice_models as voice_service
+from ..services import ace_music, editing_modes, voice_models as voice_service
 from ..services.tiers import Capability
 from ..settings import ApiSettings
 
@@ -43,6 +43,12 @@ def validate_model(value: str | None) -> str | None:
     if value is not None and value not in VALID_MODELS:
         raise ValueError(f"model must be one of {sorted(VALID_MODELS)}")
     return value
+
+
+def validate_song_model(value: str | None) -> str | None:
+    """A model for a new song: ours, or ACE Music v1.1 Preview. ACE makes new songs only, so the editing routes keep
+    :func:`validate_model`. Whether the user's plan includes the model is checked when a song is requested."""
+    return value if value == ace_music.MODEL_KEY else validate_model(value)
 
 
 def validate_time_signature(value: str | None) -> str | None:

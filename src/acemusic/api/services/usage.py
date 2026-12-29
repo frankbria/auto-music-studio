@@ -51,6 +51,7 @@ CATEGORIES: dict[str, str] = {
     # is "generate" while its charge is "song"/"sound". Mapped alongside them so the
     # refund nets against the charge instead of drifting into "other".
     "generate": "generation",
+    "ace_song": "generation",
     "extend": "editing",
     "cover": "editing",
     "remix": "editing",

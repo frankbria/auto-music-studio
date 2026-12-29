@@ -39,7 +39,8 @@ export function ModelSelector() {
   // Until the profile loads the tier reads "free", so a paying user must not be told to upgrade yet.
   const isFreeTier = !isLoading && !hasTier(toTier(subscriptionTier), "pro")
 
-  const [upgradeOpen, setUpgradeOpen] = useState(false)
+  // The capability of the locked model last chosen, so the upgrade prompt names it (XL or ACE Music).
+  const [upgradeFor, setUpgradeFor] = useState<string | null>(null)
 
   const current = models.find((m) => m.key === selectedModel)
   const triggerLabel = current?.display_name ?? "Select model"
@@ -76,7 +77,7 @@ export function ModelSelector() {
                       disabled={comingSoon}
                       onSelect={() =>
                         locked
-                          ? setUpgradeOpen(true)
+                          ? setUpgradeFor(model.capability ?? "xl_models")
                           : setSelectedModel(model.key)
                       }
                       className="flex flex-col items-start gap-0.5"
@@ -115,9 +116,11 @@ export function ModelSelector() {
         </DropdownMenuContent>
       </DropdownMenu>
       <UpgradeModal
-        feature={lockedFeature("xl_models")}
-        open={upgradeOpen}
-        onOpenChange={setUpgradeOpen}
+        feature={lockedFeature(upgradeFor ?? "xl_models")}
+        open={upgradeFor !== null}
+        onOpenChange={(open) => {
+          if (!open) setUpgradeFor(null)
+        }}
       />
     </>
   )

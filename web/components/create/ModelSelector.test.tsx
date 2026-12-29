@@ -107,6 +107,38 @@ describe("ModelSelector", () => {
     expect(setSelectedModel).not.toHaveBeenCalled()
   })
 
+  it("names ACE Music, not the XL models, when a free user picks it", async () => {
+    setCtx({
+      models: [
+        ...MODELS,
+        {
+          key: "ace-music-v1.1",
+          display_name: "ACE Music v1.1 Preview",
+          category: "ACE Music",
+          description: "ACE Music's hosted model",
+          pro_only: true,
+          capability: "ace_music",
+          credits: 3,
+          vram: "hosted",
+          steps: "hosted",
+          dit_size: "hosted",
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    render(<ModelSelector />)
+
+    await user.click(screen.getByTestId("model-selector-trigger"))
+    await user.click(screen.getByTestId("model-option-ace-music-v1.1"))
+
+    const modal = await screen.findByTestId("upgrade-modal")
+    expect(modal).toHaveTextContent("ACE Music is a Pro feature")
+    expect(modal).toHaveTextContent(
+      "Upgrade to a paid plan to create with ACE Music v1.1 Preview."
+    )
+    expect(setSelectedModel).not.toHaveBeenCalled()
+  })
+
   it("selecting a model calls setSelectedModel with its key", async () => {
     setCtx({ subscriptionTier: "pro" })
     const user = userEvent.setup()
