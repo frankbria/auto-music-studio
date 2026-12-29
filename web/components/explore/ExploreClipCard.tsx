@@ -2,7 +2,6 @@ import Link from "next/link"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   FavouriteIcon,
-  MusicNote01Icon,
   PlayIcon,
   Share01Icon,
 } from "@hugeicons/core-free-icons"
@@ -35,6 +34,13 @@ function Stat({ icon, value }: { icon: typeof PlayIcon; value: number }) {
   )
 }
 
+/** Counts this small read as "nobody listens" rather than as information, so they stay hidden until they grow. */
+const COUNTS_SHOWN_FROM = 10
+
+function shown(count: number | null | undefined): count is number {
+  return count != null && count >= COUNTS_SHOWN_FROM
+}
+
 export function ExploreClipCard({
   clip,
   rank,
@@ -46,9 +52,7 @@ export function ExploreClipCard({
   const version = versionLabel(clip.model)
   const styleText = clip.style_tags.join(", ")
   const hasStats =
-    clip.play_count != null ||
-    clip.like_count != null ||
-    clip.share_count != null
+    shown(clip.play_count) || shown(clip.like_count) || shown(clip.share_count)
 
   return (
     <div className="relative w-40 shrink-0">
@@ -59,17 +63,7 @@ export function ExploreClipCard({
       >
         {/* Square artwork with a duration overlay. */}
         <div className="relative flex aspect-square items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground">
-          <ClipArtwork
-            clipId={clip.id}
-            fallback={
-              <HugeiconsIcon
-                icon={MusicNote01Icon}
-                size={28}
-                aria-hidden
-                className="group-hover/card:opacity-0"
-              />
-            }
-          />
+          <ClipArtwork clipId={clip.id} />
           {rank != null && (
             <span
               data-testid="clip-rank"
@@ -124,13 +118,13 @@ export function ExploreClipCard({
                   version && "ml-auto"
                 )}
               >
-                {clip.play_count != null && (
+                {shown(clip.play_count) && (
                   <Stat icon={PlayIcon} value={clip.play_count} />
                 )}
-                {clip.like_count != null && (
+                {shown(clip.like_count) && (
                   <Stat icon={FavouriteIcon} value={clip.like_count} />
                 )}
-                {clip.share_count != null && (
+                {shown(clip.share_count) && (
                   <Stat icon={Share01Icon} value={clip.share_count} />
                 )}
               </div>

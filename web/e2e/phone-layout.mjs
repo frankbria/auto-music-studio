@@ -84,8 +84,10 @@ async function assertFits(page) {
   assert.deepEqual(overflowing, [], "horizontal scroll")
   assert.equal(await page.getByTestId("app-sidebar").isVisible(), false)
   const tabs = await page.getByTestId("app-tabbar").boundingBox()
-  const playbar = await page.getByTestId("app-playbar").boundingBox()
   assert.equal(tabs.y + tabs.height, VIEWPORT.height, "tab bar at the bottom")
+  // With nothing loaded the player bar is hidden (no box) and takes no room: the content ends at the tab bar.
+  const playbar = await page.getByTestId("app-playbar").boundingBox()
+  if (!playbar) return tabs.y
   assert.equal(playbar.y + playbar.height, tabs.y, "playbar on the tab bar")
   return playbar.y
 }
