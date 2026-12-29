@@ -13,7 +13,7 @@ This Privacy Policy explains how {{OPERATOR_LEGAL_NAME}} ("we", "us") collects, 
 
 **Payments:** when you buy a plan, Stripe collects your payment details. We receive a customer ID, plan, payment status and billing history, never your full card number.
 
-**Usage and device data:** credit use, plays, likes, follows, IP address, browser and device type, pages used, and error reports. We use cookies that are needed to keep you signed in (httpOnly session cookies) and to remember settings. We also keep a cookie that stops one browser from claiming the free credits more than once in 30 days; it holds nothing about you and is used for nothing else. We do not use advertising cookies.
+**Usage and device data:** credit use, plays, likes, follows, IP address, browser and device type, pages used, and error reports. We use cookies that are needed to keep you signed in (httpOnly session cookies) and to remember settings. We also keep a cookie that stops one browser from claiming the free credits more than once in 30 days; it holds only the date it runs out (30 days after the account that claimed them was opened), nothing else about you, and is used for nothing else. We do not use advertising cookies.
 
 **Connected services:** if you connect SoundCloud, we store the tokens needed to publish for you and the details of what you published.
 
