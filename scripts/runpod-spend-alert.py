@@ -181,60 +181,125 @@ class Alert:
 
 @dataclass
 class State:
-    month: str = ""
+    """What went out. ``sent`` holds one key per row filed (``month:2026-12:7.50``, ``daily:2026-12-14``...);
+    ``checked_through`` is the last day whose daily check fully went out, so a day whose row couldn't be filed is
+    still owed on the next run."""
+
     sent: list[str] = field(default_factory=list)
+    checked_through: str = ""
 
     @classmethod
     def load(cls, path: Path) -> State:
         try:
             data = json.loads(path.read_text())
-            return cls(month=str(data.get("month", "")), sent=[str(item) for item in data.get("sent", [])])
+            return cls(
+                sent=[str(item) for item in data.get("sent", [])], checked_through=str(data.get("checked_through", ""))
+            )
         except (OSError, ValueError, AttributeError):
             # A missing or damaged state file starts afresh: at worst a level alerts twice.
             return cls()
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"month": self.month, "sent": self.sent}))
+        path.write_text(json.dumps({"sent": self.sent, "checked_through": self.checked_through}))
 
-    def for_month(self, today: date) -> State:
-        month = today.strftime("%Y-%m")
-        return self if self.month == month else State(month=month)
+    def pruned(self, today: date) -> State:
+        """Keep only what this month's and last month's checks can still need."""
+        oldest = _previous_month_first(today).isoformat()  # 2026-11-01
+
+        def recent(key: str) -> bool:
+            period = key.split(":")[1] if ":" in key else ""  # "2026-12" or "2026-12-14"
+            return period >= oldest[: len(period)]
+
+        return State(sent=[key for key in self.sent if recent(key)], checked_through=self.checked_through)
 
 
-def alerts_for(figures: Figures, state: State) -> list[Alert]:
-    """The alerts this run owes, leaving out any already sent this month (or, for the daily one, for that day)."""
-    yesterday = (figures.today - timedelta(days=1)).isoformat()
-    candidates: list[Alert] = []
-    if figures.yesterday > DAILY_LIMIT:
-        candidates.append(
+def _previous_month_first(today: date) -> date:
+    return (today.replace(day=1) - timedelta(days=1)).replace(day=1)
+
+
+def owed_days(daily: dict[date, float], today: date, state: State) -> list[tuple[date, float]]:
+    """Complete days over the daily limit not yet reported: every day after ``checked_through`` up to yesterday
+    (yesterday alone on a first run), so a day whose row couldn't be filed is reported on the next run."""
+    yesterday = today - timedelta(days=1)
+    try:
+        after = date.fromisoformat(state.checked_through)
+    except ValueError:
+        after = yesterday - timedelta(days=1)
+    after = max(after, _previous_month_first(today) - timedelta(days=1))
+    return [
+        (day, round(amount, 2))
+        for day, amount in sorted(daily.items())
+        if after < day <= yesterday and round(amount, 2) > DAILY_LIMIT
+    ]
+
+
+def _level_alerts(month: date, total: float, state: State, ended: bool) -> list[Alert]:
+    label = month.strftime("%B %Y")
+    out = []
+    for level in MONTH_LEVELS:
+        key = f"month:{month.strftime('%Y-%m')}:{level:.2f}"
+        if total >= level and key not in state.sent:
+            if ended:
+                summary = f"RunPod spend for {label} ended at {total:.2f} USD, past {level:.2f}"
+                reason = (
+                    f"{label}'s GPU spend reached {level:.2f} USD on its last day, after the previous check. "
+                    "The owner asked to hear before it passes about 10 USD a month."
+                )
+            else:
+                summary = f"RunPod spend this month {total:.2f} USD, reached {level:.2f}"
+                reason = (
+                    f"This month's GPU spend reached {level:.2f} USD. The owner asked to hear before it passes "
+                    "about 10 USD a month."
+                )
+            out.append(Alert(key, summary, reason))
+    return out
+
+
+def alerts_for(figures: Figures, state: State, daily: dict[date, float]) -> list[Alert]:
+    """The alerts this run owes, leaving out any already sent: each day over the limit once, each month level once
+    a month (last month's final total included, so a level crossed on its last day is still reported), the
+    projection once a month."""
+    today = figures.today
+    yesterday = today - timedelta(days=1)
+    alerts: list[Alert] = []
+    for day, amount in owed_days(daily, today, state):
+        when = "yesterday" if day == yesterday else f"on {day.isoformat()}"
+        alerts.append(
             Alert(
-                f"daily:{yesterday}",
-                f"RunPod spend yesterday {figures.yesterday:.2f} USD, over {DAILY_LIMIT:.2f}",
-                f"Yesterday's GPU spend passed the daily limit of {DAILY_LIMIT:.2f} USD "
-                "(about 10 USD a month at that rate).",
+                f"daily:{day.isoformat()}",
+                f"RunPod spend {when} {amount:.2f} USD, over {DAILY_LIMIT:.2f}",
+                f"GPU spend {when} passed the daily limit of {DAILY_LIMIT:.2f} USD (about 10 USD a month at that rate).",
             )
         )
-    for level in MONTH_LEVELS:
-        if figures.month_so_far >= level:
-            candidates.append(
-                Alert(
-                    f"month:{level:.2f}",
-                    f"RunPod spend this month {figures.month_so_far:.2f} USD, reached {level:.2f}",
-                    f"This month's GPU spend reached {level:.2f} USD. The owner asked to hear before it passes "
-                    "about 10 USD a month.",
-                )
-            )
-    if figures.projection is not None and figures.projection > PROJECTION_LIMIT:
-        candidates.append(
+    previous = _previous_month_first(today)
+    previous_total = round(sum(amount for day, amount in daily.items() if previous <= day < today.replace(day=1)), 2)
+    alerts += _level_alerts(previous, previous_total, state, ended=True)
+    alerts += _level_alerts(today.replace(day=1), figures.month_so_far, state, ended=False)
+    projection_key = f"projection:{today.strftime('%Y-%m')}"
+    if figures.projection is not None and figures.projection > PROJECTION_LIMIT and projection_key not in state.sent:
+        alerts.append(
             Alert(
-                "projection",
+                projection_key,
                 f"RunPod spend on course for {figures.projection:.2f} USD this month",
                 f"At the rate of the month's complete days, GPU spend would reach {figures.projection:.2f} USD "
                 f"this month, over {PROJECTION_LIMIT:.2f}.",
             )
         )
-    return [alert for alert in candidates if alert.key not in state.sent]
+    return alerts
+
+
+def limits_passed(figures: Figures) -> list[str]:
+    """The limits the figures are over now, whether or not they were already reported."""
+    passed = []
+    if figures.yesterday > DAILY_LIMIT:
+        passed.append(f"yesterday's spend is over {DAILY_LIMIT:.2f}")
+    reached = [level for level in MONTH_LEVELS if figures.month_so_far >= level]
+    if reached:
+        passed.append(f"the month has reached {reached[-1]:.2f}")
+    if figures.projection is not None and figures.projection > PROJECTION_LIMIT:
+        passed.append(f"the month is on course for over {PROJECTION_LIMIT:.2f}")
+    return passed
 
 
 def alert_body(alert: Alert, figures: Figures) -> str:
@@ -254,12 +319,27 @@ def alert_body(alert: Alert, figures: Figures) -> str:
     )
 
 
+def summary_title(figures: Figures) -> str:
+    if limits_passed(figures):
+        return "RunPod spend: weekly check, still over a limit (already reported)"
+    return "RunPod spend: weekly check, under the limits"
+
+
 def summary_body(figures: Figures) -> str:
+    passed = limits_passed(figures)
+    if passed:
+        status = (
+            "The daily spending alert ran. No new limit was passed since its last rows, but spend is still over: "
+            + "; ".join(passed)
+            + "."
+        )
+    else:
+        status = "The daily spending alert ran and found nothing over its limits."
     return "\n".join(
         [
-            "# RunPod spend: weekly check, under the limits",
+            f"# {summary_title(figures)}",
             "",
-            "The daily spending alert ran and found nothing over its limits.",
+            status,
             "",
             *figures.lines(),
             "",
@@ -338,7 +418,7 @@ def run(
     out=sys.stdout,
 ) -> int:
     """One daily check. Returns 0 when it ran (alerting or not), 1 when it reported a failure, 2 when it couldn't."""
-    state = State.load(state_file).for_month(today)
+    state = State.load(state_file).pruned(today)
 
     def send(key: str, summary: str, body: str) -> None:
         if dry_run:
@@ -350,8 +430,9 @@ def run(
 
     try:
         key = load_key(keys_file, environ)
-        start = min(today.replace(day=1), today - timedelta(days=1))
-        figures = figures_for(fetch_daily(key, start, today, fetch), today)
+        # From the first of last month: a level crossed on a month's last day is caught on the next month's first run.
+        daily = fetch_daily(key, _previous_month_first(today), today, fetch)
+        figures = figures_for(daily, today)
     except SpendError as error:
         failure_key = f"failure:{today.isoformat()}"
         print(f"{today.isoformat()} spend check failed: {error}", file=out)
@@ -370,13 +451,23 @@ def run(
         file=out,
     )
     try:
-        alerts = alerts_for(figures, state)
+        if not state.checked_through and not dry_run:
+            # A first run owes yesterday only. Recorded before anything is sent, so that if a row can't be filed the
+            # next run still owes that day instead of starting afresh from its own yesterday.
+            state.checked_through = (today - timedelta(days=2)).isoformat()
+            state.save(state_file)
+        alerts = alerts_for(figures, state, daily)
         for alert in alerts:
             send(alert.key, alert.summary, alert_body(alert, figures))
-        # A Monday that sent an alert has said its figures already; the summary is for the quiet weeks.
+        if not dry_run:
+            # Every day up to yesterday has now been reported: only from here is a day no longer owed.
+            state.checked_through = (today - timedelta(days=1)).isoformat()
+            state.save(state_file)
+        # A Monday that sent an alert has said its figures already; the summary is for the weeks with no new alert,
+        # and says "under the limits" only when spend really is.
         summary_key = f"summary:{today.isoformat()}"
         if today.weekday() == 0 and not alerts and summary_key not in state.sent:
-            send(summary_key, "RunPod spend: weekly check, under the limits", summary_body(figures))
+            send(summary_key, summary_title(figures), summary_body(figures))
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print(f"{today.isoformat()} an alert row couldn't be filed: {exc}", file=sys.stderr)
         return 2

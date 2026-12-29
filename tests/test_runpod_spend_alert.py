@@ -280,3 +280,38 @@ class TestTestRow:
 
     def test_says_so_when_the_row_cannot_be_filed(self) -> None:
         assert sa.send_test_row("rig", "advisor-lead@kernel", _Rig(returncode=1)) == 2
+
+
+class TestNothingMissed:
+    def test_a_level_crossed_on_a_months_last_day_is_reported_next_month(self, tmp_path) -> None:
+        # The 31 Dec check saw 7.00; the last day added 0.60 after it. The 1 Jan run must still report December.
+        december = {f"2026-12-{day:02d}": 7.00 / 30 for day in range(1, 31)}
+        _, before = _run(tmp_path, date(2026, 12, 31), _Fetch(december))
+        assert not any("reached" in row["summary"] or "ended" in row["summary"] for row in before.rows)
+        _, rig = _run(tmp_path, date(2027, 1, 1), _Fetch({**december, "2026-12-31": 0.60}))
+        assert "RunPod spend for December 2026 ended at 7.60 USD, past 7.50" in [row["summary"] for row in rig.rows]
+        _, again = _run(tmp_path, date(2027, 1, 2), _Fetch({**december, "2026-12-31": 0.60}))
+        assert not any("ended" in row["summary"] for row in again.rows)
+
+    def test_a_daily_alert_that_could_not_be_filed_is_sent_on_the_next_run(self, tmp_path) -> None:
+        days = {"2026-12-15": 0.40, "2026-12-16": 0.10}
+        code, _ = _run(tmp_path, date(2026, 12, 16), _Fetch(days), rig=_Rig(returncode=1))
+        assert code == 2
+        _, rig = _run(tmp_path, date(2026, 12, 17), _Fetch(days))
+        assert [row["summary"] for row in rig.rows] == ["RunPod spend on 2026-12-15 0.40 USD, over 0.35"]
+        _, again = _run(tmp_path, date(2026, 12, 18), _Fetch(days))
+        assert again.rows == []
+
+    def test_a_first_run_reports_only_yesterday(self, tmp_path) -> None:
+        _, rig = _run(tmp_path, WED, _Fetch({"2026-12-10": 0.90, "2026-12-15": 0.10}))
+        assert rig.rows == []
+
+    def test_a_monday_with_limits_already_reported_does_not_say_under_the_limits(self, tmp_path) -> None:
+        spend = _Fetch({"2026-12-02": 8.0})
+        _run(tmp_path, date(2026, 12, 10), spend)  # the 7.50 level goes out here
+        _, rig = _run(tmp_path, date(2026, 12, 14), spend)  # a Monday, nothing new
+        assert [row["summary"] for row in rig.rows] == [
+            "RunPod spend: weekly check, still over a limit (already reported)"
+        ]
+        assert "the month has reached 7.50" in rig.rows[0]["body"]
+        assert "under the limits" not in rig.rows[0]["body"]
