@@ -239,6 +239,20 @@ class TestRoute:
             models = (await ac.get(f"{API_V1_PREFIX}/models")).json()["models"]
         assert next(m for m in models if m["key"] == ace_music.MODEL_KEY)["credits"] == 6.0
 
+    async def test_the_job_status_shows_an_ace_job(self, settings):
+        user = await make_user("ace-status@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings, user, duration=60)
+        token = create_access_token(
+            user_id=str(user.id), email=user.email, subscription_tier=user.subscription_tier, settings=settings
+        )
+        transport = httpx.ASGITransport(app=create_app(settings))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            status_resp = await ac.get(
+                f"{API_V1_PREFIX}/jobs/{resp.json()['job_id']}/status", headers={"Authorization": f"Bearer {token}"}
+            )
+        assert status_resp.status_code == 200, status_resp.text
+        assert status_resp.json()["compute_target"] == "ace"
+
     async def test_switched_off_it_is_refused_free(self, settings):
         user = await make_user("ace-off@example.com", tier=PRO, credits_balance=10.0)
         resp = await _post(settings.model_copy(update={"ace_enabled": False}), user)
