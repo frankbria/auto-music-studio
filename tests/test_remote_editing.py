@@ -341,9 +341,10 @@ class TestShutdownDuringSubmit:
         asyncio.get_running_loop().call_later(0.2, runpod.release.set)
         with pytest.raises(asyncio.CancelledError):
             await task
-        # The task RunPod accepted is known and cancelled, and only then is its source removed.
+        # The task RunPod accepted is cancelled once, and its source removed: by the submit itself, which answered after
+        # the job stopped, and again by the job's clean-up (removing is idempotent).
         assert runpod.cancelled == ["rp-1"]
-        assert stager.cleaned == 1
+        assert stager.cleaned == 2
 
     async def test_a_submit_that_outlasts_the_grace_cancels_its_own_task(self, monkeypatch) -> None:
         from acemusic.api.tasks import processor as processor_module
@@ -362,6 +363,8 @@ class TestShutdownDuringSubmit:
         await asyncio.to_thread(runpod.returned.wait, 5)
         await asyncio.sleep(0.05)
         assert runpod.cancelled == ["rp-1"]
+        # The job's clean-up ran before this upload was recorded; the late submit removes it itself.
+        assert stager.cleaned == 2
 
     def test_no_new_submit_after_close(self) -> None:
         client = RemoteEditClient(_RunPod(), _Stager())
@@ -397,3 +400,69 @@ class TestModelTier:
         await iterative_router._require_model_tier(_settings(), ComputeTarget.REMOTE, "u1")
         await iterative_router._require_model_tier(_settings(runpod_models="xl-turbo"), ComputeTarget.LOCAL, "u1")
         assert checked == []
+
+
+# ---------------------------------------------------------------------------
+# RunPod turning an edit away (an empty balance, no GPUs)
+# ---------------------------------------------------------------------------
+
+
+class TestRunPodTurnsTheEditAway:
+    async def test_a_refused_submit_fails_as_unavailable_and_removes_the_source(self) -> None:
+        from acemusic.api.tasks.common import COMPUTE_UNAVAILABLE_MESSAGE, ComputeRefusedError
+        from acemusic.runpod_client import RunPodError
+
+        class _Refusing(_RunPod):
+            def submit_task(self, **kwargs):
+                raise RunPodError("RunPod submit failed: 402", status_code=402)
+
+        stager = _Stager()
+        with pytest.raises(ComputeRefusedError) as raised:
+            await _processor(_Refusing(), stager)._run_iterative_handler(_editing_handler, _job())
+        assert str(raised.value) == COMPUTE_UNAVAILABLE_MESSAGE
+        assert stager.cleaned == 1
+
+    async def test_a_queue_no_worker_can_take_fails_as_unavailable_cancels_and_removes_the_source(self) -> None:
+        from acemusic.api.tasks.common import ComputeRefusedError
+
+        class _Stuck(_RunPod):
+            def query_result(self, task_id):
+                return {"status": "pending", "audio_urls": [], "error": None, "queued": True}
+
+            def live_workers(self):
+                return 0
+
+        runpod, stager = _Stuck(), _Stager()
+        proc = JobProcessor(
+            concurrency=0,
+            client_factory=lambda: pytest.fail("a remote editing job must not use the local engine"),
+            runpod_client_factory=lambda: runpod,
+            source_stager_factory=lambda job_id: stager,
+            runpod_poll_interval=0.01,
+            runpod_timeout=5.0,
+            runpod_queue_grace=0.05,
+            runpod_queue_check_interval=0.02,
+            storage_factory=lambda: None,
+        )
+        with pytest.raises(ComputeRefusedError):
+            await proc._run_iterative_handler(_editing_handler, _job())
+        assert runpod.cancelled == ["rp-1"]
+        assert stager.cleaned == 1
+
+    async def test_a_connection_failure_on_an_edit_keeps_its_network_cause(self) -> None:
+        import httpx
+
+        from acemusic.api.tasks.common import failure_message
+        from acemusic.runpod_client import RunPodError
+
+        class _Unreachable(_RunPod):
+            def submit_task(self, **kwargs):
+                try:
+                    raise httpx.ConnectError("connection refused")
+                except httpx.ConnectError as exc:
+                    raise RunPodError("RunPod submit failed: connection refused", is_connection=True) from exc
+
+        with pytest.raises(RunPodError) as raised:
+            await _processor(_Unreachable(), _Stager())._run_iterative_handler(_editing_handler, _job())
+        assert isinstance(raised.value.__cause__, httpx.ConnectError)
+        assert failure_message("generation", raised.value).startswith("The music server is busy right now.")

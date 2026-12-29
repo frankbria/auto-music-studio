@@ -223,11 +223,16 @@ class TestValidation:
         assert resp.status_code == 422
         assert await Job.count() == 0
 
-    async def test_non_wav_source_returns_422(self, client, settings) -> None:
-        user, _, clip = await _user_with_clip("fs-mp3@example.com", duration=10.0, fmt="mp3")
+    async def test_an_unsupported_source_format_returns_422(self, client, settings) -> None:
+        user, _, clip = await _user_with_clip("fs-ogg@example.com", duration=10.0, fmt="ogg")
         resp = await client.post(_url(clip.id), json={}, headers=_auth_headers(user, settings))
         assert resp.status_code == 422
         assert await Job.count() == 0
+
+    async def test_an_mp3_source_is_accepted(self, client, settings) -> None:
+        user, _, clip = await _user_with_clip("fs-mp3@example.com", duration=10.0, fmt="mp3")
+        resp = await client.post(_url(clip.id), json={}, headers=_auth_headers(user, settings))
+        assert resp.status_code == 202
 
 
 # ---------------------------------------------------------------------------

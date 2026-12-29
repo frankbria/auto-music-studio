@@ -202,6 +202,17 @@ A song on RunPod passes three limits, and each must be longer than the one befor
 3. The API waits up to `ACEMUSIC_API_RUNPOD_TIMEOUT` (`.env.docker`, default 1200 s) from submission, queue included,
    then fails the job itself and **cancels it at RunPod**, so a job still queued there never starts later for a
    song that has already failed and been refunded. If the cancel fails, the API logs "Could not cancel RunPod job".
+4. A job RunPod won't take fails sooner, with "Song making is temporarily unavailable. Your credits have been
+   refunded.", is refunded, and is cancelled at RunPod:
+   - **Refused:** `/run` answers 401, 402, 403, 429 or a 5xx that outlived the retries, as an empty balance or a bad
+     key would. A 400 or 422 is a request the app built wrongly. It keeps the generic message and logs "rejected job
+     ... as a bad request" as an error.
+   - **No worker can start:** the job is still IN_QUEUE and `/health` shows no worker idle, initializing, ready or
+     running on three checks in a row, a minute apart and at least 3 minutes from first to last. Throttled workers
+     (no GPU to be had) don't count; a cold start's worker shows as initializing, so it keeps waiting.
+   - **Queued too long:** still IN_QUEUE after `ACEMUSIC_API_RUNPOD_QUEUE_TIMEOUT` (default 900 s), whatever
+     `/health` says. Keep it above a cold start's longest wait (the image, then up to 480 s for the models) and below
+     `ACEMUSIC_API_RUNPOD_TIMEOUT`.
 
 Keep the endpoint's limit above the model load plus a song (900 s against 480 s plus a minute or two), and the API's
 wait above the endpoint's limit plus time in RunPod's queue: 1200 s leaves about five minutes for a GPU to come free and

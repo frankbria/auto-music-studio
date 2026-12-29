@@ -1,9 +1,10 @@
 import type { SongActionId } from "@/lib/song-actions"
 
 /**
- * The editing tools and custom voices hand the engine a file on its own disk, so they only work where the engine runs
- * beside the API. Until the API's `editing_tools_enabled` is on, they show "Coming soon" and can't be picked, and the
- * API refuses them before charging. To bring them back, set this to false (and the API setting to true).
+ * Custom voices hand the engine a file on its own disk, so they only work where the engine runs beside the API; until
+ * the API's `editing_tools_enabled` is on they show "Coming soon" (and the plan lists say so). The editing tools
+ * themselves no longer follow this flag: each shows as soon as the API lists it (`GET /api/v1/editing/modes`, from
+ * `ACEMUSIC_API_EDITING_MODES`), and stays "Coming soon" otherwise. The marketing pages still read this flag.
  */
 export const EDITING_TOOLS_COMING_SOON = true
 
@@ -45,14 +46,87 @@ const PAID_EXTRA_ACTIONS: ReadonlySet<SongActionId> = new Set<SongActionId>([
   "create-video",
 ])
 
+/**
+ * The API's name for each editing action. Replace section is the repaint mode; add vocal and mashup have none, since
+ * the GPU worker's model can't run them, so they stay coming soon whatever the API lists.
+ */
+const ACTION_MODES: Partial<Record<SongActionId, string>> = {
+  remix: "remix",
+  repaint: "repaint",
+  "replace-section": "repaint",
+  cover: "cover",
+  extend: "extend",
+  "get-full-song": "full-song",
+  sample: "sample",
+}
+
 let comingSoon = EDITING_TOOLS_COMING_SOON
 let paidExtrasComingSoon = PAID_EXTRAS_COMING_SOON
 
+// The editing modes the API has switched on. Empty until loaded, and empty if the list can't be read: a tool shows
+// only once the API says it runs.
+const NO_MODES: ReadonlySet<string> = new Set()
+let enabledModes: ReadonlySet<string> = NO_MODES
+let modesLoading = false
+// When the list may next be fetched: a good list is kept a minute, so a mode switched on or off reaches an open app
+// the next time a menu mounts; a failed read is retried after 10 seconds instead of keeping every tool off until a
+// reload.
+let nextModesLoadAt = 0
+const MODES_FRESH_MS = 60_000
+const MODES_RETRY_MS = 10_000
+const listeners = new Set<() => void>()
+
+function setEnabledModes(modes: ReadonlySet<string>): void {
+  enabledModes = modes
+  listeners.forEach((listener) => listener())
+}
+
+/** Load the API's list through the same-origin proxy, unless a fresh one is in hand or a load is under way. */
+export function loadEditingModes(): void {
+  if (modesLoading || Date.now() < nextModesLoadAt) return
+  modesLoading = true
+  fetch("/api/editing-modes", { headers: { accept: "application/json" } })
+    .then((res) => {
+      if (!res.ok) throw new Error(`editing modes: HTTP ${res.status}`)
+      return res.json()
+    })
+    .then((body: { modes?: unknown }) => {
+      const modes = Array.isArray(body.modes)
+        ? body.modes.filter((m): m is string => typeof m === "string")
+        : []
+      setEnabledModes(new Set(modes))
+      nextModesLoadAt = Date.now() + MODES_FRESH_MS
+    })
+    .catch(() => {
+      setEnabledModes(NO_MODES)
+      nextModesLoadAt = Date.now() + MODES_RETRY_MS
+    })
+    .finally(() => {
+      modesLoading = false
+    })
+}
+
+/** Calls `listener` whenever the list changes; returns the unsubscribe. For `useEditingModes`. */
+export function subscribeToEditingModes(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+/** The editing modes switched on, as last loaded (none until then). */
+export function getEditingModes(): ReadonlySet<string> {
+  return enabledModes
+}
+
+/** What a server render sees: no modes, so every editing tool renders as coming soon until the list loads. */
+export function getServerEditingModes(): ReadonlySet<string> {
+  return NO_MODES
+}
+
 export function isSongActionComingSoon(id: SongActionId): boolean {
-  return (
-    (comingSoon && COMING_SOON_ACTIONS.has(id)) ||
-    (paidExtrasComingSoon && PAID_EXTRA_ACTIONS.has(id))
-  )
+  if (paidExtrasComingSoon && PAID_EXTRA_ACTIONS.has(id)) return true
+  if (!COMING_SOON_ACTIONS.has(id) || !comingSoon) return false
+  const mode = ACTION_MODES[id]
+  return !(mode && enabledModes.has(mode))
 }
 
 export function areCustomVoicesComingSoon(): boolean {
@@ -66,4 +140,17 @@ export function areCustomVoicesComingSoon(): boolean {
 export function setComingSoonForTests(value: boolean): void {
   comingSoon = value
   paidExtrasComingSoon = value
+}
+
+/**
+ * Tests only: the modes the API lists, as `loadEditingModes` would set them. With `requested` (the default) no load
+ * follows; without it the next `loadEditingModes` fetches.
+ */
+export function setEditingModesForTests(
+  modes: string[],
+  requested = true
+): void {
+  modesLoading = false
+  nextModesLoadAt = requested ? Number.POSITIVE_INFINITY : 0
+  setEnabledModes(new Set(modes))
 }

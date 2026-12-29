@@ -34,7 +34,7 @@ from acemusic.client import AceStepClient
 from acemusic.config import load_config
 from acemusic.image_client import ImageGenerationClient
 from acemusic.mastering_orchestrator import MasteringOrchestrator
-from acemusic.runpod_client import RunPodClient
+from acemusic.runpod_client import RunPodClient, RunPodError
 from acemusic.storage import StorageBackend, get_storage_backend
 from acemusic.utils import get_duration
 from acemusic.video_client import VideoGenerationService
@@ -45,7 +45,7 @@ from ..models.common import utcnow
 from ..services import credits as credits_service
 from ..services.source_staging import SourceStager
 from .artwork import ARTWORK_JOB_HANDLERS
-from .common import JobProcessingError, failure_message
+from .common import ComputeRefusedError, JobProcessingError, failure_message
 from .daw_export import DAW_EXPORT_JOB_HANDLERS
 from .editing import EDIT_JOB_HANDLERS
 from .export import EXPORT_JOB_HANDLERS
@@ -134,6 +134,24 @@ def _shorten_title(text: str) -> str:
     return text[:_DERIVED_TITLE_MAX].rsplit(" ", 1)[0] + "…"
 
 
+#: RunPod answers that turn the work away rather than reject our request: authentication or billing (an empty balance
+#: can answer any of 401, 402 or 403), rate limits, and server errors that outlived the client's retries.
+_REFUSAL_STATUSES = frozenset({401, 402, 403, 429})
+
+
+def _submit_failure(job_id: object, exc: RunPodError) -> Exception:
+    """What a failed RunPod submit fails the job with. A refusal says song making is temporarily unavailable; a 400
+    or 422 is a request this app built wrongly, so it keeps the generic message and is logged loudly; a transport
+    failure keeps its own (busy) message."""
+    status = exc.status_code
+    if status is not None and (status in _REFUSAL_STATUSES or status >= 500):
+        logger.warning("RunPod refused job %s (HTTP %s): failing it as unavailable", job_id, status)
+        return ComputeRefusedError()
+    if status in (400, 422):
+        logger.error("RunPod rejected job %s as a bad request (HTTP %s): a bug in what this app sends", job_id, status)
+    return exc
+
+
 class RemoteEditClient:
     """A RunPod client for editing jobs: source paths on this host become links the worker downloads.
 
@@ -149,9 +167,10 @@ class RemoteEditClient:
         "reference_audio_path": "reference_audio_url",
     }
 
-    def __init__(self, runpod: RunPodClient, stager: SourceStager) -> None:
+    def __init__(self, runpod: RunPodClient, stager: SourceStager, job_id: object = None) -> None:
         self.runpod = runpod
         self.stager = stager
+        self.job_id = job_id
         self._submitted: list[str] = []
         self._finished: set[str] = set()
         # submit_task runs in a worker thread the job can't stop: a shutdown cancels the awaiting coroutine while the
@@ -170,7 +189,13 @@ class RemoteEditClient:
                 path = kwargs.pop(path_field, None)
                 if path:
                     kwargs[url_field] = self.stager.stage(path)
-            task_id = self.runpod.submit_task(**kwargs)
+            try:
+                task_id = self.runpod.submit_task(**kwargs)
+            except RunPodError as exc:
+                failure = _submit_failure(self.job_id, exc)
+                if failure is exc:
+                    raise  # unchanged, so its own cause (the network error) still shows it was busy
+                raise failure from exc
         finally:
             with self._lock:
                 self._in_flight -= 1
@@ -181,7 +206,9 @@ class RemoteEditClient:
             if late:
                 self._finished.add(task_id)  # cancelled here, so the job's clean-up doesn't cancel it again
         if late:
-            # The job stopped while this submit was in flight: nobody will watch the task, so it must not run.
+            # The job stopped while this submit was in flight: nobody will watch the task, so it must not run. Its
+            # clean-up may already have run, before this submit's upload was recorded, so remove the sources here too.
+            self.stager.cleanup()
             try:
                 self.runpod.cancel(task_id)
                 logger.info("Cancelled RunPod job %s, sent after its editing job had stopped", task_id)
@@ -197,6 +224,9 @@ class RemoteEditClient:
 
     def query_result(self, task_id: str) -> dict[str, Any]:
         return self.runpod.query_result(task_id)
+
+    def live_workers(self) -> int | None:
+        return self.runpod.live_workers()
 
     def download_audio(self, url: str) -> bytes:
         return self.runpod.download_audio(url)
@@ -233,6 +263,9 @@ class JobProcessor:
         source_stager_factory: Callable[[str], SourceStager] | None = None,
         runpod_timeout: float = 300.0,
         runpod_poll_interval: float = 5.0,
+        runpod_queue_timeout: float = 900.0,
+        runpod_queue_grace: float = 180.0,
+        runpod_queue_check_interval: float = 60.0,
         mastering_orchestrator_factory: Callable[[], MasteringOrchestrator] | None = None,
         image_client_factory: Callable[[], ImageGenerationClient | None] | None = None,
         video_client_factory: Callable[[], VideoGenerationService | None] | None = None,
@@ -253,6 +286,14 @@ class JobProcessor:
         self._source_stager_factory = source_stager_factory
         self._runpod_timeout = runpod_timeout
         self._runpod_poll_interval = runpod_poll_interval
+        # A job left waiting in RunPod's queue because no worker can start (an empty account balance, no GPUs) is
+        # failed well before ``runpod_timeout``: once ``/health`` shows no live worker on three checks in a row,
+        # ``runpod_queue_check_interval`` apart and spanning at least ``runpod_queue_grace`` (throttling can clear
+        # in minutes), or after ``runpod_queue_timeout`` in the queue whatever health says. A cold start keeps
+        # its time: its worker shows as initializing.
+        self._runpod_queue_timeout = runpod_queue_timeout
+        self._runpod_queue_grace = runpod_queue_grace
+        self._runpod_queue_check_interval = runpod_queue_check_interval
         # Mastering orchestrator (US-12.3). The factory builds the orchestrator
         # from the configured backends (Dolby/LANDR/Bakuage); None only when no
         # mastering credentials are set at all, in which case the mastering handler
@@ -532,11 +573,15 @@ class JobProcessor:
             raise JobProcessingError("Editing job routed to remote compute but RunPod is not configured")
         if self._source_stager_factory is None:
             raise JobProcessingError("Editing job routed to remote compute but source staging is not configured")
-        client = RemoteEditClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)))
+        client = RemoteEditClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)), job.id)
 
         async def poll(remote: RemoteEditClient, task_id: str) -> dict[str, Any]:
             result = await self._poll_until_complete(
-                remote, task_id, poll_interval=self._runpod_poll_interval, timeout=self._runpod_timeout
+                remote,
+                task_id,
+                poll_interval=self._runpod_poll_interval,
+                timeout=self._runpod_timeout,
+                watch_queue=True,
             )
             remote.finished(task_id)
             return result
@@ -635,10 +680,17 @@ class JobProcessor:
                 except asyncio.CancelledError:
                     await self._cancel_submitted(client, submit)
                     raise
+                except RunPodError as exc:
+                    failure = _submit_failure(job.id, exc)
+                    if failure is exc:
+                        raise  # unchanged, so its own cause (the network error) still shows it was busy
+                    raise failure from exc
             else:
                 task_id = await asyncio.to_thread(submit_call)
             try:
-                result = await self._poll_until_complete(client, task_id, poll_interval=poll_interval, timeout=timeout)
+                result = await self._poll_until_complete(
+                    client, task_id, poll_interval=poll_interval, timeout=timeout, watch_queue=remote
+                )
             except BaseException:
                 # Given up on (timeout, a status error, shutdown): the job may still be queued at RunPod. Cancel it,
                 # or it can start later, spend GPU time, and produce a song for a job already failed and refunded.
@@ -689,21 +741,45 @@ class JobProcessor:
         *,
         poll_interval: float | None = None,
         timeout: float | None = None,
+        watch_queue: bool = False,
     ) -> dict[str, Any]:
         """Poll query_result until the task reaches a terminal state or times out.
 
         ``poll_interval``/``timeout`` default to the local ACE-Step cadence so
         existing callers (the iterative handlers) keep their behaviour; the remote
-        path passes RunPod's longer cadence/budget.
+        path passes RunPod's longer cadence/budget, and ``watch_queue`` to fail a job no
+        worker can take (:class:`ComputeRefusedError`) instead of waiting out the budget.
         """
         interval = poll_interval if poll_interval is not None else self._ace_poll_interval
         budget = timeout if timeout is not None else self._poll_timeout
         start = time.monotonic()
+        last_check: float | None = None
+        no_workers: list[float] = []  # when each check in the current run of "no live worker" was made
         while True:
             result = await asyncio.to_thread(client.query_result, task_id)
             if result.get("status") in _TERMINAL_STATES:
                 return result
-            if time.monotonic() - start > budget:
+            now = time.monotonic()
+            if watch_queue and result.get("queued"):
+                if now - start > self._runpod_queue_timeout:
+                    logger.warning("RunPod job %s still queued after %.0fs: failing it", task_id, now - start)
+                    raise ComputeRefusedError()
+                if last_check is None or now - last_check >= self._runpod_queue_check_interval:
+                    last_check = now
+                    live = await asyncio.to_thread(client.live_workers)
+                    # Unreadable health says nothing either way, so it ends the run like a live worker does.
+                    no_workers = no_workers + [now] if live == 0 else []
+                    if len(no_workers) >= 3 and no_workers[-1] - no_workers[0] >= self._runpod_queue_grace:
+                        logger.warning(
+                            "RunPod job %s queued with no live worker on %d checks over %.0fs: failing it",
+                            task_id,
+                            len(no_workers),
+                            no_workers[-1] - no_workers[0],
+                        )
+                        raise ComputeRefusedError()
+            else:
+                no_workers = []
+            if now - start > budget:
                 raise JobProcessingError(f"Timed out after {budget:.0f}s waiting for task {task_id}")
             await asyncio.sleep(interval)
 
