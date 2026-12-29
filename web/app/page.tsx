@@ -140,9 +140,11 @@ const faq = [
   },
 ]
 
-function CellView({ cell }: { cell: Cell }) {
+function CellView({ cell, inline = false }: { cell: Cell; inline?: boolean }) {
   return (
-    <span className="flex flex-col gap-0.5">
+    <span
+      className={inline ? "flex items-baseline gap-2" : "flex flex-col gap-0.5"}
+    >
       {cell.mark && (
         <span aria-label={cell.label} className="text-base font-semibold">
           {cell.mark}
@@ -254,8 +256,34 @@ export default function HomePage() {
           <h2 id="compare-title" className="text-2xl font-bold tracking-tight">
             How we compare
           </h2>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[34rem] text-left text-sm">
+          <ul aria-label="Comparison" className="flex flex-col gap-3 sm:hidden">
+            {comparison.map((line) => (
+              <li
+                key={line.row}
+                className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm"
+              >
+                <h3 className="font-semibold">{line.row}</h3>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
+                  {(
+                    [
+                      ["Auto Music Studio", line.ours],
+                      ["Suno", line.suno],
+                      ["Mozart AI", line.mozart],
+                    ] as const
+                  ).map(([product, cell]) => (
+                    <div key={product} className="contents">
+                      <dt className="text-muted-foreground">{product}</dt>
+                      <dd>
+                        <CellView cell={cell} inline />
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden sm:block">
+            <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-border">
                   <th scope="col" className="py-2 pr-3 font-medium">
