@@ -270,8 +270,8 @@ def _paid_extras_available(monkeypatch):
     """
     from acemusic.api.services import availability
 
-    monkeypatch.setattr(availability, "stems_available", lambda: True)
-    monkeypatch.setattr(availability, "midi_available", lambda: True)
+    monkeypatch.setattr(availability, "stems_available", lambda settings=None: True)
+    monkeypatch.setattr(availability, "midi_available", lambda settings=None: True)
     monkeypatch.setattr(availability, "artwork_available", lambda settings: True)
     monkeypatch.setattr(availability, "mastering_available", lambda settings, service: True)
 

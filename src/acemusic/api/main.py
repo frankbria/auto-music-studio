@@ -54,7 +54,7 @@ from .routers import (
     voice_models,
     workspaces,
 )
-from .services import editing_modes, free_credits, moderation as moderation_service
+from .services import editing_modes, extraction_modes, free_credits, moderation as moderation_service
 from .services.credits import UPGRADE_URL, FreeCreditsTomorrowError, InsufficientCreditsError
 from .services.screening import ContentBlockedError
 from .services.source_staging import SourceStager
@@ -112,6 +112,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         # Names only, so a provider that is missing its settings shows here rather than at someone's sign-in (#813).
         logger.info("OAuth sign-in providers configured: %s", ", ".join(oauth.configured_providers(settings)) or "none")
         editing_modes.log_at_startup(settings)
+        extraction_modes.log_at_startup(settings)
         await moderation_service.reconcile_owner_stamps()
         # Start the background job processor (US-9.2) once the DB is up. It polls
         # for queued jobs and runs them in-process; disable it (or run a

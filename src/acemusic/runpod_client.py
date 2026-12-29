@@ -143,6 +143,7 @@ class RunPodClient:
               - status: "pending" | "completed" | "failed"
               - audio_urls: list of audio URLs (empty until completed)
               - error: error message string or None
+              - files: a stems or MIDI job's files by name, only when the worker sent them
               - delay_ms / execution_ms: RunPod's own timings, only when it sends them
 
         Transient 5xx responses are retried with backoff before failing.
@@ -174,6 +175,11 @@ class RunPodClient:
         # ``queued``: still waiting for a worker to take it (IN_QUEUE), as against running (IN_PROGRESS). The
         # processor watches a job that stays queued for a sign that no worker can start.
         result: dict = {"status": status, "audio_urls": audio_urls, "error": error, "queued": raw_status == "in_queue"}
+        # A stems or MIDI job's files by name ({"vocals": link, ...}, docker/handler.py ``run_extraction``).
+        if status == "completed":
+            files = _named_files(data.get("output"))
+            if files:
+                result["files"] = files
         # RunPod's own timings, in milliseconds: delayTime is the wait before a worker took the job (queue and cold
         # start), executionTime the run itself. Passed on when RunPod sends them, for measuring GPU cost per job.
         for source, key in (("delayTime", "delay_ms"), ("executionTime", "execution_ms")):
@@ -289,6 +295,14 @@ def _release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
     if params.get("model"):
         params["model"] = ace_step_model_name(params["model"])
     return release_task_fields(params)
+
+
+def _named_files(output: Any) -> dict[str, str]:
+    """The ``files`` map of a worker's output (name -> https link), keeping only entries that are both strings."""
+    files = output.get("files") if isinstance(output, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {name: link for name, link in files.items() if isinstance(name, str) and isinstance(link, str) and link}
 
 
 def _extract_audio_urls(output: Any) -> list[str]:

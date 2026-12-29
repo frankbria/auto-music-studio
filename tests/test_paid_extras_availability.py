@@ -133,7 +133,7 @@ async def _assert_refused_free_of_charge(resp, user, detail: str) -> None:
 async def test_extraction_without_its_library_is_refused_free_of_charge(
     client, settings, monkeypatch, check, path, detail
 ):
-    monkeypatch.setattr(availability, check, lambda: False)
+    monkeypatch.setattr(availability, check, lambda settings=None: False)
     user, clip = await _pro_user_with_wav_clip(f"{path}-off@example.com")
     resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/{path}", headers=_headers(user, settings))
     await _assert_refused_free_of_charge(resp, user, detail)
@@ -141,15 +141,15 @@ async def test_extraction_without_its_library_is_refused_free_of_charge(
 
 @pytest.mark.parametrize("check", ["stems_available", "midi_available"])
 async def test_daw_export_without_a_library_it_needs_is_refused(client, settings, monkeypatch, check):
-    monkeypatch.setattr(availability, check, lambda: False)
+    monkeypatch.setattr(availability, check, lambda settings=None: False)
     user, clip = await _pro_user_with_wav_clip(f"daw-{check}@example.com")
     resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/export/daw", headers=_headers(user, settings))
     await _assert_refused_free_of_charge(resp, user, availability.DAW_EXPORT_COMING_SOON_DETAIL)
 
 
 async def test_daw_export_of_a_song_with_stems_and_midi_stored_needs_neither_library(client, settings, monkeypatch):
-    monkeypatch.setattr(availability, "stems_available", lambda: False)
-    monkeypatch.setattr(availability, "midi_available", lambda: False)
+    monkeypatch.setattr(availability, "stems_available", lambda settings=None: False)
+    monkeypatch.setattr(availability, "midi_available", lambda settings=None: False)
     user, clip = await _pro_user_with_wav_clip("daw-cached@example.com")
     for label in STEM_LABELS:
         await Clip(
