@@ -4,6 +4,7 @@ The script is standalone (hyphenated name, standard library only), so it is load
 and ``rig`` are stood in for by plain functions; nothing here reaches the network or the queue.
 """
 
+import http.client
 import importlib.util
 import io
 import json
@@ -335,3 +336,38 @@ class TestNoDuplicates:
         assert len(partial.rows) == 2  # the 14th went out, the 15th failed
         _, retry = _run(tmp_path, date(2026, 12, 17), _Fetch(days))
         assert [row["summary"] for row in retry.rows] == ["RunPod spend on 2026-12-15 0.50 USD, over 0.35"]
+
+
+class TestNoSilentDeath:
+    def test_a_connection_cut_mid_answer_files_a_failure_row(self, tmp_path) -> None:
+        error = http.client.IncompleteRead(b"partial")
+        code, rig = _run(tmp_path, WED, TestFailures._raising(error))
+        assert code == 1
+        assert rig.rows[0]["summary"] == "RunPod spending alert couldn't check today's spend"
+        assert "couldn't reach RunPod's billing API" in rig.rows[0]["body"]
+
+    def test_any_unexpected_error_files_a_failure_row_without_its_message(self, tmp_path) -> None:
+        def fetch(url, key):
+            raise ZeroDivisionError(f"something odd with {key}")
+
+        code, rig = _run(tmp_path, WED, fetch)
+        assert code == 1
+        assert rig.rows[0]["summary"] == "RunPod spending alert couldn't check today's spend"
+        assert "unexpected error (ZeroDivisionError)" in rig.rows[0]["body"]
+        assert KEY not in rig.rows[0]["body"]
+
+    def test_an_unexpected_error_is_reported_once_a_day(self, tmp_path) -> None:
+        def fetch(url, key):
+            raise ValueError("boom")
+
+        _run(tmp_path, WED, fetch)
+        code, rig = _run(tmp_path, WED, fetch)
+        assert code == 1
+        assert rig.rows == []
+
+    def test_exits_2_when_even_the_failure_row_cannot_be_filed(self, tmp_path) -> None:
+        def fetch(url, key):
+            raise ValueError("boom")
+
+        code, _ = _run(tmp_path, WED, fetch, rig=_Rig(returncode=1))
+        assert code == 2

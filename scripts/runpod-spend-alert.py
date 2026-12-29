@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import http.client
 import json
 import os
 import shutil
@@ -107,7 +108,8 @@ def _http_get(url: str, key: str) -> bytes:
                 f"RunPod didn't accept the billing key (HTTP 401): {KEY_NAME} is wrong or has been revoked"
             ) from None
         raise SpendError(f"RunPod's billing API answered HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        # HTTPException covers a connection cut mid-answer (IncompleteRead) and a garbled one (BadStatusLine).
         reason = getattr(exc, "reason", exc)
         raise SpendError(f"couldn't reach RunPod's billing API: {reason}") from None
 
@@ -406,7 +408,7 @@ def file_row(rig: str, destination: str, summary: str, body: str, run: Runner = 
 # ---------------------------------------------------------------------------
 
 
-def run(
+def _check(
     *,
     today: date,
     keys_file: Path,
@@ -474,6 +476,63 @@ def run(
         print(f"{today.isoformat()} an alert row couldn't be filed: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def run(
+    *,
+    today: date,
+    keys_file: Path,
+    state_file: Path,
+    destination: str,
+    rig: str,
+    dry_run: bool,
+    environ: dict[str, str] | None = None,
+    fetch: Fetch = _http_get,
+    runner: Runner = _run,
+    out=sys.stdout,
+) -> int:
+    """One daily check. Any error the check didn't expect still files the failure row and exits non-zero, so a
+    silent run always means "under the limits", never "crashed". The row names only the error's type: an
+    unexpected error's message could hold anything."""
+    try:
+        return _check(
+            today=today,
+            keys_file=keys_file,
+            state_file=state_file,
+            destination=destination,
+            rig=rig,
+            dry_run=dry_run,
+            environ=environ,
+            fetch=fetch,
+            runner=runner,
+            out=out,
+        )
+    except Exception as exc:  # noqa: BLE001 - the whole point: nothing may end a run without a row
+        print(f"{today.isoformat()} spend check stopped on an unexpected {type(exc).__name__}", file=sys.stderr)
+        error = SpendError(f"the check stopped on an unexpected error ({type(exc).__name__})")
+        failure_key = f"failure:{today.isoformat()}"
+        try:
+            state = State.load(state_file)
+            if failure_key in state.sent:
+                return 1
+            if dry_run:
+                print(
+                    f"[dry run] would file to {destination}: RunPod spending alert couldn't check today's spend",
+                    file=out,
+                )
+                return 1
+            file_row(
+                rig, destination, "RunPod spending alert couldn't check today's spend", failure_body(error), runner
+            )
+            state.sent.append(failure_key)
+            state.save(state_file)
+        except Exception as report_exc:  # noqa: BLE001
+            print(
+                f"{today.isoformat()} and the failure row couldn't be filed: {type(report_exc).__name__}",
+                file=sys.stderr,
+            )
+            return 2
+        return 1
 
 
 def send_test_row(rig: str, destination: str, run: Runner = _run) -> int:
