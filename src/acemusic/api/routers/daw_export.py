@@ -19,12 +19,15 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel
 
 from acemusic.daw_export import project_slug
+from acemusic.stems_client import STEM_LABELS
 from acemusic.storage import get_storage_backend
 
 from ..auth.dependencies import CurrentUser, get_current_user, require_capability, require_existing_user
 from ..models import Clip
-from ..services import clips as clip_service, daw_export as daw_export_service
+from ..services import availability, clips as clip_service, daw_export as daw_export_service
 from ..services.tiers import Capability
+from ..tasks.daw_export import midi_complete, stem_children
+from ._validators import refuse_unless_available
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,14 @@ async def create_daw_export(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"unsupported format {fmt!r} for DAW export; currently only wav is supported.",
         )
+    # The build separates stems and transcribes MIDI for whatever isn't already stored, so it needs those libraries
+    # unless the song's stems and MIDI are all there. Refused up front, like the stems and MIDI routes.
+    needs_stems = len(await stem_children(clip.id)) < len(STEM_LABELS)
+    needs_midi = not midi_complete(clip)
+    refuse_unless_available(
+        (not needs_stems or availability.stems_available()) and (not needs_midi or availability.midi_available()),
+        availability.DAW_EXPORT_COMING_SOON_DETAIL,
+    )
     job = await daw_export_service.create_daw_export_job(
         user_id=clip.user_id,
         workspace_id=clip.workspace_id,
