@@ -467,6 +467,22 @@ def _stop_api_server() -> None:
         process.wait(timeout=10)
 
 
+#: When set, the ACE-Step server's own output goes to this file inside the container instead of the worker's log.
+#: ACE-Step logs every song's caption and lyrics at INFO (acestep/inference.py, ``generate_music``), and a log can
+#: outlive the job and be read outside it: the Modal function sets this so no prompt or lyrics leave in a log.
+SERVER_OUTPUT_ENV = "ACESTEP_SERVER_OUTPUT"
+SERVER_COMMAND = ["uv", "run", "acestep-api"]
+
+
+def _start_server_process(env: dict[str, str]) -> subprocess.Popen:
+    """``uv run acestep-api``, its output to :data:`SERVER_OUTPUT_ENV`'s file when that is set, else inherited."""
+    output_path = (os.getenv(SERVER_OUTPUT_ENV) or "").strip()
+    if not output_path:
+        return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env)
+    with open(output_path, "ab") as output:  # the server keeps its own copy of the handle
+        return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env, stdout=output, stderr=subprocess.STDOUT)
+
+
 def start_api_server() -> bool:
     """Start the ACE-Step API server subprocess if needed and wait until it is healthy.
 
@@ -492,11 +508,7 @@ def start_api_server() -> bool:
             checkpoints,
             "set" if "ACESTEP_API_KEY" in env else "not set",
         )
-        api_process = subprocess.Popen(
-            ["uv", "run", "acestep-api"],
-            cwd=APP_DIR,
-            env=env,
-        )
+        api_process = _start_server_process(env)
 
     # Bounded by wall time as well as by attempts: each probe can take up to its own 2 s timeout on top of the pause.
     deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
@@ -521,7 +533,10 @@ def start_api_server() -> bool:
             pass
         exit_code = api_process.poll()
         if exit_code is not None:
-            raise HandlerError(f"ACE-Step API server failed to start: the server process exited with code {exit_code}")
+            where = f" (its output is in {os.getenv(SERVER_OUTPUT_ENV)})" if os.getenv(SERVER_OUTPUT_ENV) else ""
+            raise HandlerError(
+                f"ACE-Step API server failed to start: the server process exited with code {exit_code}{where}"
+            )
         if time.monotonic() >= deadline:
             break
         time.sleep(_HEALTH_INTERVAL)
