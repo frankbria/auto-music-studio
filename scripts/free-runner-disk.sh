@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Make room on a GitHub-hosted Ubuntu runner for the worker image (about 20 GB with the model weights built in).
 #
-# The root disk has roughly 14 GB free, less than the image. The runner also has a larger second disk at /mnt, so this
-# removes the preinstalled SDKs the build never uses and moves Docker's storage (images, layers and BuildKit's cache)
-# onto /mnt. It prints the free space before and after, and fails if Docker doesn't come back on the new disk.
+# Runner disks differ by image: on 29 Dec 2026 ubuntu-latest had one 145 GB disk with 86 GB free (/mnt on the same
+# disk), and the build peaked at 92 GB used; older images had about 14 GB free on / and a separate larger /mnt. So this
+# removes the preinstalled SDKs the build never uses (about 32 GB) and moves Docker's storage (images, layers and
+# BuildKit's cache) onto /mnt, which helps where /mnt is a separate disk and changes nothing where it isn't. It prints
+# the free space before and after, and fails if Docker doesn't come back on /mnt.
 set -euo pipefail
 
 echo "Before:"

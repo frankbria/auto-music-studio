@@ -56,8 +56,8 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # About 20 GB with the model weights built in: more than the runner's root disk has free.
-      - name: Make room for a 20 GB image
+      # About 18 GB with the model weights built in; the script frees space and puts Docker where there's most room.
+      - name: Make room for an 18 GB image
         run: bash scripts/free-runner-disk.sh
 
       - name: Set up Docker Buildx

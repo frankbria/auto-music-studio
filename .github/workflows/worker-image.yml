@@ -34,9 +34,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The image is about 20 GB with the weights built in (29 Dec 2026). The runner's own disk can't hold that, so the
-      # script frees space and moves Docker onto the runner's larger second disk.
-      - name: Make room for a 20 GB image
+      # The image is about 18 GB with the weights built in (29 Dec 2026); the script frees space and puts Docker where
+      # the runner has the most room (see the script).
+      - name: Make room for an 18 GB image
         run: bash scripts/free-runner-disk.sh
 
       # Built by Docker itself (the "docker" driver) rather than a separate BuildKit container, so the image is built
