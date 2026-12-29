@@ -93,8 +93,11 @@ describe("home page (#722)", () => {
     const table = screen.getByRole("table")
     expect(table).toHaveTextContent("Lowest paid plan")
     expect(table).toHaveTextContent("24 USD a month")
+    expect(table).toHaveTextContent(
+      "From 6 USD a month billed yearly (10 USD monthly)"
+    )
     expect(table).toHaveTextContent("10 songs a month, 2 versions each")
-    expect(within(table).getAllByLabelText("Not compared")).toHaveLength(2)
+    expect(within(table).getAllByLabelText("Not compared")).toHaveLength(3)
     expect(screen.getByText(/Compared on 29 Dec 2026/)).toBeInTheDocument()
     expect(
       screen.getByRole("link", { name: "suno.com/pricing" })

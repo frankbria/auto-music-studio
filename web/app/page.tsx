@@ -86,7 +86,7 @@ const comparison: { row: string; ours: Cell; suno: Cell; mozart: Cell }[] = [
     row: "Download songs on the free plan",
     ours: { ...yes, text: "MP3" },
     suno: no,
-    mozart: { ...yes, text: "MP3 or WAV" },
+    mozart: notCompared,
   },
   {
     row: "Commercial use on the free plan",
@@ -110,7 +110,7 @@ const comparison: { row: string; ours: Cell; suno: Cell; mozart: Cell }[] = [
     row: "Lowest paid plan",
     ours: { text: "24 USD a month" },
     suno: { text: "10 USD a month" },
-    mozart: { text: "10 USD a month" },
+    mozart: { text: "From 6 USD a month billed yearly (10 USD monthly)" },
   },
 ]
 
