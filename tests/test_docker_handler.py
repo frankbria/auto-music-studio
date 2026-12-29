@@ -1204,6 +1204,10 @@ class TestModuleContract:
 class TestSourceAudio:
     """Editing jobs name their source song by a presigned link; the worker downloads it and passes the engine a path."""
 
+    @pytest.fixture(autouse=True)
+    def _staging_host(self, monkeypatch):
+        monkeypatch.setenv("ACEMUSIC_S3_ENDPOINT_URL", "https://bucket.example")
+
     @staticmethod
     def _stream(chunks=(b"RIFFdata",), status=200, error=None):
         seen = {}
@@ -1293,27 +1297,71 @@ class TestSourceAudio:
 
     def test_a_failed_download_fails_the_job_without_naming_the_link(self, handler_mod):
         stream, _ = self._stream(status=403)
-        out, post = self._run(handler_mod, {"src_audio_url": "https://b.example/x.wav?X-Amz-Signature=secret"}, stream)
+        out, post = self._run(
+            handler_mod, {"src_audio_url": "https://bucket.example/x.wav?X-Amz-Signature=secret"}, stream
+        )
         assert out["status"] == "failed"
         assert "HTTP 403" in out["error"]
         assert "secret" not in out["error"]
         post.assert_not_called()
 
     def test_a_network_error_does_not_leak_the_link(self, handler_mod):
-        stream, _ = self._stream(error=httpx.ConnectError("boom https://b.example/x?X-Amz-Signature=secret"))
-        out, _ = self._run(handler_mod, {"src_audio_url": "https://b.example/x.wav?X-Amz-Signature=secret"}, stream)
+        stream, _ = self._stream(error=httpx.ConnectError("boom https://bucket.example/x?X-Amz-Signature=secret"))
+        out, _ = self._run(
+            handler_mod, {"src_audio_url": "https://bucket.example/x.wav?X-Amz-Signature=secret"}, stream
+        )
         assert out["status"] == "failed"
         assert "secret" not in out["error"]
 
     def test_an_oversized_source_is_refused(self, handler_mod, monkeypatch):
         monkeypatch.setattr(handler_mod, "_SOURCE_AUDIO_MAX_BYTES", 4)
         stream, _ = self._stream(chunks=(b"abc", b"def"))
-        out, _ = self._run(handler_mod, {"src_audio_url": "https://b.example/x.wav"}, stream)
+        out, _ = self._run(handler_mod, {"src_audio_url": "https://bucket.example/x.wav"}, stream)
         assert out["status"] == "failed"
         assert "larger" in out["error"]
 
     def test_an_empty_source_is_refused(self, handler_mod):
         stream, _ = self._stream(chunks=())
-        out, _ = self._run(handler_mod, {"src_audio_url": "https://b.example/x.wav"}, stream)
+        out, _ = self._run(handler_mod, {"src_audio_url": "https://bucket.example/x.wav"}, stream)
         assert out["status"] == "failed"
         assert "empty" in out["error"]
+
+
+class TestSourceAudioHost:
+    """Source links are fetched only from the staging bucket's host (the worker's ACEMUSIC_S3_ENDPOINT_URL)."""
+
+    def _run(self, handler_mod, url):
+        stream, seen = TestSourceAudio._stream()
+        out, post = TestSourceAudio()._run(handler_mod, {"src_audio_url": url}, stream)
+        return out, post, seen
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://evil.example/runpod/sources/j/x.wav",
+            "https://bucket.example.evil.example/x.wav",
+            "https://bucket.example@evil.example/x.wav",
+            "https://bucket.example:8443/x.wav",
+            "https://169.254.169.254/latest/meta-data",
+        ],
+    )
+    def test_any_other_host_is_refused(self, handler_mod, monkeypatch, url):
+        monkeypatch.setenv("ACEMUSIC_S3_ENDPOINT_URL", "https://bucket.example")
+        out, post, seen = self._run(handler_mod, url)
+        assert out["status"] == "failed"
+        assert "not on the staging bucket's host" in out["error"]
+        assert "urls" not in seen
+        post.assert_not_called()
+
+    def test_the_staging_host_is_fetched(self, handler_mod, monkeypatch):
+        monkeypatch.setenv("ACEMUSIC_S3_ENDPOINT_URL", "https://Bucket.Example")
+        out, _, seen = self._run(handler_mod, "https://bucket.example/ams-runpod-audio/runpod/sources/j/x.wav?sig=s")
+        assert out["status"] == "completed"
+        assert len(seen["urls"]) == 1
+
+    def test_without_the_endpoint_setting_every_link_is_refused(self, handler_mod, monkeypatch):
+        monkeypatch.delenv("ACEMUSIC_S3_ENDPOINT_URL", raising=False)
+        out, post, seen = self._run(handler_mod, "https://bucket.example/x.wav")
+        assert out["status"] == "failed"
+        assert "ACEMUSIC_S3_ENDPOINT_URL" in out["error"]
+        assert "urls" not in seen

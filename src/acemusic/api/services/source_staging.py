@@ -44,9 +44,13 @@ class SourceStager:
     @classmethod
     def from_settings(cls, settings: ApiSettings, job_id: str) -> SourceStager:
         import boto3  # the API image installs the s3 extra; imported here so local-only installs don't need it
+        from botocore.config import Config
 
         client = boto3.client(
             "s3",
+            # Path-style links (https://<endpoint host>/<bucket>/<key>), so their host is exactly the endpoint's: the
+            # worker downloads only from that host (docker/handler.py).
+            config=Config(s3={"addressing_style": "path"}),
             endpoint_url=settings.staging_endpoint_url,
             aws_access_key_id=settings.staging_access_key_id,
             aws_secret_access_key=settings.staging_secret_access_key,

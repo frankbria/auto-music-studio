@@ -555,10 +555,26 @@ def _fetch_source_audio(input_data: dict) -> tuple[dict, str | None]:
     return task_input, folder
 
 
+def _source_audio_host() -> str:
+    """The one host source links may point at: the staging bucket's, from the worker's ``ACEMUSIC_S3_ENDPOINT_URL``."""
+    endpoint = os.getenv("ACEMUSIC_S3_ENDPOINT_URL") or ""
+    return (urllib.parse.urlsplit(endpoint).hostname or "").lower()
+
+
 def _download_source(url: str, folder: str, field: str) -> str:
     """Fetch one presigned source link to ``folder``. HTTPS only, no credentials sent, capped in size."""
-    if urllib.parse.urlsplit(url).scheme != "https":
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https":
         raise HandlerError(f"The source audio link ({field}) must be an https link")
+    allowed = _source_audio_host()
+    if not allowed:
+        raise HandlerError(
+            "Source audio links need ACEMUSIC_S3_ENDPOINT_URL set on the worker, to know the bucket's host"
+        )
+    # Only the staging bucket's own host: a link anywhere else is refused, so the worker never fetches from an
+    # address the platform didn't stage (path-style links, so the host is exactly the endpoint's).
+    if (parts.hostname or "").lower() != allowed or parts.port not in (None, 443) or parts.username or parts.password:
+        raise HandlerError(f"The source audio link ({field}) is not on the staging bucket's host")
     path = os.path.join(folder, f"{field.removesuffix('_url')}{_audio_ext(url)}")
     size = 0
     try:
