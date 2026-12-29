@@ -77,6 +77,12 @@ class SourceStager:
         except Exception as exc:  # noqa: BLE001 - any upload failure means the worker can't get the song
             raise StagingError(f"Couldn't stage the source song for the GPU worker ({type(exc).__name__})") from None
 
+    def delete(self, key: str) -> None:
+        """Delete one staged object; raises if the store refuses (the staging self-test reports that)."""
+        self._client.delete_object(Bucket=self._bucket, Key=key)
+        if key in self._keys:
+            self._keys.remove(key)
+
     def cleanup(self) -> None:
         """Delete every object this run staged. Never raises: the job's own outcome is what gets reported."""
         while self._keys:
