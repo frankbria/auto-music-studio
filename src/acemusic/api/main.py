@@ -56,6 +56,7 @@ from .routers import (
 from .services import free_credits, moderation as moderation_service
 from .services.credits import UPGRADE_URL, FreeCreditsTomorrowError, InsufficientCreditsError
 from .services.screening import ContentBlockedError
+from .services.source_staging import SourceStager
 from .settings import ApiSettings
 from .tasks.artwork import get_image_client
 from .tasks.mastering import get_mastering_orchestrator
@@ -140,6 +141,13 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
                     # because it looks configured.
                     voice_training_root=settings.voice_training_root,
                     runpod_client_factory=runpod_factory,
+                    # Editing jobs routed to RunPod stage their source song in the worker's bucket; without the
+                    # staging settings they stay local-only (routing never sends them remote).
+                    source_stager_factory=(
+                        (lambda job_id: SourceStager.from_settings(settings, job_id))
+                        if settings.staging_enabled
+                        else None
+                    ),
                     runpod_timeout=settings.runpod_timeout,
                     runpod_queue_timeout=settings.runpod_queue_timeout,
                     runpod_poll_interval=settings.runpod_poll_interval,

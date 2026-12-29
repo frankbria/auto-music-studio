@@ -174,6 +174,15 @@ class ApiSettings(BaseSettings):
     #: primary model for any other name, so a remote request for one is refused before charging instead.
     runpod_models: str = "turbo"
 
+    #: Where an editing job routed to RunPod stages its source song for the worker: the private R2 bucket the worker
+    #: already delivers finished songs to (``ams-runpod-audio``), with a token limited to that bucket. The source goes
+    #: under ``runpod/sources/<job id>/``, so the bucket's 1-day ``runpod/`` expiry backs up the processor's own
+    #: clean-up, and reaches the worker as a presigned link that lasts an hour. Unset, editing jobs stay local-only.
+    staging_bucket: str | None = None
+    staging_endpoint_url: str | None = None
+    staging_access_key_id: str | None = None
+    staging_secret_access_key: str | None = None
+
     # RunPod Network Volume (US-11.5). ``runpod_network_volume_id`` names the
     # persisted weights volume that ``scripts/runpod-setup.py`` provisions once and
     # every serverless worker mounts; it is what ``GET /compute/remote/volume`` looks
@@ -332,6 +341,16 @@ class ApiSettings(BaseSettings):
         configured = {price: plan for plan, interval in pairs if (price := self.stripe_price_id(plan, interval))}
         # Subscribers who checked out on the pre-#695 Price stay Pro after PRICE_ID_PRO_MONTHLY replaces it.
         return ({self.stripe_price_id_pro: "pro"} if self.stripe_price_id_pro else {}) | configured
+
+    @property
+    def staging_enabled(self) -> bool:
+        """True only when all four source-staging settings are set (editing jobs can run on RunPod)."""
+        return bool(
+            self.staging_bucket
+            and self.staging_endpoint_url
+            and self.staging_access_key_id
+            and self.staging_secret_access_key
+        )
 
     @property
     def runpod_enabled(self) -> bool:

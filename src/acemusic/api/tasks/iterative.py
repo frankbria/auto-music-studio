@@ -22,11 +22,10 @@ from the primary source. A failure after the audio object is uploaded but before
 (or during) the clip insert rolls the object back, so a failed job leaves no
 orphaned storage objects or clip rows.
 
-The source audio is handed to ACE-Step as a worker-local ``src_audio_path``, so
-ACE-Step must run on the same host (or with shared-filesystem access) as the API
-worker — the same constraint the CLI iterative commands document. Remote /
-cross-container ACE-Step deployments are not yet supported (a deferred story);
-under such a deployment these jobs fail after the credit has been deducted.
+The source audio is handed to the engine as a ``src_audio_path`` on this host. For a job
+routed to RunPod, the processor's ``RemoteEditClient`` stages each such file in the
+worker's bucket and sends a short-lived link instead (``services/source_staging.py``),
+so these handlers are the same for both engines.
 """
 
 from __future__ import annotations
