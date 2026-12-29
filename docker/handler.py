@@ -491,10 +491,42 @@ def server_output_path(env) -> str:
     return path
 
 
+#: How much of the server's output a failed start shows on stderr.
+_START_FAILURE_TAIL_LINES = 40
+_START_FAILURE_TAIL_BYTES = 8000
+
+
 def _start_server_process(env: dict[str, str]) -> subprocess.Popen:
-    """``uv run acestep-api``, its output (stdout and stderr) appended to :func:`server_output_path`."""
-    with open(server_output_path(os.environ), "ab") as output:  # the server keeps its own copy of the handle
+    """``uv run acestep-api``, its output (stdout and stderr) to :func:`server_output_path`.
+
+    The file starts empty with each server, so until the server has answered its start-up check it holds nothing but
+    that server's start-up: no request has been sent to it yet.
+    """
+    with open(server_output_path(os.environ), "wb") as output:  # the server keeps its own copy of the handle
         return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env, stdout=output, stderr=subprocess.STDOUT)
+
+
+def _print_start_failure_tail() -> None:
+    """Show why a server just started failed its start-up check: the tail of its output, on stderr.
+
+    Called only for a server started by the same call, before any request was sent to it, so the output holds
+    start-up messages and no user's prompt or lyrics (see :func:`_start_server_process`).
+    """
+    path = server_output_path(os.environ)
+    try:
+        with open(path, "rb") as output:
+            output.seek(0, os.SEEK_END)
+            output.seek(max(0, output.tell() - _START_FAILURE_TAIL_BYTES))
+            text = output.read().decode("utf-8", "replace")
+    except OSError as exc:
+        sys.stderr.write(f"ACE-Step server output unreadable at {path}: {type(exc).__name__}\n")
+        return
+    lines = text.splitlines()[-_START_FAILURE_TAIL_LINES:]
+    sys.stderr.write(
+        f"ACE-Step server failed its start-up check; the last {len(lines)} lines of {path}:\n"
+        + "".join(f"  {line}\n" for line in lines)
+    )
+    sys.stderr.flush()
 
 
 def start_api_server() -> bool:
@@ -513,7 +545,8 @@ def start_api_server() -> bool:
     """
     global api_process
     env = _server_env()
-    if api_process is None or api_process.poll() is not None:
+    started_now = api_process is None or api_process.poll() is not None
+    if started_now:
         checkpoints = link_checkpoints(env["HF_HOME"])
         require_model_weights(checkpoints, env)
         logger.info(
@@ -524,6 +557,22 @@ def start_api_server() -> bool:
         )
         api_process = _start_server_process(env)
 
+    try:
+        healthy = _wait_until_healthy(env)
+    except HandlerError:
+        if started_now:
+            _print_start_failure_tail()
+        raise
+    if not healthy and started_now:
+        _print_start_failure_tail()
+    return healthy
+
+
+def _wait_until_healthy(env: dict[str, str]) -> bool:
+    """Poll the server until it answers with its models loaded (True), or the start-up budget runs out (False).
+
+    Raises :class:`HandlerError` at once for what waiting can't fix: a refused key, an exited process, missing models.
+    """
     # Bounded by wall time as well as by attempts: each probe can take up to its own 2 s timeout on top of the pause.
     deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
     for _ in range(_HEALTH_ATTEMPTS):

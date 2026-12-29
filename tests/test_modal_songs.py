@@ -217,6 +217,63 @@ def test_on_the_runpod_path_too_no_marker_reaches_the_workers_output(worker_on_f
     assert all(marker in default.read_text() for marker in MARKERS.values())
 
 
+class TestAFailedStartShowsWhy:
+    """The output stays out of the log, so a server that fails its start-up check has the tail of its output shown on
+    stderr. It is shown only for a server the same call started, before any request reached it: no user text."""
+
+    FAILING_SERVER = (
+        "import sys\n"
+        "print('Loading acestep-v15-turbo', flush=True)\n"
+        "print('RuntimeError: CUDA out of memory while loading the DiT', file=sys.stderr, flush=True)\n"
+        "sys.exit(1)\n"
+    )
+
+    @pytest.fixture
+    def failing(self, worker_on_fake_server, tmp_path, monkeypatch):
+        worker, server_output = worker_on_fake_server
+        script = tmp_path / "failing_acestep.py"
+        script.write_text(self.FAILING_SERVER)
+        monkeypatch.setattr(worker, "SERVER_COMMAND", [sys.executable, str(script)])
+        monkeypatch.setattr(worker, "_HEALTH_INTERVAL", 0.05)
+        return worker, server_output
+
+    def test_the_reason_reaches_stderr(self, failing, capfd):
+        worker, _ = failing
+        out = worker.handler({"input": {**MARKERS}, "id": "job-start-fails"})
+        assert out["status"] == "failed" and "exited with code 1" in out["error"], out
+        err = capfd.readouterr().err
+        assert "failed its start-up check" in err
+        assert "CUDA out of memory while loading the DiT" in err and "Loading acestep-v15-turbo" in err
+        assert not any(marker in err for marker in MARKERS.values())
+
+    def test_an_earlier_servers_output_is_never_shown(self, failing, capfd):
+        """A server that died after making songs left their text in the file: the new server starts a fresh one."""
+        worker, server_output = failing
+        server_output.write_text(f"params.lyrics='{MARKERS['lyrics']}'\n")
+        worker.handler({"input": {"prompt": "p"}, "id": "job-restart"})
+        assert MARKERS["lyrics"] not in capfd.readouterr().err
+        assert MARKERS["lyrics"] not in server_output.read_text()
+
+    def test_a_warm_server_failing_its_check_shows_nothing(self, worker_on_fake_server, monkeypatch, capfd):
+        """A server already running has served songs: its output may hold their text, so none of it is shown."""
+        worker, server_output = worker_on_fake_server
+        server_output.write_text(f"params.lyrics='{MARKERS['lyrics']}'\n")
+        monkeypatch.setattr(
+            worker,
+            "api_process",
+            SimpleNamespace(poll=lambda: None, terminate=lambda: None, kill=lambda: None, wait=lambda timeout=None: 0),
+        )
+
+        def refused(env):
+            raise worker.HandlerError("ACE-Step API server failed to start: it refused the handler's API key")
+
+        monkeypatch.setattr(worker, "_wait_until_healthy", refused)
+        out = worker.handler({"input": {"prompt": "p"}, "id": "job-warm"})
+        assert out["status"] == "failed"
+        err = capfd.readouterr().err
+        assert "failed its start-up check" not in err and MARKERS["lyrics"] not in err
+
+
 class TestServerOutputPath:
     """The file stays in the container's temp folder: never on a network volume, which outlives the worker."""
 
