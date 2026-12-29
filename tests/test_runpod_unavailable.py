@@ -169,10 +169,11 @@ class TestSubmitRefused:
         assert any("bad request" in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
 
     async def test_a_connection_failure_keeps_the_busy_message(self, mongo_db, tmp_path, refunds) -> None:
-        runpod = _RefusingRunPod(RunPodError("RunPod submit failed: timed out", is_connection=True))
+        # As RunPodClient raises it: chained to the httpx error, which is what marks the failure as busy.
+        runpod = _RefusingRunPod(_connection_error())
         job = await _enqueue(compute_target="remote")
         failed = await _run_until_failed(_processor(tmp_path, runpod), job)
-        assert failed.error != COMPUTE_UNAVAILABLE_MESSAGE
+        assert failed.error.startswith("The music server is busy right now.")
         assert refunds == [job.id]
 
 
@@ -240,3 +241,16 @@ class TestNoWorkerCanStart:
 
 async def _checks(runpod: _QueuedRunPod, count: int) -> bool:
     return runpod.health_checks >= count
+
+
+def _connection_error() -> RunPodError:
+    """A RunPodError chained to its httpx cause, exactly as ``RunPodClient.submit`` raises it."""
+    import httpx
+
+    try:
+        try:
+            raise httpx.ConnectError("connection refused")
+        except httpx.ConnectError as exc:
+            raise RunPodError("RunPod submit failed: connection refused", is_connection=True) from exc
+    except RunPodError as error:
+        return error

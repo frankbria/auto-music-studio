@@ -192,7 +192,10 @@ class RemoteEditClient:
             try:
                 task_id = self.runpod.submit_task(**kwargs)
             except RunPodError as exc:
-                raise _submit_failure(self.job_id, exc) from exc
+                failure = _submit_failure(self.job_id, exc)
+                if failure is exc:
+                    raise  # unchanged, so its own cause (the network error) still shows it was busy
+                raise failure from exc
         finally:
             with self._lock:
                 self._in_flight -= 1
@@ -676,7 +679,10 @@ class JobProcessor:
                     await self._cancel_submitted(client, submit)
                     raise
                 except RunPodError as exc:
-                    raise _submit_failure(job.id, exc) from exc
+                    failure = _submit_failure(job.id, exc)
+                    if failure is exc:
+                        raise  # unchanged, so its own cause (the network error) still shows it was busy
+                    raise failure from exc
             else:
                 task_id = await asyncio.to_thread(submit_call)
             try:

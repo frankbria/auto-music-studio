@@ -445,3 +445,21 @@ class TestRunPodTurnsTheEditAway:
             await proc._run_iterative_handler(_editing_handler, _job())
         assert runpod.cancelled == ["rp-1"]
         assert stager.cleaned == 1
+
+    async def test_a_connection_failure_on_an_edit_keeps_its_network_cause(self) -> None:
+        import httpx
+
+        from acemusic.api.tasks.common import failure_message
+        from acemusic.runpod_client import RunPodError
+
+        class _Unreachable(_RunPod):
+            def submit_task(self, **kwargs):
+                try:
+                    raise httpx.ConnectError("connection refused")
+                except httpx.ConnectError as exc:
+                    raise RunPodError("RunPod submit failed: connection refused", is_connection=True) from exc
+
+        with pytest.raises(RunPodError) as raised:
+            await _processor(_Unreachable(), _Stager())._run_iterative_handler(_editing_handler, _job())
+        assert isinstance(raised.value.__cause__, httpx.ConnectError)
+        assert failure_message("generation", raised.value).startswith("The music server is busy right now.")
