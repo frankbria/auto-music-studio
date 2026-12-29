@@ -52,6 +52,17 @@ JOB_TYPE = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _local_engine_available(monkeypatch):
+    """Editing jobs are routed before charging (as POST /generate is); no engine runs in CI, so report local up."""
+    from acemusic.api.services import routing
+
+    async def _up(url, timeout=routing.LOCAL_AVAILABILITY_TIMEOUT):
+        return True
+
+    monkeypatch.setattr(routing, "check_local_availability", _up)
+
+
 def _op_url(clip_id, operation: str) -> str:
     return f"{CLIPS_URL}/{clip_id}/{operation}"
 
@@ -101,7 +112,7 @@ class TestComingSoon:
             _op_url(PydanticObjectId(), operation), json=VALID_BODIES.get(operation, {}), headers=headers
         )
         assert resp.status_code == 503
-        assert resp.json()["detail"] == "Editing tools and custom voices are coming soon. You haven't been charged."
+        assert resp.json()["detail"] == "This editing tool is coming soon. You haven't been charged."
 
     def test_mashup_says_coming_soon(self) -> None:
         client, headers = self._client(enabled=False)
@@ -120,6 +131,79 @@ class TestComingSoon:
         client, headers = self._client(enabled=True)
         resp = client.post(_op_url(PydanticObjectId(), "extend"), json={}, headers=headers)
         assert resp.status_code == 422
+
+
+class TestEditingModes:
+    """ACEMUSIC_API_EDITING_MODES switches the tools on one by one. Runs without a database, like TestComingSoon."""
+
+    def _client(self, modes: str | None) -> tuple[TestClient, dict[str, str]]:
+        settings = ApiSettings(
+            _env_file=None,
+            jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx",
+            job_processor_enabled=False,
+            **({"editing_modes": modes} if modes is not None else {}),
+        )
+        token = create_access_token("64b000000000000000000001", "editor@example.com", "pro", settings)
+        return TestClient(create_app(settings), raise_server_exceptions=False), {"Authorization": f"Bearer {token}"}
+
+    @pytest.mark.parametrize("modes", [None, "", " , "])
+    def test_unset_or_empty_means_every_mode_off(self, modes) -> None:
+        client, headers = self._client(modes)
+        for operation in [*CLIP_OPS, "full-song"]:
+            resp = client.post(_op_url(PydanticObjectId(), operation), json={}, headers=headers)
+            assert resp.status_code == 503, operation
+        assert client.get(f"{API_V1_PREFIX}/editing/modes").json() == {"modes": []}
+
+    def test_a_listed_mode_is_on_and_the_rest_stay_off(self) -> None:
+        client, headers = self._client("extend")
+        # Past the gate, an empty body is a validation error: the mode is on.
+        assert client.post(_op_url(PydanticObjectId(), "extend"), json={}, headers=headers).status_code == 422
+        assert client.post(_op_url(PydanticObjectId(), "cover"), json={}, headers=headers).status_code == 503
+
+    def test_each_switchable_mode_has_its_own_switch(self) -> None:
+        routes = {"extend": "extend", "cover": "cover", "remix": "remix", "repaint": "repaint"}
+        routes |= {"full-song": "full-song", "sample": "sample"}
+        for mode, route in routes.items():
+            client, headers = self._client(mode)
+            resp = client.post(_op_url(PydanticObjectId(), route), json={}, headers=headers)
+            # Past the gate (a validation error, or the database this class doesn't have), never "coming soon".
+            assert resp.status_code != 503, mode
+
+    @pytest.mark.parametrize("modes", ["add-vocal", "mashup", "extnd", "add-vocal,mashup"])
+    def test_refused_and_unknown_names_are_never_on(self, modes) -> None:
+        client, headers = self._client(modes)
+        assert client.post(_op_url(PydanticObjectId(), "add-vocal"), json={}, headers=headers).status_code == 503
+        body = {"clip_ids": [str(PydanticObjectId()), str(PydanticObjectId())]}
+        assert client.post(MASHUP_URL, json=body, headers=headers).status_code == 503
+        assert client.post(_op_url(PydanticObjectId(), "extend"), json={}, headers=headers).status_code == 503
+        assert client.get(f"{API_V1_PREFIX}/editing/modes").json() == {"modes": []}
+
+    def test_the_app_is_told_only_the_listed_modes_without_signing_in(self) -> None:
+        client, _ = self._client(" Cover , extend,mashup,typo")
+        resp = client.get(f"{API_V1_PREFIX}/editing/modes")
+        assert resp.status_code == 200
+        assert resp.json() == {"modes": ["cover", "extend"]}
+
+    def test_a_listed_mode_still_refuses_a_custom_voice(self) -> None:
+        # Custom voices stay under editing_tools_enabled: their adapter is a file on a local engine's host.
+        client, headers = self._client("extend")
+        body = {**VALID_BODIES["extend"], "voice_model_id": str(PydanticObjectId())}
+        resp = client.post(_op_url(PydanticObjectId(), "extend"), json=body, headers=headers)
+        assert resp.status_code == 503
+        assert "custom voices" in resp.json()["detail"]
+
+    def test_dropped_names_are_logged_at_startup(self, caplog) -> None:
+        from acemusic.api.services import editing_modes
+
+        settings = ApiSettings(_env_file=None, editing_modes="cover,add-vocal,extnd")
+        with caplog.at_level("INFO", logger=editing_modes.__name__):
+            editing_modes.log_at_startup(settings)
+        text = caplog.text
+        assert "'add-vocal' can't be switched on" in text
+        assert "'extnd' is not an editing mode" in text
+        assert "Editing modes on: cover" in text
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -533,8 +617,8 @@ class TestValidation:
         assert resp.status_code == 422
         assert await Job.count() == 0
 
-    async def test_non_wav_source_returns_422(self, client, settings) -> None:
-        user, _, clip = await _user_with_clip("iter-nonwav@example.com", fmt="mp3")
+    async def test_an_unsupported_source_format_returns_422(self, client, settings) -> None:
+        user, _, clip = await _user_with_clip("iter-ogg@example.com", fmt="ogg")
         resp = await client.post(
             _op_url(clip.id, "cover"),
             json={"style": "jazz"},
@@ -542,6 +626,17 @@ class TestValidation:
         )
         assert resp.status_code == 422
         assert await Job.count() == 0
+
+    @pytest.mark.parametrize("fmt", ["mp3", "flac"])
+    async def test_mp3_and_flac_sources_are_accepted(self, client, settings, fmt) -> None:
+        # Songs are stored as mp3: the old wav-only rule refused every song the app makes.
+        user, _, clip = await _user_with_clip(f"iter-{fmt}@example.com", fmt=fmt)
+        resp = await client.post(
+            _op_url(clip.id, "cover"),
+            json={"style": "jazz"},
+            headers=_auth_headers(user, settings),
+        )
+        assert resp.status_code == 202
 
 
 # ---------------------------------------------------------------------------

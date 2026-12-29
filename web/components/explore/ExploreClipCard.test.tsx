@@ -31,6 +31,21 @@ describe("ExploreClipCard", () => {
     expect(screen.getByText("8.2K")).toBeInTheDocument()
   })
 
+  it("hides counts too small to mean anything", () => {
+    render(
+      <ExploreClipCard
+        clip={makeClip({
+          play_count: 1,
+          like_count: 0,
+          share_count: 0,
+          duration: null,
+          model: null,
+        })}
+      />
+    )
+    expect(screen.getByTestId("explore-clip-card")).not.toHaveTextContent(/\d/)
+  })
+
   it("renders no stats for a public clip without counters", () => {
     render(<ExploreClipCard clip={makeClip({ duration: null, model: null })} />)
     expect(screen.getByTestId("explore-clip-card")).not.toHaveTextContent(/\d/)

@@ -13,6 +13,8 @@ from acemusic.api.models import Clip, Job, User, Workspace
 from acemusic.api.services import availability
 from acemusic.api.services.tiers import PRO
 from acemusic.api.settings import ApiSettings
+from acemusic.midi_client import MIDI_OUTPUT_LABELS
+from acemusic.stems_client import STEM_LABELS
 from tests.users import make_user
 
 # ---------------------------------------------------------------------------
@@ -135,6 +137,36 @@ async def test_extraction_without_its_library_is_refused_free_of_charge(
     user, clip = await _pro_user_with_wav_clip(f"{path}-off@example.com")
     resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/{path}", headers=_headers(user, settings))
     await _assert_refused_free_of_charge(resp, user, detail)
+
+
+@pytest.mark.parametrize("check", ["stems_available", "midi_available"])
+async def test_daw_export_without_a_library_it_needs_is_refused(client, settings, monkeypatch, check):
+    monkeypatch.setattr(availability, check, lambda: False)
+    user, clip = await _pro_user_with_wav_clip(f"daw-{check}@example.com")
+    resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/export/daw", headers=_headers(user, settings))
+    await _assert_refused_free_of_charge(resp, user, availability.DAW_EXPORT_COMING_SOON_DETAIL)
+
+
+async def test_daw_export_of_a_song_with_stems_and_midi_stored_needs_neither_library(client, settings, monkeypatch):
+    monkeypatch.setattr(availability, "stems_available", lambda: False)
+    monkeypatch.setattr(availability, "midi_available", lambda: False)
+    user, clip = await _pro_user_with_wav_clip("daw-cached@example.com")
+    for label in STEM_LABELS:
+        await Clip(
+            user_id=user.id,
+            workspace_id=clip.workspace_id,
+            file_path=f"{clip.file_path}.{label}.wav",
+            format="wav",
+            title=label,
+            generation_mode="stems",
+            parent_clip_ids=[clip.id],
+        ).insert()
+    clip.midi_paths = {label: f"{clip.file_path}.{label}.mid" for label in MIDI_OUTPUT_LABELS}
+    await clip.save()
+
+    resp = await client.post(f"{API_V1_PREFIX}/clips/{clip.id}/export/daw", headers=_headers(user, settings))
+
+    assert resp.status_code == 202, resp.text
 
 
 async def test_cover_art_without_a_key_is_refused_free_of_charge(client, settings, monkeypatch):
