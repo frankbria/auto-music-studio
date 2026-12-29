@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, type ReactNode } from "react"
+import { Suspense, type ComponentProps } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 
@@ -30,23 +30,19 @@ export function AdTagFields() {
   )
 }
 
-function TaggedLink({ href, children }: { href: string; children: ReactNode }) {
+type LinkProps = Omit<ComponentProps<typeof Link>, "href"> & { href: string }
+
+function TaggedLink({ href, ...props }: LinkProps) {
   const tags = useAdTags()
   const query = new URLSearchParams(tags).toString()
-  return <Link href={query ? `${href}?${query}` : href}>{children}</Link>
+  return <Link href={query ? `${href}?${query}` : href} {...props} />
 }
 
-/** A link that carries this page's ad tags. */
-export function AdTagLink({
-  href,
-  children,
-}: {
-  href: string
-  children: ReactNode
-}) {
+/** A link that carries this page's ad tags. Other props (a Button's class, for one) reach the link itself. */
+export function AdTagLink(props: LinkProps) {
   return (
-    <Suspense fallback={<Link href={href}>{children}</Link>}>
-      <TaggedLink href={href}>{children}</TaggedLink>
+    <Suspense fallback={<Link {...props} />}>
+      <TaggedLink {...props} />
     </Suspense>
   )
 }

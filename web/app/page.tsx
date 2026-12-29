@@ -168,7 +168,8 @@ export default function HomePage() {
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_80%_at_80%_0%,rgba(255,61,129,0.45),transparent_70%),radial-gradient(50%_60%_at_0%_100%,rgba(124,92,255,0.35),transparent_70%)]"
         />
         <div className="relative mx-auto flex max-w-3xl flex-col gap-6">
-          <div className="flex justify-end">
+          {/* The outline button sets a light background but no text colour: give it the page's, not the hero's white. */}
+          <div className="flex justify-end text-foreground">
             <SignInLink />
           </div>
           <h1
