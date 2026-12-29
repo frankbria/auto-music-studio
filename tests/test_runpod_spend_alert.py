@@ -444,6 +444,18 @@ class TestSpike:
         ]
         assert KEY not in "".join(row["body"] for row in rig.rows)
 
+    def test_a_spike_day_sends_one_row_and_one_email(self, tmp_path) -> None:
+        days = {f"2026-12-{d:02d}": 0.30 for d in range(8, 15)} | {"2026-12-15": 6.40}
+        _, rig = _run(tmp_path, WED, _Fetch(days))
+        assert not any(f"over {sa.DAILY_LIMIT:.2f}" in row["summary"] for row in rig.rows)
+        spike = [row["destination"] for row in rig.rows if "spiked" in row["summary"]]
+        assert spike == ["advisor-lead@kernel", "owner@external"]
+
+    def test_a_day_over_the_pace_but_under_the_spike_line_gets_the_daily_row_only(self, tmp_path) -> None:
+        _, rig = _run(tmp_path, WED, _Fetch({"2026-12-15": 0.40}))
+        assert [row["destination"] for row in rig.rows] == ["advisor-lead@kernel"]
+        assert "over 0.35" in rig.rows[0]["summary"]
+
     def test_under_the_line_no_spike(self, tmp_path) -> None:
         days = {f"2026-12-{d:02d}": 2.00 for d in range(8, 15)} | {"2026-12-15": 5.90}  # line is 6.00
         _, rig = _run(tmp_path, WED, _Fetch(days))
@@ -508,3 +520,20 @@ class TestTopUp:
         code, rig = _run(tmp_path, WED, fetch)
         assert code == 1
         assert "balance answer" in rig.rows[0]["body"]
+
+
+class TestTestEmail:
+    def test_one_marked_email_to_the_owner_and_nothing_else(self, tmp_path) -> None:
+        rig = _Rig()
+        assert sa.send_test_email("rig", tmp_path, rig) == 0
+        assert len(rig.rows) == 1
+        row = rig.rows[0]
+        assert row["destination"] == "owner@external"
+        assert row["args"]["--human-intent"] == "update"
+        assert row["summary"].startswith("TEST:")
+        lines = row["body"].splitlines()
+        assert len(lines) == 3 and lines[0].startswith("TEST, nothing happened")
+        assert all("example" in line for line in lines[1:])
+
+    def test_a_relay_failure_says_so(self, tmp_path) -> None:
+        assert sa.send_test_email("rig", tmp_path, _Rig(returncode=1)) == 2

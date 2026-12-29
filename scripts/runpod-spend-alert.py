@@ -349,9 +349,11 @@ def alerts_for(figures: Figures, state: State, daily: dict[date, float]) -> list
     today = figures.today
     yesterday = today - timedelta(days=1)
     alerts: list[Alert] = []
+    # A spike day gets the spike row (and the owner's email) instead of the daily-limit row: one row for one big day.
+    spiked = {day for day, _, _ in spike_days(daily, today, state)}
     for day, amount in owed_days(daily, today, state):
-        if f"daily:{day.isoformat()}" in state.sent:
-            continue  # filed on a run that failed later: owed no more
+        if f"daily:{day.isoformat()}" in state.sent or day in spiked:
+            continue  # filed on a run that failed later, or a spike row says it
         when = "yesterday" if day == yesterday else f"on {day.isoformat()}"
         alerts.append(
             Alert(
@@ -743,6 +745,27 @@ def send_test_row(rig: str, destination: str, run: Runner = _run) -> int:
     return 0
 
 
+TEST_EMAIL_SUMMARY = "TEST: RunPod spend alert email (nothing happened, no action needed)"
+
+
+def send_test_email(rig: str, evidence_dir: Path, run: Runner = _run) -> int:
+    """Email the owner one example alert, marked TEST, through the relay, so the owner sees what a real one looks like.
+    No RunPod call; the figures are examples and say so."""
+    lines = [
+        'TEST, nothing happened: a real alert reads like "RunPod GPU spend spiked yesterday: 6.40 USD, over the usual '
+        'line of 5.00 USD."',
+        "Spend on that day (UTC): 6.40 USD (example figure).",
+        "RunPod balance now: 18.25 USD (example figure).",
+    ]
+    try:
+        email_owner(rig, TEST_EMAIL_SUMMARY, lines, evidence_dir / "email-test.md", run)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"the test email couldn't be sent: {exc}", file=sys.stderr)
+        return 2
+    print("test email row filed for the owner")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--keys-file", type=Path, default=DEFAULT_KEYS_FILE)
@@ -755,10 +778,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="File one row marked as a test, to prove rows get through; nothing else.",
     )
+    parser.add_argument(
+        "--test-email",
+        action="store_true",
+        help="Email the owner one example alert marked TEST, through the relay; nothing else.",
+    )
     args = parser.parse_args(argv)
     rig = find_rig(args.rig)
     if args.test_row:
         return send_test_row(rig, args.destination)
+    if args.test_email:
+        return send_test_email(rig, args.state_file.parent)
     return run(
         today=datetime.now(timezone.utc).date(),
         keys_file=args.keys_file,
