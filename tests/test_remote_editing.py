@@ -306,3 +306,94 @@ class TestLinkHost:
         assert made["config"] == {"s3": {"addressing_style": "path"}}
         assert made["endpoint_url"] == STAGING["staging_endpoint_url"]
         assert made["region_name"] == "auto"
+
+
+# ---------------------------------------------------------------------------
+# A shutdown while a submit is still in flight
+# ---------------------------------------------------------------------------
+
+
+class _SlowRunPod(_RunPod):
+    """A submit that blocks until released, as a slow RunPod answer would hold the worker thread."""
+
+    def __init__(self):
+        super().__init__(statuses=("in_progress",))
+        import threading
+
+        self.release = threading.Event()
+        self.returned = threading.Event()
+
+    def submit_task(self, **kwargs):
+        self.release.wait(5)
+        task_id = super().submit_task(**kwargs)
+        self.returned.set()
+        return task_id
+
+
+class TestShutdownDuringSubmit:
+    async def test_the_cleanup_waits_for_the_submit_and_cancels_its_task(self) -> None:
+        runpod, stager = _SlowRunPod(), _Stager()
+        task = asyncio.ensure_future(
+            _processor(runpod, stager, timeout=60)._run_iterative_handler(_editing_handler, _job())
+        )
+        await asyncio.sleep(0.1)  # the submit is in flight in its thread
+        task.cancel()
+        asyncio.get_running_loop().call_later(0.2, runpod.release.set)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # The task RunPod accepted is known and cancelled, and only then is its source removed.
+        assert runpod.cancelled == ["rp-1"]
+        assert stager.cleaned == 1
+
+    async def test_a_submit_that_outlasts_the_grace_cancels_its_own_task(self, monkeypatch) -> None:
+        from acemusic.api.tasks import processor as processor_module
+
+        monkeypatch.setattr(processor_module, "_SUBMIT_GRACE_SECONDS", 0.05)
+        runpod, stager = _SlowRunPod(), _Stager()
+        task = asyncio.ensure_future(
+            _processor(runpod, stager, timeout=60)._run_iterative_handler(_editing_handler, _job())
+        )
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert runpod.cancelled == []  # not answered yet when the job gave up
+        runpod.release.set()
+        await asyncio.to_thread(runpod.returned.wait, 5)
+        await asyncio.sleep(0.05)
+        assert runpod.cancelled == ["rp-1"]
+
+    def test_no_new_submit_after_close(self) -> None:
+        client = RemoteEditClient(_RunPod(), _Stager())
+        assert client.close(0.1) is True
+        with pytest.raises(JobProcessingError):
+            client.submit_task(src_audio_path="/a.wav")
+
+
+# ---------------------------------------------------------------------------
+# The plan rule for a Pro-only primary model
+# ---------------------------------------------------------------------------
+
+
+class TestModelTier:
+    @pytest.fixture
+    def checked(self, monkeypatch):
+        calls = []
+
+        async def require(user_id, capability):
+            calls.append((user_id, capability))
+
+        monkeypatch.setattr(iterative_router, "require_tier_capability", require)
+        return calls
+
+    async def test_an_xl_primary_on_runpod_needs_the_pro_capability(self, checked) -> None:
+        from acemusic.api.services.tiers import Capability
+
+        settings = _settings(runpod_models="xl-turbo")
+        await iterative_router._require_model_tier(settings, ComputeTarget.REMOTE, "u1")
+        assert checked == [("u1", Capability.XL_MODELS)]
+
+    async def test_turbo_or_a_local_edit_needs_nothing_more(self, checked) -> None:
+        await iterative_router._require_model_tier(_settings(), ComputeTarget.REMOTE, "u1")
+        await iterative_router._require_model_tier(_settings(runpod_models="xl-turbo"), ComputeTarget.LOCAL, "u1")
+        assert checked == []

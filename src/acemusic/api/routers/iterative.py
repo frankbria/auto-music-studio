@@ -35,7 +35,7 @@ from acemusic.constants import DURATION_MAX, LYRICS_MAX_LENGTH, PROMPT_MAX_LENGT
 from acemusic.song_structure import plan_sections
 from acemusic.utils import parse_time_string
 
-from ..auth.dependencies import CurrentUser, get_current_user, get_settings
+from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_tier_capability
 from ..models import Clip
 from ..services import (
     clips as clip_service,
@@ -46,8 +46,10 @@ from ..services import (
     users as user_service,
 )
 from ..services.routing import ComputePreference, ComputeTarget, ComputeUnavailableError
+from ..services.tiers import Capability
 from ..settings import ApiSettings
 from ._validators import refuse_unless_editing_tools, require_editing_mode, require_voice_model
+from .models import PRO_ONLY_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +335,13 @@ def _refuse_voice_unless_enabled(settings: ApiSettings, voice_model_id: str | No
 _LOCAL_ONLY_JOB_TYPES = (iterative_service.ADD_VOCAL_JOB_TYPE, iterative_service.MASHUP_JOB_TYPE)
 
 
+async def _require_model_tier(settings: ApiSettings, compute_target: ComputeTarget, user_id: str) -> None:
+    """On RunPod an edit runs on the endpoint's primary model; when that is a Pro-only (XL) model, the plan rule #807
+    applies to edits as to songs: 403 for a Free account, before charging."""
+    if compute_target == ComputeTarget.REMOTE and settings.runpod_primary_model in PRO_ONLY_MODELS:
+        await require_tier_capability(user_id, Capability.XL_MODELS)
+
+
 async def _resolve_edit_target(settings: ApiSettings, *, voice: bool, remote_ok: bool = True) -> ComputeTarget:
     """Where an editing job runs, decided before charging (as ``POST /generate`` does), so a 503 costs nothing.
 
@@ -384,6 +393,7 @@ async def _enqueue_generation(
 
     voice = bool(params.get("voice_model_id"))
     compute_target = await _resolve_edit_target(settings, voice=voice, remote_ok=job_type not in _LOCAL_ONLY_JOB_TYPES)
+    await _require_model_tier(settings, compute_target, user_id)
     job = await credits_service.charge_and_create(
         user_id=user.id,
         cost=cost,
