@@ -187,12 +187,20 @@ class TestLimits:
         assert any("reached 7.50" in row["summary"] for row in rig.rows)
 
     def test_the_projection_waits_for_five_complete_days(self, tmp_path) -> None:
-        # 0.34 a day stays under the daily limit but projects to 10.54 in a 31-day month.
+        # 0.34 a day stays under the daily limit but projects past 10 in a 31-day month: 1.70 spent plus 25 days left.
         days = {f"2026-12-{day:02d}": 0.34 for day in range(1, 6)}
         _, early = _run(tmp_path, date(2026, 12, 5), _Fetch(days))
         assert early.rows == []
         _, rig = _run(tmp_path, date(2026, 12, 6), _Fetch(days))
-        assert [row["summary"] for row in rig.rows] == ["RunPod spend on course for 10.54 USD this month"]
+        assert [row["summary"] for row in rig.rows] == ["RunPod spend on course for 10.20 USD this month"]
+
+    def test_the_projection_is_never_below_the_month_so_far(self) -> None:
+        # The 29 Dec dry run: 28 complete days of about 2.03 USD, and 0.32 spent today by the time of the run.
+        days = {date(2026, 12, day): 2.03 / 28 for day in range(1, 29)} | {date(2026, 12, 29): 0.32}
+        figures = sa.figures_for(days, date(2026, 12, 29))
+        assert figures.month_so_far == 2.35
+        assert figures.projection == round(2.35 + 2.03 / 28 * 2, 2)  # 2.50
+        assert figures.projection >= figures.month_so_far
 
 
 class TestFailures:

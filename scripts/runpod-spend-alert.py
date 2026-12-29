@@ -49,7 +49,8 @@ from pathlib import Path
 DAILY_LIMIT = 0.35
 #: The warning before the owner's line, and the line itself.
 MONTH_LEVELS = (7.50, 10.00)
-#: The month's projection (complete days' spend ÷ complete days × days in the month) alerts above this...
+#: The month's projection (spend so far, today included, plus the complete days' daily average for each day still to
+#: come) alerts above this...
 PROJECTION_LIMIT = 10.00
 #: ...once this many days of the month are complete, so day 1's few requests can't raise a false alarm.
 PROJECTION_FROM_DAY = 5
@@ -172,8 +173,11 @@ def figures_for(daily: dict[date, float], today: date) -> Figures:
     complete_days = today.day - 1
     projection = None
     if complete_days >= PROJECTION_FROM_DAY:
+        # What is already spent, plus the complete days' rate for the days after today. Never below the month so far,
+        # and today's few hours (the check runs early in the UTC day) don't water the rate down.
         complete = sum(amount for day, amount in daily.items() if first <= day < today)
-        projection = round(complete / complete_days * calendar.monthrange(today.year, today.month)[1], 2)
+        days_left = calendar.monthrange(today.year, today.month)[1] - today.day
+        projection = round(month_so_far + complete / complete_days * days_left, 2)
     return Figures(today, round(daily.get(yesterday, 0.0), 2), month_so_far, projection)
 
 
