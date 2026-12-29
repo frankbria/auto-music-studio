@@ -14,6 +14,7 @@ import { GenerationJobsProvider } from "@/contexts/generation-jobs-context"
 import { cn } from "@/lib/utils"
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://www.automusicstudio.com"),
   title: "Auto Music Studio",
   description: "AI-powered music creation studio",
 }

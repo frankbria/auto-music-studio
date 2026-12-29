@@ -58,6 +58,21 @@ describe("legal pages (#805)", () => {
     expect(container).not.toHaveTextContent("[to be confirmed]")
   })
 
+  it("names the open-source music model and its licences", async () => {
+    const { container } = render(await TermsPage())
+
+    expect(container).toHaveTextContent(
+      "Songs are made by ACE-Step 1.5, an open-source music generation model"
+    )
+    expect(container).toHaveTextContent(
+      "released under the MIT License, Copyright (c) 2026 ACEStep"
+    )
+    expect(container).toHaveTextContent("released under the Apache License 2.0")
+    expect(container).toHaveTextContent(
+      "We did not train the model and cannot check that statement ourselves."
+    )
+  })
+
   it.each([
     ["terms", TermsPage, 13],
     ["privacy", PrivacyPage, 9],
