@@ -14,6 +14,7 @@ on:
     paths:
       - "docker/**"
       - ".github/workflows/worker-image.yml"
+      - "scripts/worker_audio_formats.py"
 
 permissions:
   contents: read
@@ -60,3 +61,11 @@ jobs:
         run: >-
           docker run --rm --entrypoint python ace-step-worker:ci
           -c "import sys; sys.path.insert(0, '/app'); import runpod, httpx, boto3, handler; print('handler imports ok')"
+
+      # A song's audio is written by ACE-Step's AudioSaver after the GPU work. MP3 failed there on
+      # 29 Dec while WAV worked, so each format is saved once here, on CPU, with ACE-Step's own code.
+      # WAV and FLAC must save; MP3, Opus and AAC are reported (known broken, see the script).
+      - name: ACE-Step saves WAV and FLAC audio
+        run: >-
+          docker run --rm -v "$PWD/scripts:/checks:ro" --entrypoint /app/ACE-Step-1.5/.venv/bin/python
+          ace-step-worker:ci /checks/worker_audio_formats.py
