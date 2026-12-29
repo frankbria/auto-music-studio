@@ -39,6 +39,9 @@ class Job(Document):
     status: JobStatus = JobStatus.QUEUED
     input_params: dict = Field(default_factory=dict)
     result: dict | None = None
+    #: Credits of the charge this job has already delivered, which a failure refund keeps: a DAW pack that made a
+    #: song's stems (stored, the song's to keep) and then failed refunds only the rest of its price.
+    kept_credits: float = 0.0
     #: ACE Music's task id for each song of an ACE request, saved as soon as ACE accepts it, so a job requeued after
     #: a restart goes on polling those tasks instead of submitting (and paying for) them again.
     provider_task_ids: list[str] = Field(default_factory=list)

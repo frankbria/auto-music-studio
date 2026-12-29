@@ -11,8 +11,9 @@ of enqueuing a duplicate job. Otherwise they persist a queued
 :class:`~acemusic.api.models.job.Job` and return 202 with a job id trackable via
 ``GET /api/v1/jobs/{id}/status`` (mirrors the editing endpoints).
 
-Extraction is local CPU work rather than a generation, but US-26.1 prices it
-anyway: stems and MIDI each cost 1 credit. The cache-first behaviour above is what
+Stems and MIDI run on this host when their libraries are installed, or on the
+RunPod worker once switched on (``services/extraction_modes.py``); off, they are
+refused before charging. US-26.1 prices them: stems and MIDI each cost 1 credit. The cache-first behaviour above is what
 keeps that fair — re-requesting stems a clip already has returns them with 200 and
 charges nothing, so the credit buys the separation, not the lookup.
 """
@@ -25,15 +26,24 @@ from pydantic import BaseModel
 
 from acemusic.stems_client import STEM_LABELS
 
-from ..auth.dependencies import CurrentUser, get_current_user, require_capability, require_existing_user
+from ..auth.dependencies import (
+    CurrentUser,
+    get_current_user,
+    get_settings,
+    require_capability,
+    require_existing_user,
+)
 from ..models import Clip
 from ..services import (
     availability,
     clips as clip_service,
     credits as credits_service,
     extraction as extraction_service,
+    extraction_modes,
 )
+from ..services.routing import ComputeTarget
 from ..services.tiers import Capability
+from ..settings import ApiSettings
 from ._validators import refuse_unless_available
 
 logger = logging.getLogger(__name__)
@@ -63,6 +73,11 @@ def _require_wav(clip: Clip) -> None:
     fmt = clip_service.native_format(clip)
     if fmt != "wav":
         raise _unprocessable(f"unsupported format {fmt!r} for extraction; currently only wav is supported.")
+
+
+def _target(settings: ApiSettings, mode: str) -> ComputeTarget | None:
+    """``REMOTE`` when ``mode`` is switched on for the RunPod worker, else ``None`` (this host runs it)."""
+    return ComputeTarget.REMOTE if extraction_modes.remote_enabled(settings, mode) else None
 
 
 class ExtractionJobResponse(BaseModel):
@@ -123,6 +138,7 @@ async def separate_stems(
     clip_id: str,
     response: Response,
     current: CurrentUser = Depends(require_existing_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> ExtractionJobResponse | StemsResult:
     """Enqueue stem separation of ``clip_id`` (or return cached stems with 200)."""
     clip = await clip_service.get_owned_clip(clip_id, current.user_id)
@@ -133,7 +149,7 @@ async def separate_stems(
         return _stems_result(clip, existing)
 
     _require_wav(clip)
-    refuse_unless_available(availability.stems_available(), availability.STEMS_COMING_SOON_DETAIL)
+    refuse_unless_available(availability.stems_available(settings), availability.STEMS_COMING_SOON_DETAIL)
     # Charged only once the cache miss and the format check have passed, so a
     # request that was never going to run costs nothing (US-26.1).
     job = await credits_service.charge_and_create(
@@ -145,7 +161,10 @@ async def separate_stems(
             workspace_id=clip.workspace_id,
             job_type=extraction_service.STEMS_JOB_TYPE,
             clip_id=clip.id,
+            compute_target=_target(settings, extraction_modes.STEMS),
         ),
+        # Stems already being made for this song: that job, at no charge.
+        existing=lambda: extraction_service.find_active_job(extraction_service.STEMS_JOB_TYPE, clip.id),
     )
     return ExtractionJobResponse(job_id=str(job.id))
 
@@ -178,6 +197,7 @@ async def extract_midi(
     clip_id: str,
     response: Response,
     current: CurrentUser = Depends(require_existing_user),
+    settings: ApiSettings = Depends(get_settings),
 ) -> ExtractionJobResponse | MidiResult:
     """Enqueue MIDI extraction of ``clip_id`` (or return cached MIDI with 200)."""
     clip = await clip_service.get_owned_clip(clip_id, current.user_id)
@@ -187,7 +207,7 @@ async def extract_midi(
         return await _midi_result(clip)
 
     _require_wav(clip)
-    refuse_unless_available(availability.midi_available(), availability.MIDI_COMING_SOON_DETAIL)
+    refuse_unless_available(availability.midi_available(settings), availability.MIDI_COMING_SOON_DETAIL)
     job = await credits_service.charge_and_create(
         user_id=clip.user_id,
         cost=credits_service.MIDI_COST,
@@ -197,7 +217,9 @@ async def extract_midi(
             workspace_id=clip.workspace_id,
             job_type=extraction_service.MIDI_JOB_TYPE,
             clip_id=clip.id,
+            compute_target=_target(settings, extraction_modes.MIDI),
         ),
+        existing=lambda: extraction_service.find_active_job(extraction_service.MIDI_JOB_TYPE, clip.id),
     )
     return ExtractionJobResponse(job_id=str(job.id))
 

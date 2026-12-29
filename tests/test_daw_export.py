@@ -171,9 +171,16 @@ EXPECTED_FILES = {
     "midi/chords.mid",
     "midi/drums.mid",
     "midi/bass.mid",
+    "midi/tempo.mid",
     "project.json",
     "artwork.jpg",
 }
+
+
+def get_clip_bpm(full_mix_clip):
+    from acemusic.db import get_clip
+
+    return get_clip(full_mix_clip[1]).bpm
 
 
 def _build(full_mix_clip, tmp_path, **kw):
@@ -241,6 +248,21 @@ class TestBuildDawBundle:
                 assert mid.type == 1, f"{label} should be Type 1"
                 channels = {msg.channel for track in mid.tracks for msg in track if msg.type == "note_on"}
                 assert channels == {CHANNEL_MAP[label]}, f"{label} channel mismatch"
+
+    def test_tempo_map_carries_the_tempo_and_meter(self, full_mix_clip, tmp_path):
+        out, _, _ = _build(full_mix_clip, tmp_path)
+        with zipfile.ZipFile(out) as zf:
+            root = zf.namelist()[0].split("/", 1)[0]
+            raw = zf.read(f"{root}/midi/tempo.mid")
+        tmp_mid = tmp_path / "_tempo.mid"
+        tmp_mid.write_bytes(raw)
+        mid = mido.MidiFile(str(tmp_mid))
+        metas = {msg.type: msg for track in mid.tracks for msg in track}
+        assert mid.type == 1
+        assert "note_on" not in metas
+        assert (metas["time_signature"].numerator, metas["time_signature"].denominator) == (4, 4)
+        clip_bpm = get_clip_bpm(full_mix_clip)
+        assert round(mido.tempo2bpm(metas["set_tempo"].tempo)) == (clip_bpm or 120)
 
     def test_stems_equal_length_and_full_mix_present(self, full_mix_clip, tmp_path):
         import soundfile as sf
@@ -690,3 +712,13 @@ class TestExportStemsAndMidiHelpers:
         with patch.object(daw_export, "_resolve_midi", return_value={}):
             with pytest.raises(ValueError, match="missing"):
                 export_midi(clip, tmp_path / "out")
+
+
+class TestWriteTempoMap:
+    @pytest.mark.parametrize(("bpm", "expected"), [(96, 96), (None, 120), (0, 120)])
+    def test_tempo(self, tmp_path, bpm, expected):
+        from acemusic.daw_export import write_tempo_map
+
+        path = write_tempo_map(tmp_path / "tempo.mid", bpm)
+        tempo = next(m for m in mido.MidiFile(str(path)).tracks[0] if m.type == "set_tempo")
+        assert round(mido.tempo2bpm(tempo.tempo)) == expected

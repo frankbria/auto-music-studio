@@ -9,6 +9,7 @@ from beanie import PydanticObjectId
 
 from ..models import Job
 from .jobs import create_job
+from .routing import ComputeTarget
 
 DAW_EXPORT_JOB_TYPE = "daw_export"
 
@@ -28,12 +29,14 @@ async def create_daw_export_job(
     user_id: PydanticObjectId,
     workspace_id: PydanticObjectId,
     clip_id: PydanticObjectId,
+    compute_target: ComputeTarget | None = None,
 ) -> Job:
     """Persist a queued DAW-export job for ``clip_id`` and dispatch it.
 
     ``params`` carries only the source ``clip_id``; the worker resolves (or
-    extracts) stems and MIDI and assembles the bundle. Returns the saved
-    :class:`Job` (with its id).
+    extracts) stems and MIDI and assembles the bundle. ``compute_target`` is
+    ``REMOTE`` when the stems or MIDI it still needs run on the RunPod worker.
+    Returns the saved :class:`Job` (with its id).
     """
     return await create_job(
         user_id=user_id,
@@ -41,4 +44,5 @@ async def create_daw_export_job(
         job_type=DAW_EXPORT_JOB_TYPE,
         params={"clip_id": str(clip_id)},
         valid_types=(DAW_EXPORT_JOB_TYPE,),
+        compute_target=compute_target,
     )

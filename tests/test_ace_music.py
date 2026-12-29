@@ -457,6 +457,21 @@ class TestHandler:
         await credits_service.refund_failed_job(await Job.get(job.id))  # a second refund pays nothing
         assert await _balance(user) == 10.0
 
+    async def test_two_songs_one_failed_keeps_the_made_one_and_refunds_the_other(self, mongo_db, storage):
+        user, job = await _ace_job("ace-half@example.com", versions=2, cost=6.0)
+
+        class _SecondFails(_FakeAce):
+            def get_task(self, task_id):
+                if task_id == "t_2":
+                    return {"status": "failed", "error": {"type": "upstream_error", "message": "m"}}
+                return super().get_task(task_id)
+
+        await _processor(_SecondFails(), storage)._process_job(job)
+
+        assert (await Job.get(job.id)).status == JobStatus.FAILED
+        assert await Clip.find(Clip.user_id == user.id).count() == 1
+        assert await _balance(user) == 7.0  # paid 6, the undelivered song's 3 refunded
+
     async def test_a_timeout_is_refunded_and_logged_for_collection(self, mongo_db, storage, caplog):
         user, job = await _ace_job("ace-timeout@example.com")
         await _processor(_FakeAce(outcome="running"), storage, ace_music_timeout=0.05)._process_job(job)

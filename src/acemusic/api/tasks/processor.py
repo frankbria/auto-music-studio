@@ -17,12 +17,13 @@ cancels in-flight work for a graceful shutdown.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import logging
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from datetime import timedelta
 from functools import partial
 from typing import Any
@@ -51,7 +52,7 @@ from .common import ComputeRefusedError, JobProcessingError, failure_message
 from .daw_export import DAW_EXPORT_JOB_HANDLERS
 from .editing import EDIT_JOB_HANDLERS
 from .export import EXPORT_JOB_HANDLERS
-from .extraction import EXTRACTION_JOB_HANDLERS
+from .extraction import EXTRACTION_JOB_HANDLERS, RemoteExtraction
 from .iterative import ITERATIVE_JOB_HANDLERS
 from .mastering import MASTERING_JOB_HANDLERS
 from .studio import STUDIO_JOB_HANDLERS
@@ -187,12 +188,8 @@ class RemoteEditClient:
                 raise JobProcessingError("The editing job stopped before its task was sent")
             self._in_flight += 1
         try:
-            for path_field, url_field in self._LINKS.items():
-                path = kwargs.pop(path_field, None)
-                if path:
-                    kwargs[url_field] = self.stager.stage(path)
             try:
-                task_id = self.runpod.submit_task(**kwargs)
+                task_id = self._send(kwargs)
             except RunPodError as exc:
                 failure = _submit_failure(self.job_id, exc)
                 if failure is exc:
@@ -218,6 +215,14 @@ class RemoteEditClient:
                 logger.exception("Could not cancel RunPod job %s: it may still run and use GPU time", task_id)
         return task_id
 
+    def _send(self, kwargs: dict[str, Any]) -> str:
+        """Stage the job's source files and submit it to RunPod; return the task id."""
+        for path_field, url_field in self._LINKS.items():
+            path = kwargs.pop(path_field, None)
+            if path:
+                kwargs[url_field] = self.stager.stage(path)
+        return self.runpod.submit_task(**kwargs)
+
     def close(self, timeout: float) -> bool:
         """Refuse new submits and wait up to ``timeout`` for one in flight; False if one is still running."""
         with self._lock:
@@ -238,6 +243,24 @@ class RemoteEditClient:
 
     def unfinished(self) -> list[str]:
         return [task_id for task_id in self._submitted if task_id not in self._finished]
+
+
+class RemoteExtractionClient(RemoteEditClient):
+    """A RunPod client for stems and MIDI jobs (``docker/handler.py`` ``run_extraction``).
+
+    The worker's input is its own (``worker_task``, ``src_audio_url``, ``stem_urls``, ``bpm``), not ACE-Step's
+    ``/release_task`` fields, so it is sent as given. ``src_audio_path`` and each of ``stem_paths`` are staged and
+    become links, as an editing job's source does.
+    """
+
+    def _send(self, kwargs: dict[str, Any]) -> str:
+        path = kwargs.pop("src_audio_path", None)
+        if path:
+            kwargs["src_audio_url"] = self.stager.stage(path)
+        stem_paths = kwargs.pop("stem_paths", None)
+        if stem_paths:
+            kwargs["stem_urls"] = {label: self.stager.stage(stem) for label, stem in stem_paths.items()}
+        return self.runpod.submit(kwargs)
 
 
 class JobProcessor:
@@ -356,12 +379,14 @@ class JobProcessor:
         # contract, so all are adapted onto the registry the same way.
         for job_type, storage_handler in {
             **EDIT_JOB_HANDLERS,
-            **EXTRACTION_JOB_HANDLERS,
             **EXPORT_JOB_HANDLERS,
-            **DAW_EXPORT_JOB_HANDLERS,
             **STUDIO_JOB_HANDLERS,
         }.items():
             self._handlers[job_type] = partial(self._run_storage_handler, storage_handler)
+        # Stems and MIDI, and the DAW pack built from them, run here or on the RunPod worker (``job.compute_target``),
+        # so they get their own wrapper.
+        for job_type, extraction_handler in {**EXTRACTION_JOB_HANDLERS, **DAW_EXPORT_JOB_HANDLERS}.items():
+            self._handlers[job_type] = partial(self._run_extraction_handler, extraction_handler)
         # Iterative generation handlers (US-10.3) are generative: they need the
         # ACE-Step client and the poll loop in addition to storage, so they are
         # adapted through their own injecting wrapper.
@@ -603,6 +628,31 @@ class JobProcessor:
         if self._source_stager_factory is None:
             raise JobProcessingError("Editing job routed to remote compute but source staging is not configured")
         client = RemoteEditClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)), job.id)
+        async with self._remote_session(job, client) as poll:
+            return await iterative_handler(job, storage=self._storage_factory(), client=client, poll=poll)
+
+    async def _run_extraction_handler(self, extraction_handler: Any, job: Job) -> dict[str, Any]:
+        """Adapt a stems or MIDI handler: run it here, or on the RunPod worker when the job was routed there.
+
+        A job routed to the worker gets a :class:`RemoteExtraction` with the same staging, poll budget, cancel and
+        clean-up as an editing job sent there.
+        """
+        if job.compute_target != "remote":
+            return await extraction_handler(job, self._storage_factory())
+        if self._runpod_client_factory is None:
+            raise JobProcessingError("Stems or MIDI job routed to remote compute but RunPod is not configured")
+        if self._source_stager_factory is None:
+            raise JobProcessingError("Stems or MIDI job routed to remote compute but source staging is not configured")
+        client = RemoteExtractionClient(self._runpod_client_factory(), self._source_stager_factory(str(job.id)), job.id)
+        async with self._remote_session(job, client) as poll:
+            return await extraction_handler(job, self._storage_factory(), remote=RemoteExtraction(client, poll))
+
+    @contextlib.asynccontextmanager
+    async def _remote_session(self, job: Job, client: RemoteEditClient) -> AsyncIterator[Any]:
+        """Yield the poll for tasks sent through ``client``; on the way out, stop and clean up whatever is left.
+
+        The poll uses RunPod's cadence and budget and watches for a queue no worker can take.
+        """
 
         async def poll(remote: RemoteEditClient, task_id: str) -> dict[str, Any]:
             result = await self._poll_until_complete(
@@ -616,7 +666,7 @@ class JobProcessor:
             return result
 
         try:
-            return await iterative_handler(job, storage=self._storage_factory(), client=client, poll=poll)
+            yield poll
         finally:
             # A submit still in flight (a shutdown cancels the wait, not the thread) is let finish first, so its task
             # is known and cancelled rather than left running with its source deleted; one that outlasts the grace
@@ -740,7 +790,12 @@ class JobProcessor:
         return {"clip_ids": clip_ids, **({"runpod": timing} if timing else {})}
 
     async def _handle_ace(self, job: Job) -> dict[str, Any]:
-        """An ACE Music request (tasks/ace_music.py): its songs are stored like any other, all or none."""
+        """An ACE Music request (tasks/ace_music.py): its songs are stored like our others.
+
+        A request for several songs that fails after some were made keeps those songs and their price
+        (``Job.kept_credits``, as the DAW pack does), and the failure refund returns the rest. Stopped instead (a
+        shutdown), it stores nothing, since the job is requeued and its saved task ids bring the songs back.
+        """
         if self._ace_client_factory is None:
             raise JobProcessingError("Job routed to ACE Music but ACE Music is not configured")
         client = self._ace_client_factory()
@@ -762,6 +817,12 @@ class JobProcessor:
             return await run_ace_job(
                 job, client, store_clip, poll_interval=self._ace_music_poll_interval, timeout=self._ace_timeout
             )
+        except Exception:
+            if stored:
+                await job.set(
+                    {Job.kept_credits: (job.kept_credits or 0.0) + credits_service.ACE_SONG_COST * len(stored)}
+                )
+            raise
         except BaseException:
             await self._rollback_clips(storage, stored)
             raise
