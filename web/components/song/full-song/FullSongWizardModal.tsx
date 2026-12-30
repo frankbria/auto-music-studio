@@ -59,7 +59,16 @@ export function FullSongWizardModal({
     if (!clip.title || !accessToken) return
     if (namedClipRef.current === finalClipId) return
     namedClipRef.current = finalClipId
-    void updateClipTitle(finalClipId, `${clip.title} (full song)`, accessToken)
+    void updateClipTitle(
+      finalClipId,
+      `${clip.title} (full song)`,
+      accessToken
+    ).then((result) => {
+      if (!result.ok)
+        console.warn(
+          `Couldn't name the full song ${finalClipId}: ${result.message}`
+        )
+    })
   }, [state.status, state.finalClipId, clip.title, accessToken])
 
   function doClose() {

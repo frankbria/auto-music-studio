@@ -128,6 +128,28 @@ describe("FullSongWizardModal", () => {
     expect(updateClipTitle).toHaveBeenCalledWith("gen-7", "Seed (full song)", "tok")
   })
 
+  it("warns in the console when the finished song can't be named", async () => {
+    updateClipTitle.mockResolvedValue({
+      ok: false,
+      status: 422,
+      message: "That title isn't allowed.",
+    })
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    for (let i = 0; i < 7; i++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    }
+    await screen.findByText(/saved to your workspace/i)
+
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        "Couldn't name the full song gen-7: That title isn't allowed."
+      )
+    )
+    warn.mockRestore()
+  })
+
   it("leaves an untitled seed's song untitled", async () => {
     render(
       <PlayerProvider>
