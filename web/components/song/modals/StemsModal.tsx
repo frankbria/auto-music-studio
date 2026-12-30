@@ -162,7 +162,9 @@ export function StemsModal({
 
         {edit.state.phase === "error" ? (
           <p role="alert" className="text-sm text-destructive">
-            {edit.state.message}
+            {edit.state.jobFailed
+              ? "Couldn't separate this song. Your credit has been refunded. Please try again."
+              : edit.state.message}
           </p>
         ) : lookup.phase === "error" ? (
           <p role="alert" className="text-sm text-destructive">
@@ -179,7 +181,7 @@ export function StemsModal({
             <>
               {!busy && (
                 <span className="mr-auto self-center text-xs text-muted-foreground">
-                  Uses 1 credit
+                  Uses 1 credit. Refunded if it fails.
                 </span>
               )}
               <Button variant="ghost" onClick={() => handleOpenChange(false)}>

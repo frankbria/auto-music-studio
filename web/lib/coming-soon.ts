@@ -132,7 +132,7 @@ export function getServerEditingModes(): ReadonlySet<string> {
 
 export function isSongActionComingSoon(id: SongActionId): boolean {
   const extraction = EXTRACTION_ACTION_MODES[id]
-  if (extraction) return paidExtrasComingSoon && !enabledModes.has(extraction)
+  if (extraction) return !enabledModes.has(extraction)
   if (paidExtrasComingSoon && PAID_EXTRA_ACTIONS.has(id)) return true
   if (!COMING_SOON_ACTIONS.has(id) || !comingSoon) return false
   const mode = ACTION_MODES[id]

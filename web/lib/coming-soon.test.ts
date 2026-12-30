@@ -56,6 +56,14 @@ describe("editing tools follow the API's list", () => {
     expect(isSongActionComingSoon("download-stems")).toBe(true)
   })
 
+  it("follows the API's list for Stems even with the paid extras released", () => {
+    setComingSoonForTests(false)
+    setEditingModesForTests([])
+    expect(isSongActionComingSoon("download-stems")).toBe(true)
+    setEditingModesForTests(["stems"])
+    expect(isSongActionComingSoon("download-stems")).toBe(false)
+  })
+
   it("offers Stems once the API lists it under extraction, and nothing else with it", async () => {
     setComingSoonForTests(true)
     setEditingModesForTests([], false)

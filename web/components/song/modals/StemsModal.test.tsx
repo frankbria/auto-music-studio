@@ -66,7 +66,7 @@ describe("StemsModal", () => {
         screen.getByRole("button", { name: `Download ${name}` })
       ).toBeInTheDocument()
     }
-    expect(screen.queryByText("Uses 1 credit")).not.toBeInTheDocument()
+    expect(screen.queryByText(/Uses 1 credit/)).not.toBeInTheDocument()
     expect(submitStems).not.toHaveBeenCalled()
   })
 
@@ -85,7 +85,9 @@ describe("StemsModal", () => {
     })
     renderModal()
 
-    expect(await screen.findByText("Uses 1 credit")).toBeInTheDocument()
+    expect(
+      await screen.findByText("Uses 1 credit. Refunded if it fails.")
+    ).toBeInTheDocument()
     await userEvent.click(
       screen.getByRole("button", { name: "Separate stems" })
     )
@@ -132,7 +134,7 @@ describe("StemsModal", () => {
     submitStems.mockResolvedValue({
       status: "invalid",
       detail:
-        "unsupported format 'mp3' for extraction; currently only wav is supported.",
+        "Stems can be made from WAV, MP3 or FLAC songs only. You haven't been charged.",
     })
     renderModal()
 
@@ -141,9 +143,33 @@ describe("StemsModal", () => {
     )
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "unsupported format"
+      "Stems can be made from WAV, MP3 or FLAC songs only."
     )
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled()
+  })
+
+  it("says in plain words when separating fails, never the job's own error", async () => {
+    fetchStems.mockResolvedValue({ status: "none" })
+    submitStems.mockResolvedValue({
+      status: "accepted",
+      jobId: "j1",
+      estimatedSeconds: 0,
+    })
+    fetchJobStatus.mockResolvedValue({
+      kind: "failed",
+      error: "The GPU worker returned only drums",
+    })
+    renderModal()
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Separate stems" })
+    )
+
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(
+      "Couldn't separate this song. Your credit has been refunded. Please try again."
+    )
+    expect(alert).not.toHaveTextContent("GPU")
   })
 
   it("says so when the stems can't be looked up", async () => {

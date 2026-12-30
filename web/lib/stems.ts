@@ -16,6 +16,9 @@ export type StemsLookup =
   | { status: "unauthorized" }
   | { status: "error" }
 
+const COULDNT_START = "Couldn't start separating this song. Please try again."
+const NOT_FOUND = "This song couldn't be found. It may have been deleted."
+
 const stemsPath = (clipId: string) =>
   `/api/clips/${encodeURIComponent(clipId)}/stems`
 
@@ -68,14 +71,25 @@ export async function submitStems(
       headers: { authorization: `Bearer ${accessToken}` },
     })
   } catch {
-    return {
-      status: "error",
-      detail: "Something went wrong. Please try again.",
-    }
+    return { status: "error", detail: COULDNT_START }
   }
   if (res.status === 200) {
     const stems = orderedStems(await res.json().catch(() => ({})))
     return { status: "done", clipIds: stems.map((stem) => stem.id) }
   }
-  return classifyEditResponse(res)
+  if (res.status === 403) {
+    const body = await res.json().catch(() => ({}))
+    const message = (body as { detail?: { message?: unknown } }).detail?.message
+    return {
+      status: "error",
+      detail: typeof message === "string" ? message : "Stems is a Pro feature.",
+    }
+  }
+  if (res.status === 404) return { status: "error", detail: NOT_FOUND }
+  const result = await classifyEditResponse(res)
+  // 402 (credits), 422 (format) and 503 (not switched on) carry the server's own plain sentence; anything else doesn't.
+  if (result.status === "error" && res.status !== 503) {
+    return { status: "error", detail: COULDNT_START }
+  }
+  return result
 }

@@ -96,4 +96,81 @@ describe("submitStems", () => {
       detail: "Stems is coming soon.",
     })
   })
+
+  it("passes on the server's sentence for a song it can't read", async () => {
+    const detail =
+      "Stems can be made from WAV, MP3 or FLAC songs only. You haven't been charged."
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ detail }), { status: 422 })
+        )
+    )
+    expect(await submitStems("song", "tok")).toEqual({
+      status: "invalid",
+      detail,
+    })
+  })
+
+  it("passes on the upgrade sentence for a plan without stems", async () => {
+    const detail = {
+      error: "upgrade_required",
+      message: "Stems is a Pro feature — upgrade to split songs.",
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ detail }), { status: 403 })
+        )
+    )
+    expect(await submitStems("song", "tok")).toEqual({
+      status: "error",
+      detail: "Stems is a Pro feature — upgrade to split songs.",
+    })
+  })
+
+  it("says plainly when the song is gone", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "Clip not found." }), {
+          status: 404,
+        })
+      )
+    )
+    expect(await submitStems("song", "tok")).toEqual({
+      status: "error",
+      detail: "This song couldn't be found. It may have been deleted.",
+    })
+  })
+
+  it("never shows a server error's own words", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ detail: "Editing service is unavailable." }),
+          {
+            status: 502,
+          }
+        )
+      )
+    )
+    expect(await submitStems("song", "tok")).toEqual({
+      status: "error",
+      detail: "Couldn't start separating this song. Please try again.",
+    })
+  })
+
+  it("says plainly when the request can't be sent", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")))
+    expect(await submitStems("song", "tok")).toEqual({
+      status: "error",
+      detail: "Couldn't start separating this song. Please try again.",
+    })
+  })
 })

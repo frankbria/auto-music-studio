@@ -180,19 +180,26 @@ class TestClipNotFound:
 
 
 # ---------------------------------------------------------------------------
-# 422 — non-wav source (no ffmpeg on the server)
+# 422 — a source the job can't convert to wav
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
 class TestFormatGate:
-    @pytest.mark.parametrize("fmt", ["mp3", "aac", "opus", "flac"])
-    async def test_non_wav_clip_returns_422(self, client, settings, fmt: str) -> None:
+    @pytest.mark.parametrize("fmt", ["aac", "opus"])
+    async def test_unconvertible_clip_returns_422_in_plain_words(self, client, settings, fmt: str) -> None:
         user, _, clip = await _user_with_clip(f"stems-fmt-{fmt}@example.com", fmt=fmt)
         resp = await client.post(_stems_url(clip.id), headers=_auth_headers(user, settings))
         assert resp.status_code == 422
-        assert fmt in resp.json()["detail"]
+        assert resp.json()["detail"] == "Stems can be made from WAV, MP3 or FLAC songs only. You haven't been charged."
         assert await Job.count() == 0
+
+    @pytest.mark.parametrize("fmt", ["mp3", "flac"])
+    async def test_mp3_and_flac_are_accepted(self, client, settings, fmt: str) -> None:
+        user, _, clip = await _user_with_clip(f"stems-fmt-ok-{fmt}@example.com", fmt=fmt)
+        resp = await client.post(_stems_url(clip.id), headers=_auth_headers(user, settings))
+        assert resp.status_code == 202
+        assert await Job.count() == 1
 
     async def test_missing_format_falls_back_to_wav_suffix(self, client, settings) -> None:
         user, _, clip = await _user_with_clip("stems-fmt-none@example.com", fmt=None)
@@ -304,10 +311,10 @@ class TestStemsCache:
         # No duplicate job is created on a cache hit.
         assert await Job.count() == 0
 
-    async def test_cache_hit_works_even_for_non_wav_source(self, client, settings) -> None:
-        # The cache check precedes the wav gate: an mp3 clip that already has a
+    async def test_cache_hit_works_even_for_an_unconvertible_source(self, client, settings) -> None:
+        # The cache check precedes the format gate: an aac clip that already has a
         # *complete* stem set still returns it rather than 422.
-        user, _, clip = await _user_with_clip("stems-cache-mp3@example.com", fmt="mp3")
+        user, _, clip = await _user_with_clip("stems-cache-aac@example.com", fmt="aac")
         await _insert_stem_children(clip)
         resp = await client.post(_stems_url(clip.id), headers=_auth_headers(user, settings))
         assert resp.status_code == 200
@@ -360,6 +367,68 @@ def local_storage(monkeypatch, tmp_path):
     monkeypatch.setenv("ACEMUSIC_STORAGE_BACKEND", "local")
     monkeypatch.setenv("ACEMUSIC_STORAGE_LOCAL_ROOT", str(tmp_path / "storage"))
     return tmp_path
+
+
+class _RecordingStemsClient(_FakeStemsClient):
+    """The fake separator, noting the bytes of the file it was handed."""
+
+    seen: list[bytes] = []
+
+    def separate(self, audio_path, progress_callback=None):
+        from pathlib import Path
+
+        type(self).seen.append(Path(audio_path).read_bytes())
+        return super().separate(audio_path, progress_callback)
+
+
+@pytest.mark.integration
+class TestMp3Source:
+    async def _mp3_job(self, client, settings, email: str):
+        user = await make_user(email, tier=PRO)
+        workspace = await _make_workspace(user)
+        clip = await _insert_clip(user, workspace, duration=2.0, fmt="mp3", store_bytes=b"mp3-bytes")
+        resp = await client.post(_stems_url(clip.id), headers=_auth_headers(user, settings))
+        assert resp.status_code == 202
+        return clip, await Job.get(PydanticObjectId(resp.json()["job_id"]))
+
+    async def test_an_mp3_is_converted_to_wav_before_separating(
+        self, client, settings, local_storage, write_tone, monkeypatch
+    ) -> None:
+        from acemusic.api.tasks import extraction as extraction_tasks
+
+        tone_path = local_storage / "tone.wav"
+        write_tone(tone_path, duration_s=1.0)
+        conversions = []
+
+        def convert(data, source_format, target_format):
+            conversions.append((data, source_format, target_format))
+            return tone_path.read_bytes()
+
+        _RecordingStemsClient.seen = []
+        monkeypatch.setattr(extraction_tasks, "StemsClient", _RecordingStemsClient)
+        monkeypatch.setattr(extraction_tasks, "convert_audio_format", convert)
+        clip, job = await self._mp3_job(client, settings, "stems-mp3@example.com")
+
+        result = await extraction_tasks.process_stems_job(job, get_storage_backend())
+
+        assert conversions == [(b"mp3-bytes", "mp3", "wav")]
+        assert _RecordingStemsClient.seen == [tone_path.read_bytes()]
+        assert len(result["clip_ids"]) == 4
+
+    async def test_a_failed_conversion_fails_the_job(self, client, settings, local_storage, monkeypatch) -> None:
+        from acemusic.api.tasks import extraction as extraction_tasks
+        from acemusic.api.tasks.common import JobProcessingError
+
+        def convert(data, source_format, target_format):
+            raise RuntimeError("ffmpeg missing")
+
+        monkeypatch.setattr(extraction_tasks, "StemsClient", _RecordingStemsClient)
+        monkeypatch.setattr(extraction_tasks, "convert_audio_format", convert)
+        clip, job = await self._mp3_job(client, settings, "stems-mp3-fail@example.com")
+
+        with pytest.raises(JobProcessingError):
+            await extraction_tasks.process_stems_job(job, get_storage_backend())
+        assert await Clip.find(Clip.parent_clip_ids == clip.id).count() == 0
 
 
 @pytest.mark.integration
