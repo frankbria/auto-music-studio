@@ -775,14 +775,15 @@ async def fold_full_song_steps(final_id: str, user_id: str, *, seed_id: str, ste
     """Fold a finished Get Full Song build's section clips under its song; returns how many were folded.
 
     The wizard extends once per section, so its song is the last of a chain of extends from the seed. A step must be
-    the owner's extend of the seed or of a clip on that chain: an accepted section is on it, and a rejected attempt
-    branches from it. The song's own later edits branch from the song itself, so they can't be folded.
+    one of the owner's extends on that chain between the seed and the song: the accepted sections. A rejected attempt
+    branches off the chain, and the song's history (which walks parents) can't reach it, so it stays listed. The song's
+    own later edits branch from the song itself, so they can't be folded either.
     """
     final = await get_owned_clip(final_id, user_id)
     seed = await get_owned_clip(seed_id, user_id)
     owner = PydanticObjectId(user_id)
 
-    chain: set[PydanticObjectId] = {seed.id}
+    chain: set[PydanticObjectId] = set()
     current = final
     for _ in range(MAX_FULL_SONG_STEPS):
         if len(current.parent_clip_ids) != 1:
@@ -805,12 +806,7 @@ async def fold_full_song_steps(final_id: str, user_id: str, *, seed_id: str, ste
     if len(steps) != len(oids):
         raise _clip_not_found()
     for step in steps:
-        if (
-            step.id == final.id
-            or step.generation_mode != "extend"
-            or len(step.parent_clip_ids) != 1
-            or step.parent_clip_ids[0] not in chain
-        ):
+        if step.id not in chain or step.generation_mode != "extend":
             raise _not_a_step()
 
     result = await Clip.find(In(Clip.id, list(oids))).update({"$set": {"full_song_of": final.id}})

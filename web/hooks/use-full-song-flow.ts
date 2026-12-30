@@ -25,8 +25,8 @@ export type FullSongState = {
   cumulativeClipId: string
   /** Section index → most recently generated clip id (awaiting review). */
   generatedClips: Record<number, string>
-  /** Every clip a section produced, accepted or not, in order: what the finished song folds under it. */
-  madeClipIds: string[]
+  /** Each accepted section's clip, in order, the finished song last: the chain the song folds under it. */
+  acceptedClipIds: string[]
   sectionStatuses: Record<number, SectionStatus>
   /** Extra style/instructions for the *current* section's next generation. */
   regenerationInstructions: string
@@ -55,7 +55,7 @@ function initialState(seedClipId: string, targetDuration: number): FullSongState
     currentSectionIndex: 0,
     cumulativeClipId: seedClipId,
     generatedClips: {},
-    madeClipIds: [],
+    acceptedClipIds: [],
     sectionStatuses: {},
     regenerationInstructions: "",
     regenAttempts: {},
@@ -85,7 +85,6 @@ export function fullSongReducer(
           ...state.generatedClips,
           [state.currentSectionIndex]: action.clipId,
         },
-        madeClipIds: [...state.madeClipIds, action.clipId],
         creditsUsed: state.creditsUsed + 1,
       }
     }
@@ -96,12 +95,14 @@ export function fullSongReducer(
       const acceptedClipId = state.generatedClips[index]
       if (!acceptedClipId) return state
       const sectionStatuses = { ...state.sectionStatuses, [index]: "accepted" as const }
+      const acceptedClipIds = [...state.acceptedClipIds, acceptedClipId]
       const isLast = index >= state.plannedSections.length - 1
       if (isLast) {
         return {
           ...state,
           status: "complete",
           sectionStatuses,
+          acceptedClipIds,
           cumulativeClipId: acceptedClipId,
           finalClipId: acceptedClipId,
         }
@@ -110,6 +111,7 @@ export function fullSongReducer(
         ...state,
         status: "generating",
         sectionStatuses,
+        acceptedClipIds,
         cumulativeClipId: acceptedClipId,
         currentSectionIndex: index + 1,
         regenerationInstructions: "",

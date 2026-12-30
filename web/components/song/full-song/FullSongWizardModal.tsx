@@ -36,10 +36,13 @@ export function FullSongWizardModal({
   clip,
   open,
   onClose,
+  onFolded,
 }: {
   clip: Clip
   open: boolean
   onClose: () => void
+  /** Called once the finished song's sections are folded under it, so a clip list can drop them. */
+  onFolded?: () => void
 }) {
   const router = useRouter()
   const { accessToken } = useAuth()
@@ -52,6 +55,10 @@ export function FullSongWizardModal({
   const index = state.currentSectionIndex
   const [confirmingCancel, setConfirmingCancel] = useState(false)
   const namedClipRef = useRef<string | null>(null)
+  const onFoldedRef = useRef(onFolded)
+  useEffect(() => {
+    onFoldedRef.current = onFolded
+  }, [onFolded])
 
   useEffect(() => {
     const finalClipId = state.finalClipId
@@ -70,11 +77,12 @@ export function FullSongWizardModal({
           )
       })
     }
-    const steps = state.madeClipIds.filter((id) => id !== finalClipId)
+    const steps = state.acceptedClipIds.filter((id) => id !== finalClipId)
     if (steps.length > 0) {
       void foldFullSongSteps(finalClipId, clip.id, steps, accessToken).then(
         (result) => {
-          if (!result.ok)
+          if (result.ok) onFoldedRef.current?.()
+          else
             console.warn(
               `Couldn't fold the sections of full song ${finalClipId}: ${result.message}`
             )
@@ -84,7 +92,7 @@ export function FullSongWizardModal({
   }, [
     state.status,
     state.finalClipId,
-    state.madeClipIds,
+    state.acceptedClipIds,
     clip.id,
     clip.title,
     accessToken,

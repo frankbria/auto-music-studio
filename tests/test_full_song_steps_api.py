@@ -78,7 +78,10 @@ async def _clip(user, workspace: Workspace, title: str, *, parent: Clip | None =
 
 
 async def _build(email: str):
-    """A seed, three accepted sections (the last is the song) and a rejected attempt at section two."""
+    """A seed, three accepted sections (the last is the song) and a rejected attempt at section two.
+
+    Returns the accepted sections before the song, which the wizard folds, and the rejected attempt apart.
+    """
     user = await make_user(email)
     workspace = Workspace(name="WS", user_id=user.id)
     await workspace.insert()
@@ -87,7 +90,7 @@ async def _build(email: str):
     rejected = await _clip(user, workspace, "Seed (extended)", parent=first, mode="extend")
     second = await _clip(user, workspace, "Seed (extended)", parent=first, mode="extend")
     song = await _clip(user, workspace, "Seed (full song)", parent=second, mode="extend")
-    return user, workspace, seed, [first, rejected, second], song
+    return user, workspace, seed, [first, second], song, rejected
 
 
 async def _fold(client, settings, user, song: Clip, seed: Clip, steps: list[Clip]) -> httpx.Response:
@@ -107,42 +110,42 @@ async def _listed_ids(client, settings, user, **params) -> set[str]:
 @pytest.mark.integration
 class TestFold:
     async def test_the_library_lists_one_song(self, client, settings) -> None:
-        user, workspace, seed, steps, song = await _build("fold-library@example.com")
+        user, workspace, seed, steps, song, rejected = await _build("fold-library@example.com")
 
         resp = await _fold(client, settings, user, song, seed, steps)
 
         assert resp.status_code == 200
-        assert resp.json() == {"clip_id": str(song.id), "folded": 3}
-        assert await _listed_ids(client, settings, user) == {str(seed.id), str(song.id)}
-        assert await _listed_ids(client, settings, user, search="extended") == set()
+        assert resp.json() == {"clip_id": str(song.id), "folded": 2}
+        assert await _listed_ids(client, settings, user) == {str(seed.id), str(song.id), str(rejected.id)}
+        assert await _listed_ids(client, settings, user, search="extended") == {str(rejected.id)}
         workspace_resp = await client.get(f"{WORKSPACES_URL}/{workspace.id}", headers=_auth(user, settings))
-        assert workspace_resp.json()["clip_count"] == 2
+        assert workspace_resp.json()["clip_count"] == 3
         for step in steps:
             assert (await Clip.get(step.id)).full_song_of == song.id
 
     async def test_the_songs_history_still_reaches_its_sections(self, client, settings) -> None:
-        user, _, seed, steps, song = await _build("fold-history@example.com")
+        user, _, seed, steps, song, _rejected = await _build("fold-history@example.com")
         await _fold(client, settings, user, song, seed, steps)
 
         resp = await client.get(f"{CLIPS_URL}/{song.id}/lineage", headers=_auth(user, settings))
 
         lineage = {node["id"] for node in resp.json()["nodes"]}
-        assert {str(seed.id), str(steps[0].id), str(steps[2].id)} <= lineage
-        own_page = await client.get(f"{CLIPS_URL}/{steps[1].id}", headers=_auth(user, settings))
+        assert {str(seed.id), *(str(step.id) for step in steps)} <= lineage
+        own_page = await client.get(f"{CLIPS_URL}/{steps[0].id}", headers=_auth(user, settings))
         assert own_page.status_code == 200
 
     async def test_related_songs_leave_out_folded_sections(self, client, settings) -> None:
-        user, _, seed, steps, song = await _build("fold-similar@example.com")
+        user, _, seed, steps, song, rejected = await _build("fold-similar@example.com")
         await _fold(client, settings, user, song, seed, steps)
 
         resp = await client.get(
             f"{CLIPS_URL}/{song.id}/similar", params={"scope": "mine"}, headers=_auth(user, settings)
         )
 
-        assert {clip["id"] for clip in resp.json()["clips"]} == {str(seed.id)}
+        assert {clip["id"] for clip in resp.json()["clips"]} == {str(seed.id), str(rejected.id)}
 
     async def test_a_public_section_leaves_public_lists_too(self, client, settings) -> None:
-        user, _, seed, steps, song = await _build("fold-public@example.com")
+        user, _, seed, steps, song, _rejected = await _build("fold-public@example.com")
         await Clip.find_one({"_id": steps[0].id}).update(
             {"$set": {"visibility": VisibilityState.PUBLIC.value, "is_public": True}}
         )
@@ -155,26 +158,33 @@ class TestFold:
         assert str(steps[0].id) not in {clip["id"] for clip in resp.json()["clips"]}
 
     async def test_deleting_the_song_brings_its_sections_back(self, client, settings) -> None:
-        user, _, seed, steps, song = await _build("fold-delete@example.com")
+        user, _, seed, steps, song, rejected = await _build("fold-delete@example.com")
         await _fold(client, settings, user, song, seed, steps)
 
         resp = await client.delete(f"{CLIPS_URL}/{song.id}", headers=_auth(user, settings))
 
         assert resp.status_code == 204
-        assert await _listed_ids(client, settings, user) == {str(seed.id), *(str(step.id) for step in steps)}
+        listed = await _listed_ids(client, settings, user)
+        assert listed == {str(seed.id), str(rejected.id), *(str(step.id) for step in steps)}
 
-    async def test_a_build_with_many_rejected_attempts_still_folds(self, client, settings) -> None:
-        user, workspace, seed, steps, song = await _build("fold-many@example.com")
-        attempts = [await _clip(user, workspace, "Seed (extended)", parent=steps[0], mode="extend") for _ in range(60)]
+    async def test_a_long_build_folds_every_section(self, client, settings) -> None:
+        user = await make_user("fold-long@example.com")
+        workspace = Workspace(name="WS", user_id=user.id)
+        await workspace.insert()
+        seed = await _clip(user, workspace, "Seed")
+        sections = [seed]
+        for _ in range(40):
+            sections.append(await _clip(user, workspace, "Seed (extended)", parent=sections[-1], mode="extend"))
+        song = sections[-1]
 
-        resp = await _fold(client, settings, user, song, seed, [*steps, *attempts])
+        resp = await _fold(client, settings, user, song, seed, sections[1:-1])
 
         assert resp.status_code == 200
-        assert resp.json()["folded"] == 63
+        assert resp.json()["folded"] == 39
         assert await _listed_ids(client, settings, user) == {str(seed.id), str(song.id)}
 
     async def test_folding_again_is_harmless(self, client, settings) -> None:
-        user, _, seed, steps, song = await _build("fold-twice@example.com")
+        user, _, seed, steps, song, _rejected = await _build("fold-twice@example.com")
         await _fold(client, settings, user, song, seed, steps)
 
         resp = await _fold(client, settings, user, song, seed, steps)
@@ -186,7 +196,7 @@ class TestFold:
 @pytest.mark.integration
 class TestFoldRefuses:
     async def test_the_song_itself(self, client, settings) -> None:
-        user, _, seed, steps, song = await _build("fold-self@example.com")
+        user, _, seed, steps, song, _rejected = await _build("fold-self@example.com")
 
         resp = await _fold(client, settings, user, song, seed, [*steps, song])
 
@@ -194,8 +204,26 @@ class TestFoldRefuses:
         for step in steps:
             assert (await Clip.get(step.id)).full_song_of is None
 
+    async def test_a_rejected_attempt(self, client, settings) -> None:
+        user, _, seed, steps, song, rejected = await _build("fold-rejected@example.com")
+
+        resp = await _fold(client, settings, user, song, seed, [*steps, rejected])
+
+        assert resp.status_code == 422
+        for clip in [*steps, rejected]:
+            assert (await Clip.get(clip.id)).full_song_of is None
+
+    async def test_the_seed(self, client, settings) -> None:
+        user, workspace, _, _, _, _ = await _build("fold-seed@example.com")
+        seed = await _clip(user, workspace, "Grown seed", parent=None, mode="extend")
+        song = await _clip(user, workspace, "Grown seed (full song)", parent=seed, mode="extend")
+
+        resp = await _fold(client, settings, user, song, seed, [seed])
+
+        assert resp.status_code == 422
+
     async def test_an_edit_of_the_song(self, client, settings) -> None:
-        user, workspace, seed, steps, song = await _build("fold-later@example.com")
+        user, workspace, seed, steps, song, _rejected = await _build("fold-later@example.com")
         later = await _clip(user, workspace, "Seed (full song) (extended)", parent=song, mode="extend")
 
         resp = await _fold(client, settings, user, song, seed, [later])
@@ -203,7 +231,7 @@ class TestFoldRefuses:
         assert resp.status_code == 422
 
     async def test_a_cover_on_the_way(self, client, settings) -> None:
-        user, workspace, seed, steps, song = await _build("fold-cover@example.com")
+        user, workspace, seed, steps, song, _rejected = await _build("fold-cover@example.com")
         cover = await _clip(user, workspace, "Seed (extended) (cover)", parent=steps[0], mode="cover")
 
         resp = await _fold(client, settings, user, song, seed, [cover])
@@ -212,7 +240,7 @@ class TestFoldRefuses:
         assert (await Clip.get(cover.id)).full_song_of is None
 
     async def test_an_extend_of_another_song(self, client, settings) -> None:
-        user, workspace, seed, steps, song = await _build("fold-other@example.com")
+        user, workspace, seed, steps, song, _rejected = await _build("fold-other@example.com")
         other = await _clip(user, workspace, "Other")
         stranger = await _clip(user, workspace, "Other (extended)", parent=other, mode="extend")
 
@@ -221,7 +249,7 @@ class TestFoldRefuses:
         assert resp.status_code == 422
 
     async def test_a_song_not_grown_from_that_seed(self, client, settings) -> None:
-        user, workspace, seed, steps, song = await _build("fold-wrong-seed@example.com")
+        user, workspace, seed, steps, song, _rejected = await _build("fold-wrong-seed@example.com")
         other = await _clip(user, workspace, "Other")
 
         resp = await _fold(client, settings, user, song, other, steps)
@@ -229,7 +257,7 @@ class TestFoldRefuses:
         assert resp.status_code == 422
 
     async def test_someone_elses_clips(self, client, settings) -> None:
-        owner, _, seed, steps, song = await _build("fold-owner@example.com")
+        owner, _, seed, steps, song, _rejected = await _build("fold-owner@example.com")
         intruder = await make_user("fold-intruder@example.com")
 
         resp = await _fold(client, settings, intruder, song, seed, steps)
