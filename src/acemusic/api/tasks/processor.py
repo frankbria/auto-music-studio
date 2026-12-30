@@ -37,6 +37,7 @@ from acemusic.client import AceStepClient
 from acemusic.config import load_config
 from acemusic.image_client import ImageGenerationClient
 from acemusic.mastering_orchestrator import MasteringOrchestrator
+from acemusic.modal_client import ModalClient
 from acemusic.runpod_client import RunPodClient, RunPodError
 from acemusic.storage import StorageBackend, get_storage_backend
 from acemusic.utils import get_duration
@@ -45,17 +46,18 @@ from acemusic.video_client import VideoGenerationService
 from .. import database
 from ..models import Clip, Job, JobStatus
 from ..models.common import utcnow
-from ..services import ace_music, credits as credits_service
+from ..services import ace_music, credits as credits_service, modal_songs
 from ..services.source_staging import SourceStager
 from .ace_music import run_ace_job
 from .artwork import ARTWORK_JOB_HANDLERS
-from .common import ComputeRefusedError, JobProcessingError, failure_message
+from .common import ComputeRefusedError, JobProcessingError, failure_message, store_clip as store_uploaded_clip
 from .daw_export import DAW_EXPORT_JOB_HANDLERS
 from .editing import EDIT_JOB_HANDLERS
 from .export import EXPORT_JOB_HANDLERS
 from .extraction import EXTRACTION_JOB_HANDLERS, RemoteExtraction
 from .iterative import ITERATIVE_JOB_HANDLERS
 from .mastering import MASTERING_JOB_HANDLERS
+from .modal_songs import run_modal_job
 from .studio import STUDIO_JOB_HANDLERS
 from .video import VIDEO_JOB_HANDLERS
 from .voice_adapter import active_voice, resolve_weights
@@ -300,6 +302,9 @@ class JobProcessor:
         ace_music_concurrency: int = 1,
         ace_music_timeout: float = 1800.0,
         ace_music_poll_interval: float = 5.0,
+        modal_client_factory: Callable[[], ModalClient] | None = None,
+        modal_timeout: float = 900.0,
+        modal_poll_interval: float = 5.0,
         voice_training_root: str = VOICE_TRAINING_ROOT,
         handlers: dict[str, JobHandler] | None = None,
     ) -> None:
@@ -313,6 +318,11 @@ class JobProcessor:
         self._ace_semaphore = asyncio.Semaphore(ace_music_concurrency)
         self._ace_timeout = ace_music_timeout
         self._ace_music_poll_interval = ace_music_poll_interval
+        # Modal, the backup song engine (tasks/modal_songs.py). None without a token: a job routed there then fails
+        # as "temporarily unavailable" and is refunded (the route refuses new ones before the charge).
+        self._modal_client_factory = modal_client_factory
+        self._modal_timeout = modal_timeout
+        self._modal_poll_interval = modal_poll_interval
         self._poll_interval = poll_interval
         self._poll_timeout = poll_timeout
         self._ace_poll_interval = ace_poll_interval
@@ -735,6 +745,8 @@ class JobProcessor:
         """
         if job.compute_target == ace_music.COMPUTE_TARGET:
             return await self._handle_ace(job)
+        if job.compute_target == modal_songs.COMPUTE_TARGET:
+            return await self._handle_modal(job)
         params = dict(job.input_params or {})
         # "remote" is the Job.compute_target literal the routing engine (US-11.1) writes.
         remote = job.compute_target == "remote"
@@ -827,6 +839,38 @@ class JobProcessor:
         except BaseException:
             await self._rollback_clips(storage, stored)
             raise
+
+    async def _handle_modal(self, job: Job) -> dict[str, Any]:
+        """A song on Modal (tasks/modal_songs.py). Anything stored before a later failure is rolled back."""
+        if self._modal_client_factory is None:
+            logger.error("Job %s routed to Modal, but Modal has no token: failed and refunded", job.id)
+            raise ComputeRefusedError()
+        client = self._modal_client_factory()
+        params = dict(job.input_params or {})
+        storage = self._storage_factory()
+        stored: list[tuple[Clip, str]] = []
+
+        async def store_clip(data: bytes, fmt: str) -> Clip:
+            clip_id = PydanticObjectId()
+            path = f"{job.user_id}/{job.workspace_id}/clips/{clip_id}.{fmt}"
+            clip = self._build_clip(job, params, clip_id, path, fmt, self._measured_duration(data))
+            await store_uploaded_clip(storage, clip, data)
+            stored.append((clip, path))
+            return clip
+
+        try:
+            clip_ids = await run_modal_job(
+                job,
+                client,
+                self._build_submit_kwargs(params),
+                store_clip,
+                poll_interval=self._modal_poll_interval,
+                timeout=self._modal_timeout,
+            )
+        except BaseException:
+            await self._rollback_clips(storage, stored)
+            raise
+        return {"clip_ids": clip_ids}
 
     @classmethod
     async def _cancel_submitted(cls, client: RunPodClient, submit: asyncio.Future) -> None:

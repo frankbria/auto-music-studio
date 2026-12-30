@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from acemusic import __version__
 from acemusic.ace_music_client import AceMusicClient
+from acemusic.modal_client import ModalClient
 from acemusic.runpod_client import RunPodClient
 
 from . import database, errors, observability
@@ -55,7 +56,14 @@ from .routers import (
     voice_models,
     workspaces,
 )
-from .services import ace_music, editing_modes, extraction_modes, free_credits, moderation as moderation_service
+from .services import (
+    ace_music,
+    editing_modes,
+    extraction_modes,
+    free_credits,
+    modal_songs,
+    moderation as moderation_service,
+)
 from .services.credits import UPGRADE_URL, FreeCreditsTomorrowError, InsufficientCreditsError
 from .services.screening import ContentBlockedError
 from .services.source_staging import SourceStager
@@ -115,6 +123,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         editing_modes.log_at_startup(settings)
         extraction_modes.log_at_startup(settings)
         ace_music.log_at_startup(settings)
+        modal_songs.log_at_startup(settings)
         await moderation_service.reconcile_owner_stamps()
         # Start the background job processor (US-9.2) once the DB is up. It polls
         # for queued jobs and runs them in-process; disable it (or run a
@@ -183,6 +192,21 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
                     ace_music_concurrency=settings.ace_concurrency,
                     ace_music_timeout=settings.ace_timeout,
                     ace_music_poll_interval=settings.ace_poll_interval,
+                    # Modal (services/modal_songs.py): only with its token, built from the settings, never the env.
+                    modal_client_factory=(
+                        (
+                            lambda: ModalClient(
+                                settings.modal_token_id.get_secret_value(),
+                                settings.modal_token_secret.get_secret_value(),
+                                app=settings.modal_app,
+                                function=settings.modal_function,
+                            )
+                        )
+                        if settings.modal_ready
+                        else None
+                    ),
+                    modal_timeout=settings.modal_timeout,
+                    modal_poll_interval=settings.modal_poll_interval,
                 )
                 await processor.start()
             app_.state.job_processor = processor

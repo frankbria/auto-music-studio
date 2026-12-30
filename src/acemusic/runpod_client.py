@@ -133,7 +133,7 @@ class RunPodClient:
         stored under a ``.wav`` name), ``batch_size`` (two versions per request) and the
         model's checkpoint directory name.
         """
-        return self.submit(_release_task_input(kwargs))
+        return self.submit(release_task_input(kwargs))
 
     def query_result(self, job_id: str, timeout: float = 10.0) -> dict:
         """Poll GET ``/status/{job_id}`` and return a normalised result dict.
@@ -287,8 +287,9 @@ class RunPodClient:
         return total
 
 
-def _release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Map :meth:`AceStepClient.submit_task`-style keyword arguments onto ``/release_task`` fields."""
+def release_task_input(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Map :meth:`AceStepClient.submit_task`-style keyword arguments onto ``/release_task`` fields: the worker's input
+    on RunPod and on Modal (``modal_client``)."""
     params = dict(kwargs)
     params["audio_format"] = params.pop("format", None) or params.get("audio_format") or "wav"
     params["batch_size"] = params.pop("num_clips", None) or params.get("batch_size") or 2

@@ -45,11 +45,12 @@ from acemusic.constants import (
 from acemusic.engine_request import DEFAULT_SONG_SECONDS
 
 from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_tier_capability
-from ..models import PRESET_PARAM_FIELDS, Preset
+from ..models import PRESET_PARAM_FIELDS, Job, Preset
 from ..services import (
     ace_music,
     credits as credits_service,
     generation as generation_service,
+    modal_songs,
     presets as preset_service,
     routing as routing_service,
     screening as screening_service,
@@ -289,50 +290,66 @@ async def create_generation(
         return await _create_ace_generation(request, user, settings, moderation_flags)
     # US-11.1: pick the compute target BEFORE charging credits, so an unavailable
     # backend yields a clean 503 without ever touching the balance.
-    try:
-        resolved_target = await routing_service.resolve_compute_target(
-            # A trained adapter is a file on the local ACE-Step host, so a custom voice
-            # pins the job there rather than being silently dropped by a remote backend.
-            request_target="local" if request.voice_model_id else request.compute_target,
-            preference=ComputePreference(settings.compute_preference),
-            local_url=settings.local_url,
-            settings=settings,
-        )
-    except ComputeUnavailableError as exc:
-        # Distinguish a request-pinned target from the server preference so the
-        # 503 doesn't report a synthetic "preference" the client never set.
-        # A voice pins local just as explicitly as compute_target="local" does, so it
-        # reports the same way rather than blaming a preference the caller never set.
-        # A caller who chose a target is told which one; anyone else gets plain words (#339), and the routing
-        # detail goes to the log for whoever runs the deployment.
-        if request.compute_target in ("local", "remote") or request.voice_model_id:
-            detail = f"Requested compute target '{exc.target.value}' is unavailable. You haven't been charged."
-        else:
-            logger.warning("No song engine available: target %s, preference %s", exc.target.value, exc.preference.value)
-            detail = no_engine_detail(settings)
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
-    if resolved_target == ComputeTarget.REMOTE:
-        # ACE-Step runs its primary model for one it hasn't loaded, so a remote job for such a model would be charged
-        # and quietly made with another. Refused instead, before charging.
-        if request.model is not None and request.model not in settings.runpod_model_set:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"The {request.model} model isn't available right now. You haven't been charged.",
+    to_modal = modal_songs.forced(settings, user.id, mode=request.mode, voice_model_id=request.voice_model_id)
+    if to_modal:
+        # QA's go-live checks (services/modal_songs.py): this account's songs go straight to Modal.
+        modal_songs.refuse_unless_available(settings, request.model)
+        resolved_target = ComputeTarget.MODAL
+    else:
+        try:
+            resolved_target = await routing_service.resolve_compute_target(
+                # A trained adapter is a file on the local ACE-Step host, so a custom voice
+                # pins the job there rather than being silently dropped by a remote backend.
+                request_target="local" if request.voice_model_id else request.compute_target,
+                preference=ComputePreference(settings.compute_preference),
+                local_url=settings.local_url,
+                settings=settings,
             )
-        # A request naming no model runs on the primary, so the #807 tier rule is judged on that model too.
-        if request.model is None and settings.runpod_primary_model in PRO_ONLY_MODELS:
-            await require_tier_capability(current.user_id, Capability.XL_MODELS)
+        except ComputeUnavailableError as exc:
+            # Distinguish a request-pinned target from the server preference so the
+            # 503 doesn't report a synthetic "preference" the client never set.
+            # A voice pins local just as explicitly as compute_target="local" does, so it
+            # reports the same way rather than blaming a preference the caller never set.
+            # A caller who chose a target is told which one; anyone else gets plain words (#339), and the routing
+            # detail goes to the log for whoever runs the deployment.
+            if request.compute_target in ("local", "remote") or request.voice_model_id:
+                detail = f"Requested compute target '{exc.target.value}' is unavailable. You haven't been charged."
+            else:
+                logger.warning(
+                    "No song engine available: target %s, preference %s", exc.target.value, exc.preference.value
+                )
+                detail = no_engine_detail(settings)
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
+        if resolved_target == ComputeTarget.REMOTE:
+            # ACE-Step runs its primary model for one it hasn't loaded, so a remote job for such a model would be charged
+            # and quietly made with another. Refused instead, before charging.
+            if request.model is not None and request.model not in settings.runpod_model_set:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"The {request.model} model isn't available right now. You haven't been charged.",
+                )
+            # A request naming no model runs on the primary, so the #807 tier rule is judged on that model too.
+            if request.model is None and settings.runpod_primary_model in PRO_ONLY_MODELS:
+                await require_tier_capability(current.user_id, Capability.XL_MODELS)
+
     # US-9.6: credits are deducted atomically at queue time. Cost is judged on
     # the merged request, since a preset may supply the mode.
-    job = await credits_service.charge_and_create(
-        user_id=user.id,
-        cost=credits_service.get_cost(request.mode),
-        action_type=request.mode,
-        create=lambda: generation_service.create_generation_job(
+    async def charge_and_create() -> Job:
+        return await credits_service.charge_and_create(
             user_id=user.id,
-            params=request.model_dump(exclude_none=True, exclude={"preset_id", "compute_target"})
-            | ({"moderation_flags": moderation_flags} if moderation_flags else {}),
-            compute_target=resolved_target,
-        ),
-    )
+            cost=credits_service.get_cost(request.mode),
+            action_type=request.mode,
+            create=lambda: generation_service.create_generation_job(
+                user_id=user.id,
+                params=request.model_dump(exclude_none=True, exclude={"preset_id", "compute_target"})
+                | ({"moderation_flags": moderation_flags} if moderation_flags else {}),
+                compute_target=resolved_target,
+            ),
+        )
+
+    if to_modal:
+        async with modal_songs.daily_place(settings):
+            job = await charge_and_create()
+    else:
+        job = await charge_and_create()
     return GenerationResponse(job_id=str(job.id), estimated_time_seconds=estimate_seconds(request))

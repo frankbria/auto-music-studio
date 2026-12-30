@@ -83,6 +83,11 @@ api = [
 s3 = [
     "boto3>=1.44.18",
 ]
+# Modal's client, for the backup song engine (acemusic.modal_client). The API image installs it; the client is
+# imported only when Modal has a token, so a checkout without it still runs and tests.
+modal = [
+    "modal>=1.7.1,<2",
+]
 
 [tool.uv]
 # #597: basic-pitch 0.4.0 (the latest) requires tensorflow<2.15.1 on Linux, which pins keras 2.14 and protobuf 4,
