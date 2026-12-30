@@ -50,7 +50,7 @@ export function SoundsCreationForm({
 }: { onGenerated?: () => void } = {}) {
   const router = useRouter()
   const { accessToken } = useAuth()
-  const { models, selectedModel, isLoading: modelLoading } = useModelSelection()
+  const { models, soundModel, isLoading: modelLoading } = useModelSelection()
   const generation = useGeneration({ onComplete: onGenerated })
 
   const [description, setDescription] = useState("")
@@ -88,7 +88,7 @@ export function SoundsCreationForm({
   const busy =
     generation.state.phase === "submitting" ||
     generation.state.phase === "polling"
-  const modelName = models.find((m) => m.key === selectedModel)?.display_name
+  const modelName = models.find((m) => m.key === soundModel)?.display_name
 
   function formData(): SoundsFormData {
     return { description, soundType, bpmAuto, bpm, key }
@@ -108,7 +108,7 @@ export function SoundsCreationForm({
     }
     setProblem(null)
     await generation.submit(
-      () => submitSoundsGeneration(data, accessToken, selectedModel),
+      () => submitSoundsGeneration(data, accessToken, soundModel),
       accessToken
     )
   }
@@ -247,7 +247,7 @@ export function SoundsCreationForm({
         />
       )}
 
-      <CreateActions>
+      <CreateActions sound>
         <Button
           variant="brand"
           type="button"

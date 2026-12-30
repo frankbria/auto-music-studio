@@ -45,7 +45,7 @@ from acemusic.constants import (
 from acemusic.engine_request import DEFAULT_SONG_SECONDS
 
 from ..auth.dependencies import CurrentUser, get_current_user, get_settings, require_tier_capability
-from ..models import PRESET_PARAM_FIELDS, Preset
+from ..models import PRESET_PARAM_FIELDS, Job, Preset
 from ..services import (
     ace_music,
     credits as credits_service,
@@ -290,9 +290,10 @@ async def create_generation(
         return await _create_ace_generation(request, user, settings, moderation_flags)
     # US-11.1: pick the compute target BEFORE charging credits, so an unavailable
     # backend yields a clean 503 without ever touching the balance.
-    if modal_songs.forced(settings, user.id, mode=request.mode, voice_model_id=request.voice_model_id):
+    to_modal = modal_songs.forced(settings, user.id, mode=request.mode, voice_model_id=request.voice_model_id)
+    if to_modal:
         # QA's go-live checks (services/modal_songs.py): this account's songs go straight to Modal.
-        await modal_songs.refuse_unless_available(settings)
+        modal_songs.refuse_unless_available(settings, request.model)
         resolved_target = ComputeTarget.MODAL
     else:
         try:
@@ -330,17 +331,25 @@ async def create_generation(
             # A request naming no model runs on the primary, so the #807 tier rule is judged on that model too.
             if request.model is None and settings.runpod_primary_model in PRO_ONLY_MODELS:
                 await require_tier_capability(current.user_id, Capability.XL_MODELS)
+
     # US-9.6: credits are deducted atomically at queue time. Cost is judged on
     # the merged request, since a preset may supply the mode.
-    job = await credits_service.charge_and_create(
-        user_id=user.id,
-        cost=credits_service.get_cost(request.mode),
-        action_type=request.mode,
-        create=lambda: generation_service.create_generation_job(
+    async def charge_and_create() -> Job:
+        return await credits_service.charge_and_create(
             user_id=user.id,
-            params=request.model_dump(exclude_none=True, exclude={"preset_id", "compute_target"})
-            | ({"moderation_flags": moderation_flags} if moderation_flags else {}),
-            compute_target=resolved_target,
-        ),
-    )
+            cost=credits_service.get_cost(request.mode),
+            action_type=request.mode,
+            create=lambda: generation_service.create_generation_job(
+                user_id=user.id,
+                params=request.model_dump(exclude_none=True, exclude={"preset_id", "compute_target"})
+                | ({"moderation_flags": moderation_flags} if moderation_flags else {}),
+                compute_target=resolved_target,
+            ),
+        )
+
+    if to_modal:
+        async with modal_songs.daily_place(settings):
+            job = await charge_and_create()
+    else:
+        job = await charge_and_create()
     return GenerationResponse(job_id=str(job.id), estimated_time_seconds=estimate_seconds(request))

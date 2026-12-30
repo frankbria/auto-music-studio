@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from acemusic.api.models import Clip, Job, JobStatus, User, Workspace
-from acemusic.api.services import credits as credits_service
+from acemusic.api.services import credits as credits_service, modal_songs
 from acemusic.api.tasks import processor as processor_module
 from acemusic.api.tasks.common import COMPUTE_UNAVAILABLE_MESSAGE
 from acemusic.api.tasks.processor import JobProcessor
@@ -273,6 +273,21 @@ class TestWhenItDoesNotMove:
         processor._runpod_client_factory = lambda: _FakeRunPod(clock, live=0, queued_for=None)
         await processor._process_job(second)
         assert caplog.text.count("Modal's daily cap (0 songs) is reached") == 1
+
+    async def test_a_move_takes_one_of_the_days_places(self, mongo_db, storage, clock):
+        _, job = await _runpod_job("fo-place@example.com")
+        processor = _processor(
+            _FakeRunPod(clock, live=0, queued_for=None), _FakeModal(), storage, modal_daily_job_cap=1
+        )
+        await processor._process_job(job)
+        assert (await Job.get(job.id)).status == JobStatus.COMPLETED
+        assert await modal_songs.sent_today() == 1
+        user, second = await _runpod_job("fo-place-2@example.com")
+        processor._runpod_client_factory = lambda: _FakeRunPod(clock, live=0, queued_for=None)
+        await processor._process_job(second)
+        saved = await Job.get(second.id)
+        assert saved.status == JobStatus.FAILED and saved.compute_target == "remote"
+        assert await _balance(user) == 10.0
 
     async def test_a_model_modal_does_not_have_is_not_moved(self, mongo_db, storage, clock):
         user, job = await _runpod_job("fo-model@example.com", model="xl-turbo")

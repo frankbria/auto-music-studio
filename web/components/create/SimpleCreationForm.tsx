@@ -14,6 +14,7 @@ import { useAuth } from "@/hooks/use-auth"
 import { useGeneration } from "@/hooks/use-generation"
 import { useModelSelection } from "@/contexts/model-selection-context"
 import { submitGeneration } from "@/lib/generate"
+import { ACE_LYRICS_NEEDED, isAceMusic } from "@/lib/models"
 import { InspirationTags } from "@/components/create/InspirationTags"
 import { CreateActions } from "@/components/create/CreateActions"
 import { ExamplePrompts } from "@/components/create/ExamplePrompts"
@@ -69,17 +70,23 @@ export function SimpleCreationForm({
   // generation state machine.
   const [notice, setNotice] = useState<string | null>(null)
 
+  // ACE Music writes no lyrics: with it picked the lyrics field is always open, and a song with vocals needs them.
+  const ace = isAceMusic(selectedModel)
+  const lyricsOpen = showLyrics || ace
   // Lyrics only count when the field is open — hiding it shouldn't keep Create
   // enabled (and then submit an empty prompt). Use this one value everywhere.
-  const effectiveLyrics = showLyrics ? lyrics : ""
+  const effectiveLyrics = lyricsOpen ? lyrics : ""
+  const needsLyrics =
+    ace && !instrumental && effectiveLyrics.trim().length === 0
 
   // Enabled the moment either text field has content — tags and the instrumental
-  // toggle don't gate submission (per the acceptance criteria).
+  // toggle don't gate submission (per the acceptance criteria). ACE Music also needs lyrics or Instrumental.
   const canSubmit =
-    description.trim().length > 0 || effectiveLyrics.trim().length > 0
+    (description.trim().length > 0 || effectiveLyrics.trim().length > 0) &&
+    !needsLyrics
   // #339: say why Create is off once the description was left empty, not only grey the button.
   const [leftEmpty, setLeftEmpty] = useState(false)
-  const missingText = leftEmpty && !canSubmit
+  const missingText = leftEmpty && !canSubmit && !needsLyrics
   const busy =
     generation.state.phase === "submitting" ||
     generation.state.phase === "polling"
@@ -152,7 +159,7 @@ export function SimpleCreationForm({
         )}
       </div>
 
-      {showLyrics && (
+      {lyricsOpen && (
         <div className="flex flex-col gap-2">
           <Label htmlFor="song-lyrics">Lyrics</Label>
           <Textarea
@@ -161,7 +168,16 @@ export function SimpleCreationForm({
             placeholder="Write your lyrics here..."
             value={lyrics}
             onChange={(e) => setLyrics(e.target.value)}
+            aria-describedby={needsLyrics ? "song-lyrics-needed" : undefined}
           />
+          {needsLyrics && (
+            <p
+              id="song-lyrics-needed"
+              className="text-sm text-muted-foreground"
+            >
+              {ACE_LYRICS_NEEDED}
+            </p>
+          )}
         </div>
       )}
 
@@ -171,16 +187,18 @@ export function SimpleCreationForm({
           onChange={(patch) => setInputs((v) => ({ ...v, ...patch }))}
           disabled={busy}
         />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-pressed={showLyrics}
-          onClick={() => setShowLyrics((v) => !v)}
-        >
-          <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" />
-          Lyrics
-        </Button>
+        {!ace && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-pressed={showLyrics}
+            onClick={() => setShowLyrics((v) => !v)}
+          >
+            <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" />
+            Lyrics
+          </Button>
+        )}
         <div className="ml-auto flex items-center gap-2">
           <Switch
             id="instrumental"
@@ -224,7 +242,13 @@ export function SimpleCreationForm({
           type="button"
           className="w-fit"
           disabled={!canSubmit || busy || modelLoading}
-          aria-describedby={missingText ? "song-description-error" : undefined}
+          aria-describedby={
+            missingText
+              ? "song-description-error"
+              : needsLyrics
+                ? "song-lyrics-needed"
+                : undefined
+          }
           onClick={handleCreate}
         >
           {busy ? "Creating..." : "Create"}

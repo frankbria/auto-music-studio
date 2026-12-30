@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from beanie import PydanticObjectId
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
@@ -225,6 +228,35 @@ async def _balance(user) -> float:
     return (await User.get(user.id)).credits_balance
 
 
+async def _race_for_the_days_first_place(settings, monkeypatch, *, cap: int) -> bool:
+    """One song takes a place while another makes the day's counter first, between its read and its insert.
+
+    True when the song got its place."""
+    real = modal_songs._counts()
+    raced = []
+
+    class _Raced:
+        async def find_one_and_update(self, query, update, upsert=False):
+            if upsert and not raced:
+                raced.append(query["_id"])
+                await real.insert_one({"_id": query["_id"], "sent": 1})
+                raise DuplicateKeyError("E11000 duplicate key error")
+            return await real.find_one_and_update(query, update, upsert=upsert)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    monkeypatch.setattr(modal_songs, "_counts", _Raced)
+    try:
+        async with modal_songs.daily_place(settings.model_copy(update={"modal_daily_job_cap": cap})):
+            pass
+    except HTTPException as exc:
+        assert exc.status_code == 503
+        return False
+    assert raced, "the race was not run"
+    return True
+
+
 @pytest.mark.integration
 class TestRoute:
     async def test_a_listed_users_song_goes_to_modal_at_the_usual_price(self, settings):
@@ -243,6 +275,53 @@ class TestRoute:
         assert resp.status_code == 503
         assert "charged" in resp.json()["detail"]
         assert await _balance(user) == 10.0 - credits_service.get_cost("song")
+
+    async def test_a_model_modal_has_not_loaded_is_refused_before_the_charge(self, settings):
+        user = await make_user("modal-base@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings.model_copy(update={"modal_force_user_ids": str(user.id)}), user, model="base")
+        assert resp.status_code == 503
+        assert "base" in resp.json()["detail"] and "charged" in resp.json()["detail"]
+        assert await _balance(user) == 10.0
+        assert await Job.find(Job.user_id == user.id).count() == 0
+        assert await modal_songs.sent_today() == 0
+
+    async def test_a_model_modal_has_loaded_goes_to_modal(self, settings):
+        user = await make_user("modal-turbo@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings.model_copy(update={"modal_force_user_ids": str(user.id)}), user, model="turbo")
+        assert resp.status_code == 202, resp.text
+
+    async def test_a_burst_cannot_pass_the_daily_cap(self, settings):
+        user = await make_user("modal-burst@example.com", tier=PRO, credits_balance=20.0)
+        capped = settings.model_copy(update={"modal_force_user_ids": str(user.id), "modal_daily_job_cap": 2})
+        answers = await asyncio.gather(*(_post(capped, user) for _ in range(6)))
+        assert sorted(resp.status_code for resp in answers) == [202, 202, 503, 503, 503, 503]
+        assert await modal_songs.sent_today() == 2
+        assert await Job.find(Job.user_id == user.id).count() == 2
+
+    async def test_the_days_first_two_songs_racing_both_get_a_place(self, settings, monkeypatch):
+        assert await _race_for_the_days_first_place(settings, monkeypatch, cap=40)
+        assert await modal_songs.sent_today() == 2
+
+    async def test_a_song_losing_that_race_at_the_cap_is_still_refused(self, settings, monkeypatch):
+        assert not await _race_for_the_days_first_place(settings, monkeypatch, cap=1)
+        assert await modal_songs.sent_today() == 1
+
+    async def test_a_refused_charge_gives_its_place_back(self, settings):
+        broke = await make_user("modal-broke@example.com", tier=PRO, credits_balance=0.0)
+        paying = await make_user("modal-paying@example.com", tier=PRO, credits_balance=10.0)
+        capped = settings.model_copy(
+            update={"modal_force_user_ids": f"{broke.id},{paying.id}", "modal_daily_job_cap": 1}
+        )
+        assert (await _post(capped, broke)).status_code == 402
+        assert await modal_songs.sent_today() == 0
+        assert (await _post(capped, paying)).status_code == 202
+        assert await modal_songs.sent_today() == 1
+
+    async def test_a_zero_cap_refuses_every_song(self, settings):
+        user = await make_user("modal-zero@example.com", tier=PRO, credits_balance=10.0)
+        zero = settings.model_copy(update={"modal_force_user_ids": str(user.id), "modal_daily_job_cap": 0})
+        assert (await _post(zero, user)).status_code == 503
+        assert await _balance(user) == 10.0
 
     async def test_without_a_token_it_is_refused_before_the_charge(self, settings):
         user = await make_user("modal-notoken@example.com", tier=PRO, credits_balance=10.0)
@@ -364,6 +443,26 @@ class TestJob:
         await _processor(modal, storage)._handle_generate(job)
         assert modal.spawned == []
 
+    async def test_a_job_requeued_after_its_clips_were_stored_stores_none_twice(self, mongo_db, storage):
+        user, job = await _modal_job("modal-recover-all@example.com")
+        modal = _FakeModal()
+        first = await _processor(modal, storage)._handle_generate(job)
+        again = await _processor(modal, storage)._handle_generate(await Job.get(job.id))
+        assert again["clip_ids"] == first["clip_ids"]
+        assert await Clip.find(Clip.user_id == user.id).count() == 2
+        assert len(modal.spawned) == 1
+
+    async def test_a_job_requeued_between_its_clips_stores_only_the_missing_one(self, mongo_db, storage):
+        user, job = await _modal_job("modal-recover-one@example.com")
+        modal = _FakeModal()
+        first = await _processor(modal, storage)._handle_generate(job)
+        await (await Clip.get(PydanticObjectId(first["clip_ids"][1]))).delete()
+        again = await _processor(modal, storage)._handle_generate(await Job.get(job.id))
+        assert again["clip_ids"] == first["clip_ids"]
+        assert await Clip.find(Clip.user_id == user.id).count() == 2
+        saved = await Job.get(job.id)
+        assert [entry["task_id"] for entry in saved.provider_clips] == ["fc-1#0", "fc-1#1"]
+
     async def test_a_budget_refusal_fails_cleanly_refunded_and_says_budget(self, mongo_db, storage, caplog):
         caplog.set_level(logging.ERROR)
         user, job = await _modal_job("modal-budget@example.com")
@@ -424,6 +523,63 @@ class TestJob:
             await _processor(modal, storage)._handle_generate(job)
         assert modal.cancelled == []
         assert (await Job.get(job.id)).modal_call_id == "fc-1"
+
+    async def test_a_shutdown_during_the_spawn_keeps_the_call_for_the_requeued_job(self, mongo_db, storage):
+        _, job = await _modal_job("modal-spawn-stop@example.com")
+        started, release = threading.Event(), threading.Event()
+
+        class _SlowSpawn(_FakeModal):
+            def submit_song(self, job_id, **kwargs):
+                started.set()
+                release.wait(5)
+                return super().submit_song(job_id, **kwargs)
+
+        modal = _SlowSpawn()
+        task = asyncio.ensure_future(_processor(modal, storage)._handle_generate(job))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await Job.get(job.id)).modal_call_id == "fc-1"
+        assert modal.cancelled == [] and modal.reads == 0
+
+    async def test_a_spawned_call_that_cannot_be_saved_at_shutdown_is_cancelled(self, mongo_db, storage, monkeypatch):
+        _, job = await _modal_job("modal-spawn-unsaved@example.com")
+        started, release = threading.Event(), threading.Event()
+
+        class _SlowSpawn(_FakeModal):
+            def submit_song(self, job_id, **kwargs):
+                started.set()
+                release.wait(5)
+                return super().submit_song(job_id, **kwargs)
+
+        async def _no_save(self, *args, **kwargs):
+            raise RuntimeError("database unreachable")
+
+        modal = _SlowSpawn()
+        task = asyncio.ensure_future(_processor(modal, storage)._handle_generate(job))
+        await asyncio.to_thread(started.wait, 5)
+        monkeypatch.setattr(Job, "set", _no_save)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert modal.cancelled == ["fc-1"]
+
+    async def test_a_failed_clip_insert_leaves_no_stored_audio(self, mongo_db, storage, monkeypatch, tmp_path):
+        _, job = await _modal_job("modal-insert-fails@example.com")
+
+        async def _insert_fails(self, *args, **kwargs):
+            raise RuntimeError("insert failed")
+
+        monkeypatch.setattr(Clip, "insert", _insert_fails)
+        with pytest.raises(RuntimeError, match="insert failed"):
+            await _processor(_FakeModal(), storage)._handle_generate(job)
+        root = tmp_path / "storage"
+        assert not root.exists() or [path for path in root.rglob("*") if path.is_file()] == []
 
     async def test_without_a_token_a_routed_job_fails_unavailable_and_refunded(self, mongo_db, storage):
         user, job = await _modal_job("modal-unset@example.com")

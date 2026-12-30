@@ -196,9 +196,10 @@ class ApiSettings(BaseSettings):
     #: to Modal, or fails with the failover off. Workers pulling the image (initializing) or booting (running) are
     #: live, so a cold start never counts. One number for both, the processor's ``runpod_queue_grace``.
     modal_failover_after_seconds: float = Field(default=180.0, gt=0)
-    #: The models Modal's worker has loaded (deploy/modal/ams_songs.py: turbo). A song naming another model is not
-    #: moved, so it is never quietly made with a different one. A song naming none runs on RunPod's primary model,
-    #: and moves only if that one is here too. Comma-separated app names.
+    #: The models Modal's worker has loaded (deploy/modal/ams_songs.py: turbo). A forced song naming another model is
+    #: refused before the charge, and the failover never moves one, so it is never quietly made with a different model.
+    #: A song naming none runs on RunPod's primary model, and moves only if that one is here too. Comma-separated app
+    #: names.
     modal_models: str = "turbo"
     modal_token_id: SecretStr | None = None
     modal_token_secret: SecretStr | None = None
