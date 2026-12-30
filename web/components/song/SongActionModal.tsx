@@ -16,6 +16,7 @@ import { MashupModal } from "@/components/song/modals/MashupModal"
 import { RemixModal } from "@/components/song/modals/RemixModal"
 import { ReplaceSectionModal } from "@/components/song/modals/ReplaceSectionModal"
 import { SampleModal } from "@/components/song/modals/SampleModal"
+import { StemsModal } from "@/components/song/modals/StemsModal"
 import { SpeedModal } from "@/components/song/modals/SpeedModal"
 import { findSongAction, type SongActionId } from "@/lib/song-actions"
 import type { Clip } from "@/lib/workspace-clips"
@@ -25,7 +26,7 @@ import type { Clip } from "@/lib/workspace-clips"
 // (crop/speed/extend/cover/remix/replace-section/sample/add-vocal/mashup).
 // `repaint` and `replace-section` are the same regenerate-a-range operation, so
 // both open the Replace Section modal. Actions whose modals ship in later
-// stories (use-inspiration, export/mastering/video, stems) keep the "not
+// stories (use-inspiration, export/mastering/video) keep the "not
 // available yet" placeholder so a menu click never dead-ends. (open-editor is a
 // navigation action now — it routes to /editor/{id} before reaching here.)
 
@@ -59,6 +60,8 @@ export function SongActionModal({ clip, action, onClose }: SongActionModalProps)
       return <AddVocalModal clip={clip} open onClose={onClose} />
     case "mashup":
       return <MashupModal clip={clip} open onClose={onClose} />
+    case "download-stems":
+      return <StemsModal clip={clip} open onClose={onClose} />
     case null:
       return null
     default:

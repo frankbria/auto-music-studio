@@ -165,6 +165,9 @@ export function useClipEdit(): UseClipEdit {
           // Poll immediately so a fast job doesn't idle through the first interval.
           void poll()
           return
+        case "done":
+          setState({ phase: "success", clipIds: result.clipIds })
+          return
         case "unauthorized":
           router.push("/login")
           return
