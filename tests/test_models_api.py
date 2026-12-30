@@ -19,8 +19,11 @@ def _async_client(app) -> httpx.AsyncClient:
 
 @pytest.fixture
 def app():
-    # No Mongo needed; minimal settings with a valid-length JWT secret.
-    settings = ApiSettings(jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx")
+    # No Mongo needed; minimal settings with a valid-length JWT secret. Not the developer's .env, and ACE Music off as
+    # in production's default, whatever the environment says, so its listing never depends on the machine.
+    settings = ApiSettings(
+        _env_file=None, jwt_secret_key="test-secret-key-at-least-32-bytes-long-xx", ace_enabled=False
+    )
     return create_app(settings)
 
 
@@ -39,13 +42,45 @@ class TestListModels:
         resp = await client.get(f"{API_V1_PREFIX}/models")
         body = resp.json()
         keys = {m["key"] for m in body["models"]}
+        # Our engine's models. ACE Music is off by default, so it is not listed.
         assert keys == set(MODELS.keys())
+
+
+class TestAceMusicListing:
+    """ACE Music (services/ace_music.py) is hidden entirely until go-live: no partner name or price while off."""
+
+    _BASE = {"jwt_secret_key": "test-secret-key-at-least-32-bytes-long-xx"}
+
+    async def _models(self, **overrides) -> list[dict]:
+        settings = ApiSettings(_env_file=None, **self._BASE, **overrides)
+        async with _async_client(create_app(settings)) as ac:
+            resp = await ac.get(f"{API_V1_PREFIX}/models")
+        assert resp.status_code == 200
+        return resp.json()["models"]
+
+    async def test_switched_off_it_is_not_listed_and_nothing_names_it(self):
+        models = await self._models(ace_enabled=False, ace_api_key="ace-test-key")
+        assert "ace-music-v1.1" not in {m["key"] for m in models}
+        assert not any("ACE Music" in m["display_name"] or m["category"] == "ACE Music" for m in models)
+        assert all(m["credits"] is None for m in models)
+
+    async def test_switched_on_without_its_key_it_is_not_listed(self):
+        models = await self._models(ace_enabled=True, ace_api_key=None)
+        assert "ace-music-v1.1" not in {m["key"] for m in models}
+
+    async def test_switched_on_it_is_listed_available_with_its_price(self):
+        models = await self._models(ace_enabled=True, ace_api_key="ace-test-key")
+        entry = next(m for m in models if m["key"] == "ace-music-v1.1")
+        assert entry["available"] is True and entry["pro_only"] is True
+        assert entry["credits"] == 3.0
 
     async def test_each_model_has_display_and_technical_metadata(self, client):
         resp = await client.get(f"{API_V1_PREFIX}/models")
         for m in resp.json()["models"]:
             for field in ("key", "display_name", "category", "description", "pro_only", "vram", "steps", "dit_size"):
                 assert field in m, f"{m['key']} missing {field}"
+            if m["key"] == "ace-music-v1.1":
+                continue
             # Technical fields mirror the constants registry exactly.
             assert m["description"] == MODELS[m["key"]]["description"]
             assert m["vram"] == MODELS[m["key"]]["vram"]
@@ -67,7 +102,8 @@ async def _availability(settings: ApiSettings) -> dict[str, bool]:
     async with _async_client(create_app(settings)) as ac:
         resp = await ac.get(f"{API_V1_PREFIX}/models")
     assert resp.status_code == 200
-    return {m["key"]: m["available"] for m in resp.json()["models"]}
+    # ACE Music's availability is its own switch (tests/test_ace_music.py), not our engine's.
+    return {m["key"]: m["available"] for m in resp.json()["models"] if m["key"] != "ace-music-v1.1"}
 
 
 class TestAvailability:
@@ -78,16 +114,20 @@ class TestAvailability:
 
     @pytest.mark.parametrize("preference", ["local_first", "local_only"])
     async def test_every_model_available_without_a_runpod_preference(self, preference):
-        settings = ApiSettings(**self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo")
+        settings = ApiSettings(
+            _env_file=None, **self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo"
+        )
         assert set((await _availability(settings)).values()) == {True}
 
     async def test_every_model_available_when_runpod_is_not_configured(self):
-        settings = ApiSettings(**self._BASE, compute_preference="remote_only", runpod_models="turbo")
+        settings = ApiSettings(_env_file=None, **self._BASE, compute_preference="remote_only", runpod_models="turbo")
         assert set((await _availability(settings)).values()) == {True}
 
     @pytest.mark.parametrize("preference", ["remote_only", "remote_first"])
     async def test_only_loaded_models_available_where_runpod_is_preferred(self, preference):
-        settings = ApiSettings(**self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo")
+        settings = ApiSettings(
+            _env_file=None, **self._BASE, **self._RUNPOD, compute_preference=preference, runpod_models="turbo"
+        )
         available = await _availability(settings)
         assert [key for key, ok in available.items() if ok] == ["turbo"]
 

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdvancedCreationForm } from "@/components/create/AdvancedCreationForm"
 import { STYLE_SUGGESTIONS } from "@/lib/profile"
@@ -9,12 +9,19 @@ vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ accessToken: "tok" }),
 }))
 
+// The selected model; an ACE Music test sets it and the next test starts from "base" again.
+let selectedModel = "base"
 vi.mock("@/contexts/model-selection-context", () => ({
   useModelSelection: () => ({
-    models: [{ key: "base", display_name: "Base" }],
-    selectedModel: "base",
+    models: [
+      { key: "base", display_name: "Base" },
+      { key: "ace-music-v1.1", display_name: "ACE Music v1.1 Preview" },
+    ],
+    selectedModel,
+    soundModel: "base",
     isLoading: false,
   }),
+  useSelectedModelCredits: () => null,
 }))
 
 // The Add Voice modal reads the musician's real library (US-25.4).
@@ -210,7 +217,9 @@ describe("AdvancedCreationForm", () => {
       "tok",
       "base"
     )
-    expect(await screen.findByText(/your 2 new clips are below/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/your 2 new clips are below/i)
+    ).toBeInTheDocument()
     expect(onGenerated).toHaveBeenCalledOnce()
   })
 
@@ -298,6 +307,101 @@ describe("AdvancedCreationForm", () => {
     await waitFor(() => expect(submitAdvancedGeneration).toHaveBeenCalled())
     expect(submitAdvancedGeneration.mock.calls[0][0]).toMatchObject({
       title: "Night Drive",
+    })
+  })
+
+  describe("with ACE Music picked", () => {
+    beforeEach(() => {
+      selectedModel = "ace-music-v1.1"
+    })
+    afterEach(() => {
+      selectedModel = "base"
+    })
+
+    it("has no Auto lyrics and asks for lyrics or Instrumental before Create", async () => {
+      const user = userEvent.setup()
+      render(<AdvancedCreationForm />)
+      expect(
+        screen.queryByRole("button", { name: /^auto$/i })
+      ).not.toBeInTheDocument()
+      await user.type(screen.getByLabelText("Styles"), "orchestral")
+      expect(createButton()).toBeDisabled()
+      expect(
+        screen.getByText(
+          "ACE Music needs lyrics for a song with vocals. Add lyrics, choose Instrumental, or choose another model to have lyrics written for you."
+        )
+      ).toBeInTheDocument()
+
+      await user.click(screen.getByRole("switch", { name: "Instrumental" }))
+      expect(createButton()).toBeEnabled()
+    })
+
+    it("hides vocal language, tempo, key, time signature and seed, and never sends them", async () => {
+      submitAdvancedGeneration.mockResolvedValue({
+        status: "accepted",
+        jobId: "job-1",
+        estimatedSeconds: 20,
+      })
+      fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["c1"] })
+      const user = userEvent.setup()
+      render(<AdvancedCreationForm />)
+      await user.click(screen.getByRole("button", { name: /more options/i }))
+      expect(screen.queryByLabelText("Vocal language")).not.toBeInTheDocument()
+      for (const label of ["BPM", "Key", "Time signature", "Seed"]) {
+        expect(screen.queryByLabelText(label)).not.toBeInTheDocument()
+      }
+      expect(screen.getByLabelText("Duration (seconds)")).toBeInTheDocument()
+
+      await user.type(screen.getByLabelText("Styles"), "orchestral")
+      await user.type(screen.getByLabelText("Lyrics"), "la la la")
+      await user.click(createButton())
+
+      await waitFor(() => expect(submitAdvancedGeneration).toHaveBeenCalled())
+      const [data, , model] = submitAdvancedGeneration.mock.calls.at(-1)!
+      expect(model).toBe("ace-music-v1.1")
+      expect(data).toMatchObject({
+        lyricsMode: "manual",
+        vocalLanguage: "",
+        bpmAuto: true,
+        bpm: "",
+        key: "",
+        timeSignature: "",
+        seedRandom: true,
+        seed: "",
+      })
+    })
+
+    it("does not send controls set before switching to ACE Music", async () => {
+      selectedModel = "base"
+      submitAdvancedGeneration.mockResolvedValue({
+        status: "accepted",
+        jobId: "job-1",
+        estimatedSeconds: 20,
+      })
+      fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["c1"] })
+      const user = userEvent.setup()
+      const view = render(<AdvancedCreationForm />)
+      await user.click(screen.getByRole("button", { name: /more options/i }))
+      await user.selectOptions(
+        screen.getByLabelText("Key"),
+        screen.getAllByRole("option", { name: /major|minor/i })[0]
+      )
+      await user.selectOptions(
+        screen.getByLabelText("Vocal language"),
+        screen.getAllByRole("option")[1]
+      )
+
+      selectedModel = "ace-music-v1.1"
+      view.rerender(<AdvancedCreationForm />)
+      await user.type(screen.getByLabelText("Styles"), "orchestral")
+      await user.click(screen.getByRole("switch", { name: "Instrumental" }))
+      await user.click(createButton())
+
+      await waitFor(() => expect(submitAdvancedGeneration).toHaveBeenCalled())
+      expect(submitAdvancedGeneration.mock.calls.at(-1)![0]).toMatchObject({
+        key: "",
+        vocalLanguage: "",
+      })
     })
   })
 })

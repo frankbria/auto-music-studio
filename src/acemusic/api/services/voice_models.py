@@ -10,16 +10,18 @@ already passed, so a bad upload never costs credits.
 """
 
 import asyncio
+import hashlib
 import io
 import logging
 import math
 from dataclasses import dataclass
 
 from beanie import PydanticObjectId
+from beanie.operators import In
 
 from acemusic.storage import StorageBackend, get_storage_backend
 
-from ..models import Job, NotificationEvent, VoiceModel, VoiceModelStatus
+from ..models import Clip, Job, NotificationEvent, VoiceModel, VoiceModelStatus
 from ..models.common import utcnow
 from ..models.voice_model import (
     MAX_REFERENCE_BYTES,
@@ -28,7 +30,7 @@ from ..models.voice_model import (
     MIN_REFERENCE_SECONDS,
     MIN_SAMPLE_RATE_HZ,
 )
-from . import credits as credits_service, screening
+from . import ace_music, credits as credits_service, screening
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +196,14 @@ async def validate_references(files: list[tuple[str, bytes]]) -> list[ReferenceA
     return list(references)
 
 
+async def refuse_ace_music_songs(files: list[tuple[str, bytes]]) -> None:
+    """Refuse, before the charge, an upload that is an exact copy of a song made with ACE Music, whose songs may not be
+    used to train a model. A re-encoded or edited copy isn't recognised; the Terms bind the user for those."""
+    hashes = [hashlib.sha256(data).hexdigest() for _, data in files]
+    if await Clip.find(In(Clip.content_sha256, hashes)).count():
+        raise VoiceModelError(ace_music.VOICE_TRAINING_DETAIL)
+
+
 async def create_training_job(
     user_id: str,
     name: str,
@@ -212,6 +222,7 @@ async def create_training_job(
         raise VoiceModelError("Give the voice model a name.")
 
     references = await validate_references(files)
+    await refuse_ace_music_songs(files)
     moderation_flags = await screening.enforce(name, description, saving=True)
 
     uid = PydanticObjectId(user_id)

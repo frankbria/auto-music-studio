@@ -14,6 +14,7 @@ from acemusic.storage import get_storage_backend
 
 from ..models import Job, JobStatus
 from .jobs import create_job
+from .routing import ComputeTarget
 
 STEMS_JOB_TYPE = "stems"
 MIDI_JOB_TYPE = "midi"
@@ -40,8 +41,8 @@ async def resolve_midi_urls(midi_paths: dict[str, str]) -> dict[str, str]:
     return urls
 
 
-async def _find_active_job(job_type: str, clip_id: PydanticObjectId) -> Job | None:
-    """An already-queued/processing job of this type for this clip, if any."""
+async def find_active_job(job_type: str, clip_id: PydanticObjectId) -> Job | None:
+    """An already-queued/processing job of this type for this clip, if any (stems, MIDI or a DAW pack)."""
     return await Job.find_one(
         {
             "job_type": job_type,
@@ -57,6 +58,7 @@ async def create_extraction_job(
     workspace_id: PydanticObjectId,
     job_type: str,
     clip_id: PydanticObjectId,
+    compute_target: ComputeTarget | None = None,
 ) -> Job:
     """Persist a queued extraction job and dispatch it.
 
@@ -69,10 +71,13 @@ async def create_extraction_job(
     already queued or processing, that job is returned instead of enqueuing a
     competitor — two concurrent workers would otherwise race (the second's
     stale-stem cleanup could delete the first's just-stored results).
+
+    ``compute_target`` is ``REMOTE`` when the job runs on the RunPod worker (its switch is on), else ``None``: this
+    host runs it.
     """
     if job_type not in EXTRACTION_JOB_TYPES:
         raise ValueError(f"Unknown extraction job type: {job_type!r}")
-    active = await _find_active_job(job_type, clip_id)
+    active = await find_active_job(job_type, clip_id)
     if active is not None:
         return active
     return await create_job(
@@ -80,4 +85,5 @@ async def create_extraction_job(
         workspace_id=workspace_id,
         job_type=job_type,
         params={"clip_id": str(clip_id)},
+        compute_target=compute_target,
     )

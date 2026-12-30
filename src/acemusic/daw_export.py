@@ -7,6 +7,7 @@ import into a digital audio workstation:
       audio/full_mix.wav
       audio/vocals.wav  audio/drums.wav  audio/bass.wav  audio/other.wav
       midi/melody.mid   midi/chords.mid  midi/drums.mid   midi/bass.mid
+      midi/tempo.mid    (the tempo and 4/4, for a DAW to take its tempo from)
       project.json
       artwork.jpg
 
@@ -25,6 +26,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
+
+import mido
 
 from acemusic.audio import export_audio
 from acemusic.db import create_clip, list_clips
@@ -266,6 +269,27 @@ def _resolve_midi(
     return {label: Path(p) for label, p in midi_paths.items()}
 
 
+DEFAULT_TEMPO_BPM = 120.0
+
+
+def write_tempo_map(path: Path, bpm: Optional[float]) -> Path:
+    """Write ``tempo.mid``: a type 1 MIDI file holding only the song's tempo and a 4/4 time signature.
+
+    The most portable way to carry a tempo into a DAW: Ableton, among others, offers to take the tempo and meter from
+    an imported MIDI file. 4/4 matches the bundle's MIDI parts; clips don't record their meter yet.
+    """
+    tempo = float(bpm) if bpm else DEFAULT_TEMPO_BPM
+    mid = mido.MidiFile(type=1, ticks_per_beat=480)
+    track = mido.MidiTrack()
+    track.append(mido.MetaMessage("track_name", name="tempo", time=0))
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(tempo), time=0))
+    track.append(mido.MetaMessage("time_signature", numerator=4, denominator=4, time=0))
+    track.append(mido.MetaMessage("end_of_track", time=0))
+    mid.tracks.append(track)
+    mid.save(str(path))
+    return path
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -421,6 +445,7 @@ def assemble_daw_bundle(
         for label in MIDI_OUTPUT_LABELS:
             shutil.copyfile(midi_paths[label], midi_dir / f"{label}.mid")
             midi_refs.append(MidiReference(name=label, file=f"midi/{label}.mid", channel=CHANNEL_MAP[label]))
+        write_tempo_map(midi_dir / "tempo.mid", clip.bpm)
 
         metadata = ProjectMetadata(
             project_name=slug,

@@ -15,6 +15,8 @@ on:
       - "docker/**"
       - ".github/workflows/worker-image.yml"
       - "scripts/worker_audio_formats.py"
+      - "scripts/worker_extract_check.py"
+      - "scripts/free-runner-disk.sh"
 
 permissions:
   contents: read
@@ -27,19 +29,21 @@ jobs:
   build:
     name: build worker image
     runs-on: ubuntu-latest
-    # The CUDA base and ACE-Step's dependencies are large; a cold build takes a while.
-    timeout-minutes: 45
+    # The CUDA base, ACE-Step's dependencies and about 10 GB of model weights; a cold build takes a while.
+    timeout-minutes: 90
     steps:
-      # The image is several GB and is loaded into the local daemon for the checks
-      # below, which the runner's free disk can't hold alongside its preinstalled SDKs.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The image is about 18 GB with the weights built in (29 Dec 2026); the script frees space and puts Docker where
+      # the runner has the most room (see the script).
+      - name: Make room for an 18 GB image
+        run: bash scripts/free-runner-disk.sh
+
+      # Built by Docker itself (the "docker" driver) rather than a separate BuildKit container, so the image is built
+      # straight into Docker for the checks below: a builder container would hold a second 20 GB copy to load from.
       - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+        with:
+          driver: docker
 
       - name: Build the worker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -48,8 +52,39 @@ jobs:
           push: false
           load: true
           tags: ace-step-worker:ci
-          # Reads the cache "Docker Publish" fills on main; a PR doesn't write to it.
-          cache-from: type=gha
+          # Reads the registry cache "Docker Publish" fills on main (GitHub's cache holds 10 GB, less than the
+          # weights); a PR doesn't write to it. Without it the build fetches everything again, slower but the same.
+          cache-from: type=registry,ref=docker.io/frankbria18/ace-step:buildcache
+
+      - name: Image size and the weight layers
+        run: |
+          size=$(docker image inspect -f '{{.Size}}' ace-step-worker:ci)
+          {
+            echo "### Worker image"
+            echo "Uncompressed size: $((size / 1000000)) MB"
+            echo '```'
+            docker history --format '{{.Size}}	{{.CreatedBy}}' ace-step-worker:ci | cut -c1-160
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h / /mnt
+
+      # Every model file, at the size the pinned manifest lists. No GPU, nothing downloaded.
+      - name: The model weights are in the image
+        run: docker run --rm --entrypoint python ace-step-worker:ci /app/models/fetch_weights.py check /app/models/checkpoints
+
+      # The handler's own start-up path with no volume attached, as on the endpoint: it must find every file the
+      # server loads (turbo DiT and the 1.7B language model) in the image, and link ACE-Step's checkpoints folder there.
+      - name: The handler finds the baked weights without a volume
+        run: >-
+          docker run --rm --entrypoint python
+          -e ACESTEP_CONFIG_PATH=acestep-v15-turbo -e ACESTEP_LM_MODEL_PATH=acestep-5Hz-lm-1.7B
+          ace-step-worker:ci -c "import os, sys; sys.path.insert(0, '/app'); import handler;
+          assert not os.path.exists(handler.SERVERLESS_VOLUME_ROOT);
+          handler.require_model_volume(os.environ);
+          cache = handler.resolve_model_cache(os.environ); assert cache == '/app/models/.cache', cache;
+          ckpt = handler.link_checkpoints(cache); handler.require_model_weights(ckpt, os.environ);
+          assert os.path.realpath(handler.CHECKPOINTS_DIR) == '/app/models/checkpoints';
+          print('handler finds the baked weights at', ckpt)"
 
       - name: uv is on PATH
         run: docker run --rm --entrypoint uv ace-step-worker:ci --version
@@ -69,3 +104,18 @@ jobs:
         run: >-
           docker run --rm -v "$PWD/scripts:/checks:ro" --entrypoint /app/ACE-Step-1.5/.venv/bin/python
           ace-step-worker:ci /checks/worker_audio_formats.py
+
+      # Stems and MIDI share the system Python with the handler, on the base image's CUDA torch: the install must not
+      # have swapped torch for another build.
+      - name: Stems and MIDI packages sit on the base image's CUDA torch
+        run: >-
+          docker run --rm --entrypoint python ace-step-worker:ci
+          -c "import torch, demucs.pretrained, basic_pitch.inference, soundfile, librosa, mido; assert torch.version.cuda, 'torch lost its CUDA build'; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
+
+      # A few seconds of made-up music on CPU, run through the handler's own _run_extract with the Python and program
+      # it is set to use (as a job would): four stems at 48 kHz 24-bit of one length, and MIDI files both from those
+      # stems and from the song alone. `python` here is the one the serverless worker runs handler.py with.
+      - name: Stems and MIDI run through the handler
+        run: >-
+          docker run --rm -v "$PWD/scripts:/checks:ro" --entrypoint python
+          ace-step-worker:ci /checks/worker_extract_check.py

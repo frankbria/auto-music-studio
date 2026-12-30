@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { SimpleCreationForm } from "@/components/create/SimpleCreationForm"
 
@@ -29,12 +29,19 @@ vi.mock("@/hooks/use-voice-models", () => ({
   }),
 }))
 
+// The selected model; an ACE Music test sets it and the next test starts from "base" again.
+let selectedModel = "base"
 vi.mock("@/contexts/model-selection-context", () => ({
   useModelSelection: () => ({
-    models: [{ key: "base", display_name: "Base" }],
-    selectedModel: "base",
+    models: [
+      { key: "base", display_name: "Base" },
+      { key: "ace-music-v1.1", display_name: "ACE Music v1.1 Preview" },
+    ],
+    selectedModel,
+    soundModel: "base",
     isLoading: false,
   }),
+  useSelectedModelCredits: () => null,
 }))
 
 const submitGeneration = vi.fn()
@@ -327,5 +334,54 @@ describe("SimpleCreationForm", () => {
 
     await waitFor(() => expect(submitGeneration).toHaveBeenCalled())
     expect(submitGeneration.mock.calls[0][0].voiceModelId).toBeUndefined()
+  })
+
+  describe("with ACE Music picked (it writes no lyrics)", () => {
+    beforeEach(() => {
+      selectedModel = "ace-music-v1.1"
+    })
+    afterEach(() => {
+      selectedModel = "base"
+    })
+
+    it("opens the lyrics field and asks for lyrics or Instrumental before Create", async () => {
+      const user = userEvent.setup()
+      render(<SimpleCreationForm />)
+      expect(screen.getByLabelText("Lyrics")).toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: /^lyrics$/i })
+      ).not.toBeInTheDocument()
+
+      await user.type(
+        screen.getByLabelText("Song description"),
+        "a calm piano piece"
+      )
+      expect(createButton()).toBeDisabled()
+      expect(
+        screen.getByText(
+          "ACE Music needs lyrics for a song with vocals. Add lyrics, choose Instrumental, or choose another model to have lyrics written for you."
+        )
+      ).toBeInTheDocument()
+      expect(createButton()).toHaveAttribute(
+        "aria-describedby",
+        "song-lyrics-needed"
+      )
+
+      await user.type(screen.getByLabelText("Lyrics"), "la la la")
+      expect(createButton()).toBeEnabled()
+      expect(screen.queryByText(/needs lyrics/)).not.toBeInTheDocument()
+    })
+
+    it("creates an instrumental without lyrics", async () => {
+      const user = userEvent.setup()
+      render(<SimpleCreationForm />)
+      await user.type(
+        screen.getByLabelText("Song description"),
+        "a calm piano piece"
+      )
+      await user.click(screen.getByRole("switch", { name: "Instrumental" }))
+      expect(createButton()).toBeEnabled()
+      expect(screen.queryByText(/needs lyrics/)).not.toBeInTheDocument()
+    })
   })
 })

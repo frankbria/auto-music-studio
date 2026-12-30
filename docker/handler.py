@@ -47,8 +47,10 @@ import logging
 import math
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -90,6 +92,20 @@ SERVERLESS_VOLUME_ROOT = "/runpod-volume"
 _VOLUME_CACHE_SUBDIR = "models/.cache"
 # Kept for callers and docs that predate the pod/serverless split.
 MODEL_CACHE = POD_MODEL_CACHE
+
+# The image builds the weights in (29 Dec 2026): ``ACESTEP_BAKED_MODELS`` (the image sets ``/app/models``) holds
+# ``checkpoints`` with every model file, checked at build time. While it is set the serverless worker uses only
+# those: HF_HOME becomes ``<baked>/.cache``, so ACE-Step's checkpoints folder links to ``<baked>/checkpoints``, no
+# network volume is needed, and one that is attached anyway is ignored. Missing files there fail the job; nothing is
+# ever downloaded. Set it to empty in the endpoint's settings to go back to the volume (the rollback, with the volume
+# reattached).
+BAKED_MODELS_ENV = "ACESTEP_BAKED_MODELS"
+
+
+def baked_models(env) -> str | None:
+    """The folder of weights built into the image, or None when the worker should use a network volume."""
+    return (env.get(BAKED_MODELS_ENV) or "").strip() or None
+
 
 # ACE-Step keeps its model files in ``<project>/checkpoints`` and has no setting to move them
 # (``acestep/api/startup_model_init.py``); HF_HOME doesn't cover them. So that folder is linked to
@@ -163,6 +179,13 @@ def resolve_model_cache(env: dict[str, str]) -> str:
     exactly ``/workspace/models/.cache`` is treated as unset: on a serverless worker it
     is replaced by the ``/runpod-volume`` cache.
     """
+    baked = baked_models(env)
+    if baked:
+        if os.path.isdir(SERVERLESS_VOLUME_ROOT):
+            logger.info(
+                "Using the weights built into the image at %s; ignoring the volume at %s", baked, SERVERLESS_VOLUME_ROOT
+            )
+        return os.path.join(baked, ".cache")
     preset = env.get("HF_HOME")
     if preset and preset != POD_MODEL_CACHE:
         return preset
@@ -245,8 +268,10 @@ def require_model_volume(env) -> None:
     Without the volume, ``resolve_model_cache`` falls back to ``/workspace``, which on a serverless worker is container
     disk, so ACE-Step would download several GB again on every cold start, billed each time. An ``HF_HOME`` set to
     anything but the image default is an explicit choice and is trusted. This runs only in the serverless handler; a
-    pod runs the plain server and never comes here.
+    pod runs the plain server and never comes here. With the weights built into the image there's nothing to keep.
     """
+    if baked_models(env):
+        return
     preset = env.get("HF_HOME")
     if preset and preset != POD_MODEL_CACHE:
         return
@@ -335,6 +360,11 @@ def require_model_weights(checkpoints: str, env) -> None:
             "or set ACESTEP_INIT_LLM=false to run without one"
         )
     missing = [name for name in required_weight_files(env) if not _weights_present(checkpoints, name)]
+    if missing and baked_models(env):
+        raise HandlerError(
+            f"model weights missing from the image at {checkpoints}: {', '.join(missing)}; this image was built "
+            "without them (check docker/weights-manifest.json covers the models the endpoint is set to load)"
+        )
     if missing:
         raise HandlerError(
             f"model weights missing on the volume: {', '.join(missing)}; run scripts/runpod-setup.py to download them"
@@ -413,6 +443,10 @@ def _server_env() -> dict[str, str]:
     # Point HF_HOME at the volume cache for this run mode (pod vs serverless) so
     # weights come from the mount, not the image; an explicit override still wins.
     env["HF_HOME"] = resolve_model_cache(env)
+    if baked_models(env):
+        # Everything the server loads is in the image, checked before it starts: anything it would still fetch from
+        # Hugging Face must fail loudly instead of downloading at every cold start.
+        env["HF_HUB_OFFLINE"] = "1"
     # Load every model before the server listens. ACE-Step's default loads them on the first request instead,
     # inside its event loop, so the server stops answering for the whole load and the handler's polls time out
     # (25 Dec: a first song failed after 33 s). Loading first also makes the health check below mean "ready".
@@ -434,6 +468,68 @@ def _stop_api_server() -> None:
         process.wait(timeout=10)
 
 
+#: The ACE-Step server's own output never reaches the worker's log: it goes to a file in the container's temp folder.
+#: ACE-Step logs every song's caption and lyrics at INFO (acestep/inference.py, ``generate_music``), and a worker's
+#: log (RunPod's, Modal's) outlives the job and is read outside it. ``ACESTEP_SERVER_OUTPUT`` may name another file,
+#: but only inside the temp folder, which the container alone holds: anything else (a network volume at
+#: /runpod-volume or /workspace, which outlives the worker) is ignored for the default.
+SERVER_OUTPUT_ENV = "ACESTEP_SERVER_OUTPUT"
+DEFAULT_SERVER_OUTPUT = os.path.join(tempfile.gettempdir(), "acestep-server.log")
+SERVER_COMMAND = ["uv", "run", "acestep-api"]
+
+
+def server_output_path(env) -> str:
+    """Where the server's output goes: ``ACESTEP_SERVER_OUTPUT`` if it is an absolute path inside the temp folder
+    (links resolved), else the default."""
+    asked = (env.get(SERVER_OUTPUT_ENV) or "").strip()
+    if not asked:
+        return DEFAULT_SERVER_OUTPUT
+    temp = os.path.realpath(tempfile.gettempdir())
+    path = os.path.realpath(asked)
+    if not os.path.isabs(asked) or os.path.commonpath([temp, path]) != temp or path == temp:
+        logger.warning("Ignoring %s=%s: the server's output stays in %s", SERVER_OUTPUT_ENV, asked, temp)
+        return DEFAULT_SERVER_OUTPUT
+    return path
+
+
+#: How much of the server's output a failed start shows on stderr.
+_START_FAILURE_TAIL_LINES = 40
+_START_FAILURE_TAIL_BYTES = 8000
+
+
+def _start_server_process(env: dict[str, str]) -> subprocess.Popen:
+    """``uv run acestep-api``, its output (stdout and stderr) to :func:`server_output_path`.
+
+    The file starts empty with each server, so until the server has answered its start-up check it holds nothing but
+    that server's start-up: no request has been sent to it yet.
+    """
+    with open(server_output_path(os.environ), "wb") as output:  # the server keeps its own copy of the handle
+        return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env, stdout=output, stderr=subprocess.STDOUT)
+
+
+def _print_start_failure_tail() -> None:
+    """Show why a server just started failed its start-up check: the tail of its output, on stderr.
+
+    Called only for a server started by the same call, before any request was sent to it, so the output holds
+    start-up messages and no user's prompt or lyrics (see :func:`_start_server_process`).
+    """
+    path = server_output_path(os.environ)
+    try:
+        with open(path, "rb") as output:
+            output.seek(0, os.SEEK_END)
+            output.seek(max(0, output.tell() - _START_FAILURE_TAIL_BYTES))
+            text = output.read().decode("utf-8", "replace")
+    except OSError as exc:
+        sys.stderr.write(f"ACE-Step server output unreadable at {path}: {type(exc).__name__}\n")
+        return
+    lines = text.splitlines()[-_START_FAILURE_TAIL_LINES:]
+    sys.stderr.write(
+        f"ACE-Step server failed its start-up check; the last {len(lines)} lines of {path}:\n"
+        + "".join(f"  {line}\n" for line in lines)
+    )
+    sys.stderr.flush()
+
+
 def start_api_server() -> bool:
     """Start the ACE-Step API server subprocess if needed and wait until it is healthy.
 
@@ -450,7 +546,8 @@ def start_api_server() -> bool:
     """
     global api_process
     env = _server_env()
-    if api_process is None or api_process.poll() is not None:
+    started_now = api_process is None or api_process.poll() is not None
+    if started_now:
         checkpoints = link_checkpoints(env["HF_HOME"])
         require_model_weights(checkpoints, env)
         logger.info(
@@ -459,12 +556,24 @@ def start_api_server() -> bool:
             checkpoints,
             "set" if "ACESTEP_API_KEY" in env else "not set",
         )
-        api_process = subprocess.Popen(
-            ["uv", "run", "acestep-api"],
-            cwd=APP_DIR,
-            env=env,
-        )
+        api_process = _start_server_process(env)
 
+    try:
+        healthy = _wait_until_healthy(env)
+    except HandlerError:
+        if started_now:
+            _print_start_failure_tail()
+        raise
+    if not healthy and started_now:
+        _print_start_failure_tail()
+    return healthy
+
+
+def _wait_until_healthy(env: dict[str, str]) -> bool:
+    """Poll the server until it answers with its models loaded (True), or the start-up budget runs out (False).
+
+    Raises :class:`HandlerError` at once for what waiting can't fix: a refused key, an exited process, missing models.
+    """
     # Bounded by wall time as well as by attempts: each probe can take up to its own 2 s timeout on top of the pause.
     deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
     for _ in range(_HEALTH_ATTEMPTS):
@@ -488,7 +597,10 @@ def start_api_server() -> bool:
             pass
         exit_code = api_process.poll()
         if exit_code is not None:
-            raise HandlerError(f"ACE-Step API server failed to start: the server process exited with code {exit_code}")
+            raise HandlerError(
+                f"ACE-Step API server failed to start: the server process exited with code {exit_code}"
+                f" (its output is in {server_output_path(os.environ)} on the worker)"
+            )
         if time.monotonic() >= deadline:
             break
         time.sleep(_HEALTH_INTERVAL)
@@ -501,7 +613,60 @@ def handler(event: dict) -> dict:
     Returns the platform-facing output shape:
         {"status": "completed", "audio_urls": [...]}                  on success
         {"status": "failed", "error": "...", "audio_urls": []}        on any failure
+
+    A stems or MIDI job (``"worker_task": "stems" | "midi"``) runs :func:`run_extraction` instead and never starts
+    the ACE-Step server.
     """
+    try:
+        out = _handle(event)
+    except Exception as exc:  # noqa: BLE001 - else RunPod's SDK logs the exception's text and traceback on its log
+        out = _failure(f"Worker error ({type(exc).__name__}): {exc}")
+    if out.get("status") == "failed":
+        # One line on the worker's own log per failed job: our job id and a fixed reason. That log is RunPod's or
+        # Modal's, so it never carries the engine's own error text, which a future engine could fill with a lyric.
+        # The full text goes back to our API (Job.error_detail) and stays in the engine's file (server_output_path).
+        logger.error("Job %s failed on the worker: %s", (event or {}).get("id"), log_reason(out.get("error")))
+    return out
+
+
+# The fixed reasons the worker's log may show, by the start of the failure text this module writes. Anything else,
+# above all an engine's own error, is "engine error" (or "out of GPU memory" when it says so).
+_LOG_REASONS = (
+    (("ACE-Step API server failed to start", "ACESTEP_API_KEY"), "start-up"),
+    (("ACE-Step generation timed out",), "timeout"),
+    (("ACE-Step finished without an audio file",), "no audio"),
+    (
+        (
+            "Failed to deliver",
+            "Serverless audio delivery requires",
+            "ACEMUSIC_S3_BUCKET is set",
+            "Stems and MIDI need ACEMUSIC_S3_BUCKET",
+        ),
+        "delivery",
+    ),
+    (("The source audio", "Couldn't download the source audio"), "source audio download"),
+    (("Worker error (",), "worker error"),
+    (("Unknown worker task", "bpm must", "stem_urls must", "A stems job needs", "A midi job needs"), "bad request"),
+)
+_OUT_OF_MEMORY = re.compile(r"\bOOM\b|out of memory", re.IGNORECASE)
+
+
+def log_reason(error: object) -> str:
+    """The fixed reason the worker's log shows for a failure: never any of the failure's own text."""
+    text = str(error or "")
+    for prefixes, reason in _LOG_REASONS:
+        if text.startswith(prefixes):
+            return reason
+    if _OUT_OF_MEMORY.search(text):
+        return "out of GPU memory"
+    return "engine error"
+
+
+def _handle(event: dict) -> dict:
+    """:func:`handler`'s work: an extraction job, or a song or edit through the ACE-Step server."""
+    input_data = (event or {}).get("input") or {}
+    if "worker_task" in input_data:
+        return run_extraction(input_data, (event or {}).get("id"))
     try:
         require_model_volume(os.environ)
         started = start_api_server()
@@ -515,7 +680,6 @@ def handler(event: dict) -> dict:
     if not started:
         return _failure("ACE-Step API server failed to start")
 
-    input_data = (event or {}).get("input") or {}
     source_dir = None
     try:
         input_data, source_dir = _fetch_source_audio(input_data)
@@ -593,6 +757,140 @@ def _download_source(url: str, folder: str, field: str) -> str:
     if size == 0:
         raise HandlerError(f"The source audio ({field}) was empty")
     return path
+
+
+# Stems and MIDI run ``extract.py`` (beside this file) as a separate program, with this same Python: the image
+# installs demucs and basic-pitch into it. A separate program frees the GPU when each job ends.
+EXTRACT_PYTHON = os.getenv("ACEMUSIC_EXTRACT_PYTHON") or sys.executable
+EXTRACT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract.py")
+EXTRACTION_TASKS = ("stems", "midi")
+STEM_LABELS = ("drums", "bass", "other", "vocals")
+_EXTRACT_OUTPUTS = {"stems": STEM_LABELS, "midi": ("melody", "chords", "drums", "bass")}
+# Separation of a long song on a cold worker, plus MIDI after it, stays well inside this.
+_EXTRACT_TIMEOUT = 900.0
+_EXTRACT_ERROR_CHARS = 300
+
+
+def run_extraction(input_data: dict, job_id: object) -> dict:
+    """Run a stems or MIDI job and return presigned links to its files.
+
+    Input: ``worker_task`` ("stems" or "midi"), ``src_audio_url`` (the song, staged by the platform), and for MIDI
+    an optional ``bpm`` and ``stem_urls`` ({drums, bass, other, vocals}: stems already made for the song, so it
+    isn't separated again).
+
+    Output: ``{"status": "completed", "files": {label: link}, "audio_urls": [links]}``, or the usual failure. A MIDI
+    job that separates first keeps none of those stems: only the MIDI files come back.
+    """
+    task = input_data.get("worker_task")
+    if task not in EXTRACTION_TASKS:
+        return _failure(f"Unknown worker task: {str(task)[:40]!r}")
+    folder = tempfile.mkdtemp(prefix=f"{task}-")
+    try:
+        args = _extraction_args(task, input_data, folder)
+        files = _run_extract(task, args, os.path.join(folder, "out"))
+        links = _deliver_files(files, _job_key(job_id))
+        return {"status": "completed", "files": links, "audio_urls": list(links.values())}
+    except HandlerError as exc:
+        return _failure(str(exc))
+    except OSError as exc:
+        logger.exception("%s job failed on the worker's disk", task)
+        return _failure(f"{task.capitalize()} failed on the worker's disk: {type(exc).__name__}")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _extraction_args(task: str, input_data: dict, folder: str) -> list[str]:
+    url = input_data.get("src_audio_url")
+    if not url:
+        raise HandlerError(f"A {task} job needs src_audio_url")
+    source = _download_source(str(url), folder, "src_audio_url")
+    args = [EXTRACT_PYTHON, EXTRACT_SCRIPT, task, "--source", source, "--out", os.path.join(folder, "out")]
+    if task != "midi":
+        return args
+    bpm = input_data.get("bpm")
+    if bpm is not None:
+        try:
+            bpm = float(bpm)
+        except (TypeError, ValueError):
+            raise HandlerError("bpm must be a number") from None
+        if not math.isfinite(bpm):
+            raise HandlerError("bpm must be a number")
+        args += ["--bpm", str(bpm)]
+    stem_urls = input_data.get("stem_urls")
+    if stem_urls:
+        if not isinstance(stem_urls, dict) or set(stem_urls) != set(STEM_LABELS):
+            raise HandlerError(f"stem_urls must name exactly: {', '.join(STEM_LABELS)}")
+        stems_dir = os.path.join(folder, "stems")
+        os.mkdir(stems_dir)
+        for label in STEM_LABELS:
+            downloaded = _download_source(str(stem_urls[label]), folder, f"stem_{label}_url")
+            os.replace(downloaded, os.path.join(stems_dir, f"{label}.wav"))
+        args += ["--stems-dir", stems_dir]
+    return args
+
+
+def _run_extract(task: str, args: list[str], out_dir: str) -> dict[str, str]:
+    """Run extract.py; return label -> file path, each checked to be one of the task's files inside ``out_dir``."""
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=_EXTRACT_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise HandlerError(f"{task.capitalize()} took longer than {int(_EXTRACT_TIMEOUT)} s and was stopped") from None
+    except OSError as exc:
+        raise HandlerError(f"Couldn't start the {task} program: {exc}") from None
+    if done.returncode != 0:
+        lines = [line for line in (done.stderr or "").splitlines() if line.strip()]
+        reason = lines[-1][:_EXTRACT_ERROR_CHARS] if lines else f"exit code {done.returncode}"
+        logger.error("%s failed:\n%s", task, done.stderr)
+        raise HandlerError(f"{task.capitalize()} failed: {reason}")
+    try:
+        files = json.loads((done.stdout or "").strip().splitlines()[-1])["files"]
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise HandlerError(f"The {task} program gave no file list") from None
+    out_root = os.path.realpath(out_dir)
+    checked: dict[str, str] = {}
+    for label in _EXTRACT_OUTPUTS[task]:
+        path = files.get(label) if isinstance(files, dict) else None
+        if path is None:
+            continue
+        real = os.path.realpath(str(path))
+        if os.path.dirname(real) != out_root or not os.path.isfile(real):
+            raise HandlerError(f"The {task} program named a file outside its output folder")
+        checked[label] = real
+    if not checked:
+        raise HandlerError(f"The {task} program produced no files")
+    if task == "stems" and set(checked) != set(STEM_LABELS):
+        raise HandlerError(f"Separation produced only: {', '.join(checked)}")
+    return checked
+
+
+def _job_key(job_id: object) -> str:
+    """A storage-safe folder name for the job's files: RunPod's job id when it is plain, else a fresh one."""
+    text = str(job_id or "")
+    if text and len(text) <= 100 and all(ch.isalnum() or ch in "-_" for ch in text):
+        return text
+    return os.urandom(12).hex()
+
+
+def _deliver_files(files: dict[str, str], job_key: str) -> dict[str, str]:
+    """Upload each file to the staging bucket and return label -> presigned link (the bucket is required)."""
+    if not os.getenv("ACEMUSIC_S3_BUCKET"):
+        raise HandlerError("Stems and MIDI need ACEMUSIC_S3_BUCKET set on the worker to return their files")
+    if boto3 is None:
+        raise HandlerError("ACEMUSIC_S3_BUCKET is set but boto3 is not installed")
+    links: dict[str, str] = {}
+    try:
+        client, bucket, prefix, expiry = _s3_target()
+        for label, path in files.items():
+            ext = os.path.splitext(path)[1]
+            key = "/".join(part for part in (prefix, "runpod", job_key, f"{label}{ext}") if part)
+            with open(path, "rb") as body:
+                client.put_object(Bucket=bucket, Key=key, Body=body, ContentType=_content_type(ext))
+            links[label] = client.generate_presigned_url(
+                "get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=expiry
+            )
+    except Exception as exc:  # noqa: BLE001 - any upload failure means undeliverable files
+        raise HandlerError(f"Failed to deliver the files to S3: {type(exc).__name__}") from exc
+    return links
 
 
 # create_sample runs ACE-Step's language model in the request, so it answers only when the
@@ -715,7 +1013,7 @@ def _poll_until_complete(task_id: str) -> dict:
                 # so a finished task with no file is a failed song, not a finished one.
                 return _failure(
                     "ACE-Step finished without an audio file: saving the audio failed "
-                    "(see 'Failed to save audio file' in the worker log)"
+                    f"(see 'Failed to save audio file' in {server_output_path(os.environ)} on the worker)"
                 )
             urls = _deliver_audio(clip_urls, task_id)
             return {"status": "completed", "audio_urls": urls}
@@ -767,15 +1065,8 @@ def _deliver_audio(urls: list[str], task_id: str) -> list[str]:
         return urls
     if boto3 is None:
         raise HandlerError("ACEMUSIC_S3_BUCKET is set but boto3 is not installed")
-
-    prefix = (os.getenv("ACEMUSIC_S3_PREFIX") or "").strip("/")
-    expiry = _s3_url_expiry()
     try:
-        client = boto3.client(
-            "s3",
-            region_name=os.getenv("ACEMUSIC_S3_REGION") or None,
-            endpoint_url=os.getenv("ACEMUSIC_S3_ENDPOINT_URL") or None,
-        )
+        client, bucket, prefix, expiry = _s3_target()
         delivered: list[str] = []
         for index, url in enumerate(urls):
             ext = _audio_ext(url)
@@ -795,6 +1086,19 @@ def _deliver_audio(urls: list[str], task_id: str) -> list[str]:
         return delivered
     except Exception as exc:  # noqa: BLE001 - any download/upload failure means undeliverable audio
         raise HandlerError(f"Failed to deliver audio to S3: {exc}") from exc
+
+
+def _s3_target():
+    """The staging bucket's client, bucket name, key prefix and link lifetime, from the ``ACEMUSIC_S3_*`` settings."""
+    if boto3 is None:
+        raise HandlerError("ACEMUSIC_S3_BUCKET is set but boto3 is not installed")
+    client = boto3.client(
+        "s3",
+        region_name=os.getenv("ACEMUSIC_S3_REGION") or None,
+        endpoint_url=os.getenv("ACEMUSIC_S3_ENDPOINT_URL") or None,
+    )
+    prefix = (os.getenv("ACEMUSIC_S3_PREFIX") or "").strip("/")
+    return client, os.environ["ACEMUSIC_S3_BUCKET"], prefix, _s3_url_expiry()
 
 
 def _download_clip(url: str) -> bytes:
@@ -833,6 +1137,9 @@ def _audio_ext(url: str) -> str:
 
 def _content_type(ext: str) -> str:
     """MIME type for an audio extension, defaulting to a generic binary type."""
+    if ext.lower() in (".mid", ".midi"):
+        # The system's type table varies (some name it audio/sp-midi); MIDI files are audio/midi.
+        return "audio/midi"
     return mimetypes.guess_type(f"clip{ext}")[0] or "application/octet-stream"
 
 
@@ -855,7 +1162,14 @@ def _failure(message: str) -> dict:
     return {"status": "failed", "error": message, "audio_urls": []}
 
 
+def quiet_runpod_logs(env) -> None:
+    """Keep RunPod's SDK at INFO unless the endpoint asks for more: at its default, DEBUG, it logs every handler
+    output, a failure's full text included, on RunPod's log. Read once, when ``runpod`` is imported."""
+    env.setdefault("RUNPOD_LOG_LEVEL", "INFO")
+
+
 if __name__ == "__main__":  # pragma: no cover - exercised only inside the container
+    quiet_runpod_logs(os.environ)
     import runpod
 
     runpod.serverless.start({"handler": handler})

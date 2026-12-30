@@ -25,6 +25,8 @@ from pydantic import BaseModel
 from acemusic.constants import MODELS
 
 from ..auth.dependencies import get_settings
+from ..services import ace_music, credits as credits_service
+from ..services.tiers import Capability
 from ..settings import ApiSettings
 
 router = APIRouter(prefix="/models", tags=["models"])
@@ -51,6 +53,10 @@ class ModelInfo(BaseModel):
     category: str
     description: str
     pro_only: bool
+    #: The plan capability a locked model needs, so the upgrade prompt names the right thing.
+    capability: str | None = None
+    #: What one request costs, when the model has its own price (ACE Music); None means the standard song price.
+    credits: float | None = None
     available: bool = True
     vram: str
     steps: str
@@ -79,11 +85,26 @@ def _build_models() -> list[ModelInfo]:
                 category=str(display["category"]),
                 description=meta["description"],
                 pro_only=bool(display["pro_only"]),
+                capability=Capability.XL_MODELS.value if display["pro_only"] else None,
                 vram=meta["vram"],
                 steps=meta["steps"],
                 dit_size=meta["dit_size"],
             )
         )
+    # ACE Music v1.1 Preview runs at ACE, not on our engine, so it has no VRAM or steps of ours to show.
+    out.append(
+        ModelInfo(
+            key=ace_music.MODEL_KEY,
+            display_name=ace_music.DISPLAY_NAME,
+            category="ACE Music",
+            description=ace_music.DESCRIPTION,
+            pro_only=True,
+            capability=Capability.ACE_MUSIC.value,
+            vram="hosted",
+            steps="hosted",
+            dit_size="hosted",
+        )
+    )
     return out
 
 
@@ -92,7 +113,7 @@ def _build_models() -> list[ModelInfo]:
 _MODELS_LIST: list[ModelInfo] = _build_models()
 
 #: The models a free account may not generate with (#807), from the same flag the selector shows as a lock.
-PRO_ONLY_MODELS = frozenset(model.key for model in _MODELS_LIST if model.pro_only)
+PRO_ONLY_MODELS = frozenset(model.key for model in _MODELS_LIST if model.pro_only and model.key != ace_music.MODEL_KEY)
 
 
 def available_models(settings: ApiSettings) -> frozenset[str] | None:
@@ -104,10 +125,28 @@ def available_models(settings: ApiSettings) -> frozenset[str] | None:
 
 @router.get("", response_model=ModelsListResponse)
 def list_models(settings: ApiSettings = Depends(get_settings)) -> ModelsListResponse:
-    """Return all model variants with display metadata for the UI selector, marking those the engine can't run."""
+    """Return all model variants with display metadata for the UI selector, marking those the engine can't run.
+
+    ACE Music is left out entirely until it is switched on with its key: no name or price shows before go-live, and
+    ``POST /generate`` refuses it before any charge meanwhile."""
     limit = available_models(settings)
-    if limit is None:
-        return ModelsListResponse(models=_MODELS_LIST)
+
+    def available(model: ModelInfo) -> bool:
+        # ACE Music is listed only while it is switched on (below), so listed means available.
+        if model.key == ace_music.MODEL_KEY:
+            return True
+        return limit is None or model.key in limit
+
+    def update(model: ModelInfo) -> dict:
+        if model.key == ace_music.MODEL_KEY:
+            # Its price follows the number of songs a request makes.
+            return {"available": available(model), "credits": credits_service.ace_request_cost(settings.ace_versions)}
+        return {"available": available(model)}
+
     return ModelsListResponse(
-        models=[model.model_copy(update={"available": model.key in limit}) for model in _MODELS_LIST]
+        models=[
+            model.model_copy(update=update(model))
+            for model in _MODELS_LIST
+            if model.key != ace_music.MODEL_KEY or settings.ace_ready
+        ]
     )

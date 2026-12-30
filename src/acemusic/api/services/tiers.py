@@ -46,6 +46,7 @@ class Capability(str, Enum):
     VIDEO_4K = "video_4k"
     LOSSLESS_EXPORT = "lossless_export"
     XL_MODELS = "xl_models"
+    ACE_MUSIC = "ace_music"
 
 
 #: What each capability is called when explaining the lock, and why it is worth having.
@@ -69,6 +70,7 @@ _DESCRIPTIONS = {
     Capability.VIDEO_4K: ("4K video", "render videos in 4K"),
     Capability.LOSSLESS_EXPORT: ("Lossless export", "download WAV and FLAC as well as MP3"),
     Capability.XL_MODELS: ("The XL model family", "create with the largest, highest-quality models"),
+    Capability.ACE_MUSIC: ("ACE Music", "a paid plan to create with ACE Music v1.1 Preview"),
 }
 
 #: Everything in :class:`Capability` is Pro-only — the free tier is deliberately defined

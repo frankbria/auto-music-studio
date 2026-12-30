@@ -10,7 +10,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from acemusic.constants import VALID_MODELS
@@ -150,6 +150,9 @@ class ApiSettings(BaseSettings):
     #: The editing tools switched on one by one, comma-separated (``extend,cover``): see ``services/editing_modes.py``.
     #: Unset or empty, every mode is off (unless ``editing_tools_enabled`` turns them all on for a co-located engine).
     editing_modes: str = ""
+    #: Stems and MIDI switched on one by one on the RunPod worker, comma-separated (``stems,midi``): see
+    #: ``services/extraction_modes.py``. Unset or empty, both stay off unless their libraries are on this host.
+    extraction_modes: str = ""
 
     # RunPod serverless remote routing (US-11.2). The credentials are optional: a
     # deployment without them runs local-only — ``runpod_enabled`` is False, so the
@@ -162,6 +165,27 @@ class ApiSettings(BaseSettings):
     # 480 s loading the models (``ACESTEP_STARTUP_TIMEOUT``) plus the song, within the endpoint's
     # execution limit (900 s). When it runs out, the processor cancels the RunPod job, so a job still
     # queued there never starts later for a job already failed and refunded.
+    # ACE Music v1.1 Preview, ACE's hosted song model, as a paid model (``services/ace_music.py``). Off unless
+    # ``ace_enabled`` is true and the key is set. The key is read from ``ACE_API_KEY`` (the production name) or
+    # ``ACEMUSIC_API_ACE_API_KEY``, and is never logged.
+    ace_enabled: bool = False
+    ace_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("ACE_API_KEY", "ACEMUSIC_API_ACE_API_KEY", "ace_api_key")
+    )
+    ace_base_url: str = "https://api.acemusic.ai/v1"
+    #: Songs per ACE request, each one ACE task (owner, 29 Dec 2026: one). Each song is charged (``credits.ace_request_cost``).
+    #: Held at 1: when some of several songs fail, the made ones are kept and charged, but the job still reads as
+    #: failed and refunded, and the Create page doesn't show them. More than one needs that partial result first.
+    ace_versions: int = Field(default=1, ge=1, le=1)
+    #: ACE tasks at once: what the account's top-up allows (1 at 10 USD). ACE jobs run on their own worker lane,
+    #: with this many slots, so they never hold the shared ones.
+    ace_concurrency: int = Field(default=1, ge=1, le=50)
+    #: How many ACE requests may wait before new ones are refused before the charge.
+    ace_queue_cap: int = Field(default=3, ge=1)
+    #: How long one ACE request may take, from its first submit. ACE has no cancel, so this is generous.
+    ace_timeout: float = Field(default=1800.0, gt=0)
+    ace_poll_interval: float = Field(default=5.0, gt=0)
+
     runpod_api_key: str | None = None
     runpod_endpoint_id: str | None = None
     runpod_base_url: str = "https://api.runpod.ai/v2"
@@ -354,6 +378,11 @@ class ApiSettings(BaseSettings):
             and self.staging_access_key_id
             and self.staging_secret_access_key
         )
+
+    @property
+    def ace_ready(self) -> bool:
+        """True only when ACE Music is switched on and has its key."""
+        return bool(self.ace_enabled and self.ace_api_key and self.ace_api_key.get_secret_value())
 
     @property
     def runpod_enabled(self) -> bool:

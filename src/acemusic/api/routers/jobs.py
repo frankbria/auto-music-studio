@@ -44,6 +44,8 @@ _EXTRACTION_ESTIMATE_SECONDS = 60
 # estimate mirrors the iterative router's create-response heuristic so status
 # polling and the enqueue response agree (sample scales by num_clips).
 _ITERATIVE_ESTIMATE_SECONDS = 45
+#: Job params the generate route adds after validating the request (GenerationRequest forbids unknown fields).
+_ADDED_AFTER_VALIDATION = ("moderation_flags", "ace_versions")
 
 # Mastering jobs (US-12.2) round-trip audio through Dolby.io (upload, master,
 # poll, download), so a flat estimate in the minute range is a reasonable
@@ -67,9 +69,9 @@ class JobStatusResponse(BaseModel):
     status: JobStatus
     created_at: datetime
     estimated_time_seconds: int
-    # Resolved compute target (US-11.1: "local"/"remote"); present for routed
+    # Resolved compute target (US-11.1: "local"/"remote", or "ace" for an ACE Music song); present for routed
     # generation jobs, dropped (None) for job types that do not route.
-    compute_target: Literal["local", "remote"] | None = None
+    compute_target: Literal["local", "remote", "ace"] | None = None
     # Per-step progress for long multi-step jobs (US-10.4 full-song); only set
     # while the job is queued/processing, dropped once it completes or fails.
     progress: str | None = None
@@ -114,8 +116,8 @@ def _estimate_for(job: Job) -> int:
             return _ITERATIVE_ESTIMATE_SECONDS * len(structure)
         return _ITERATIVE_ESTIMATE_SECONDS
     try:
-        # ``moderation_flags`` (US-27.1) is added after validation; the request model forbids it.
-        params = {k: v for k, v in job.input_params.items() if k != "moderation_flags"}
+        # ``moderation_flags`` (US-27.1) and ``ace_versions`` are added after validation; the request model forbids them.
+        params = {k: v for k, v in job.input_params.items() if k not in _ADDED_AFTER_VALIDATION}
         return estimate_seconds(GenerationRequest(**params))
     except Exception:
         return 0

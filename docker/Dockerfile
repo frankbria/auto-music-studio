@@ -4,18 +4,26 @@
 #   - Pod / standalone API server (default): serves the ACE-Step REST API on :8001.
 #   - RunPod serverless worker: override the CMD to `python /app/handler.py`.
 #
-# Model weights are NOT baked in — they load at runtime from a RunPod Network Volume
-# (models/.cache at the volume root). Pods mount it at /workspace; serverless endpoints
-# always mount it at /runpod-volume, and handler.py switches HF_HOME to match (#799).
-# Never create /runpod-volume in this image: handler.py takes its presence to mean the
-# volume is attached, and fails every job when it's missing rather than downloading the
-# models to container disk on each cold start.
-# See model-deployment.md §3.3, §5.3. Keeping weights
-# out of the image holds it under the 10GB target and lets every worker share one
-# volume.
+# The model weights (about 10 GB) are built into the image at /app/models/checkpoints, so a
+# serverless worker needs no network volume and the endpoint can run in any data centre
+# (29 Dec 2026, after a GPU shortage in the two data centres our volumes pinned us to).
+# They are fetched at build time from one pinned Hugging Face revision and checked file by
+# file against weights-manifest.json (size and SHA-256), so a changed upstream fails the
+# build. handler.py serves songs from them and never downloads a model; an attached volume
+# is ignored. Licences: licenses/WEIGHTS-NOTICE.md (ACE-Step MIT, Qwen3 Apache 2.0).
+# Never create /runpod-volume in this image.
 FROM pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
 
 WORKDIR /app
+
+# The weights come first, one layer per model, so they sit below everything that changes:
+# a code or dependency change rebuilds and re-pushes only the layers after these, and a
+# worker host that already has them pulls only the small layers on top.
+COPY fetch_weights.py weights-manifest.json /app/models/
+RUN python /app/models/fetch_weights.py fetch /app/models/checkpoints acestep-v15-turbo
+RUN python /app/models/fetch_weights.py fetch /app/models/checkpoints acestep-5Hz-lm-1.7B
+RUN python /app/models/fetch_weights.py fetch /app/models/checkpoints Qwen3-Embedding-0.6B vae ""
+COPY licenses/ /app/models/licenses/
 
 # System dependencies: git to clone the model repo at build time; ffmpeg because
 # ACE-Step writes mp3 (and opus/aac) by running the ffmpeg program, and without it
@@ -44,13 +52,32 @@ RUN uv venv && uv sync
 # the container is isolated, so overriding the externally-managed marker is safe here.
 RUN uv pip install --system --break-system-packages --no-cache runpod httpx boto3
 
-# Serverless handler (bridges RunPod events to the local ACE-Step API).
-COPY handler.py /app/handler.py
+# Stems and MIDI (extract.py, run by the handler as its own program): demucs separates, basic-pitch transcribes with
+# its ONNX model. They go into the same system Python, on the base image's torch: the constraints pin torch (and
+# torchaudio, when the base has it) to the versions already installed, so nothing here replaces the CUDA build.
+# basic-pitch asks for TensorFlow on Linux but runs without it; the override drops it, as pyproject.toml does (#597).
+# setuptools<82 keeps pkg_resources, which basic-pitch's resampy imports.
+RUN python -c "import importlib.metadata as m; [print(f'{p}=={m.version(p)}') for p in ('torch', 'torchaudio') if any(d.metadata['Name'] == p for d in m.distributions())]" > /tmp/extract-constraints.txt \
+    && echo "tensorflow; python_version < '3'" > /tmp/extract-overrides.txt \
+    && uv pip install --system --break-system-packages --no-cache \
+        --constraint /tmp/extract-constraints.txt --override /tmp/extract-overrides.txt \
+        demucs==4.0.1 basic-pitch==0.4.0 onnxruntime soundfile librosa mido "setuptools<82" \
+    && rm /tmp/extract-constraints.txt /tmp/extract-overrides.txt
 
-# Load model weights from the Network Volume cache, never from the image (§5.3). This is
-# the pod path; on serverless, handler.py uses /runpod-volume/models/.cache instead.
-# Setting HF_HOME to any other value in the RunPod env overrides both (this exact value
-# counts as unset, since it can't be told apart from this ENV).
+# The separation model's weights (htdemucs, about 80 MB) are built into the image, so a cold worker doesn't download
+# them on its first stems job.
+ENV TORCH_HOME=/app/models/torch
+RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs')"
+
+# Serverless handler (bridges RunPod events to the local ACE-Step API) and the stems / MIDI program.
+COPY handler.py /app/handler.py
+COPY extract.py /app/extract.py
+
+# The serverless handler loads the baked weights: it points HF_HOME at /app/models/.cache and ACE-Step's checkpoints
+# folder at /app/models/checkpoints beside it. Setting ACESTEP_BAKED_MODELS to empty in the endpoint's settings goes
+# back to the network volume (the rollback path, with a volume attached).
+ENV ACESTEP_BAKED_MODELS=/app/models
+# The plain pod server's cache, on a pod's /workspace volume; the serverless handler doesn't use it.
 ENV HF_HOME=/workspace/models/.cache
 
 EXPOSE 8001

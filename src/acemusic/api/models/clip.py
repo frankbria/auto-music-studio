@@ -65,6 +65,9 @@ class Clip(Document):
     # owner selects a generated option or uploads custom artwork; the binary is
     # served via ``GET /clips/{id}/artwork`` (file_path stays internal, like audio).
     artwork_path: str | None = None
+    #: SHA-256 of the stored audio, kept for songs made with ACE Music, whose songs may not be used to train a voice:
+    #: voice training refuses an upload that is an exact copy of one.
+    content_sha256: str | None = None
     #: Every SoundCloud track uploaded from this clip, with or without a release, so a takedown can un-share it (#569).
     soundcloud_track_ids: list[str] = Field(default_factory=list)
     #: #619: tracks that went out with a cover moderation since dropped. They can't be shared again until the owner
@@ -136,6 +139,10 @@ class Clip(Document):
             IndexModel([("parent_clip_ids", ASCENDING)]),
             # The moderation queue's "clips with automated flags" read (US-27.3).
             IndexModel([("moderation_flags", ASCENDING)]),
+            # Voice training's check for an uploaded copy of an ACE Music song; only those clips carry a hash.
+            IndexModel(
+                [("content_sha256", ASCENDING)], partialFilterExpression={"content_sha256": {"$type": "string"}}
+            ),
             # The public discovery pool, newest first with the keyset tiebreak (#651).
             IndexModel([("is_public", ASCENDING), ("created_at", DESCENDING), ("_id", DESCENDING)]),
             # Charts and Most Popular (#656): all-time plays, keyset-paged.
