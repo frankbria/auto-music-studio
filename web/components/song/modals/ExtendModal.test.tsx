@@ -57,9 +57,34 @@ describe("ExtendModal", () => {
     expect(screen.getByLabelText("Lyrics continuation")).toBeInTheDocument()
   })
 
-  it("disables submit until a duration is entered", () => {
+  it("starts at a 30 s extension, ready to submit", () => {
     render(<ExtendModal clip={makeClip()} open onClose={vi.fn()} />)
+    expect(screen.getByLabelText("Duration")).toHaveValue("30s")
+    expect(screen.getByRole("button", { name: "Extend" })).toBeEnabled()
+  })
+
+  it("disables submit when the duration is cleared", async () => {
+    render(<ExtendModal clip={makeClip()} open onClose={vi.fn()} />)
+    await userEvent.clear(screen.getByLabelText("Duration"))
     expect(screen.getByRole("button", { name: "Extend" })).toBeDisabled()
+  })
+
+  it("sends the 30 s default when the duration is left as it is", async () => {
+    submitExtend.mockResolvedValue({
+      status: "accepted",
+      jobId: "j1",
+      estimatedSeconds: 0,
+    })
+    fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["e-1"] })
+
+    render(<ExtendModal clip={makeClip()} open onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole("button", { name: "Extend" }))
+
+    await waitFor(() => expect(submitExtend).toHaveBeenCalled())
+    expect(submitExtend.mock.calls[0][1]).toMatchObject({
+      duration: "30s",
+      from_point: "end",
+    })
   })
 
   it("submits the extend payload from the end and reaches success", async () => {
@@ -74,6 +99,7 @@ describe("ExtendModal", () => {
     })
 
     render(<ExtendModal clip={makeClip()} open onClose={vi.fn()} />)
+    await userEvent.clear(screen.getByLabelText("Duration"))
     await userEvent.type(screen.getByLabelText("Duration"), "45s")
     await userEvent.click(screen.getByRole("button", { name: "Extend" }))
 
@@ -92,6 +118,7 @@ describe("ExtendModal", () => {
     render(
       <ExtendModal clip={makeClip({ duration: 200 })} open onClose={vi.fn()} />
     )
+    await userEvent.clear(screen.getByLabelText("Duration"))
     await userEvent.type(screen.getByLabelText("Duration"), "60s")
 
     expect(screen.getByText(/can't exceed 240s/)).toBeInTheDocument()
@@ -107,6 +134,7 @@ describe("ExtendModal", () => {
     fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["ext-1"] })
 
     render(<ExtendModal clip={makeClip()} open onClose={vi.fn()} />)
+    await userEvent.clear(screen.getByLabelText(/Duration/))
     await userEvent.type(screen.getByLabelText(/Duration/), "20s")
     await userEvent.click(screen.getByRole("button", { name: /add voice/i }))
     await userEvent.click(screen.getByRole("button", { name: /aria/i }))

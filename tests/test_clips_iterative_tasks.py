@@ -130,6 +130,7 @@ class TestExtend:
         child = await _child(result)
         assert child.parent_clip_ids == [source.id]
         assert child.generation_mode == "extend"
+        assert child.title == "Source (extended)"
         assert child.generation_params == job.input_params
         assert child.bpm == 120 and child.key == "C" and child.vocal_language == "en"
         # Extend grows the source by ~the requested duration (3s + 2s).
@@ -140,6 +141,17 @@ class TestExtend:
         assert submitted["repainting_end"] == pytest.approx(5.0)
         # from_point="end" sends the full source untrimmed.
         assert submitted["src_audio_path"].endswith("source.wav")
+
+    async def test_an_untitled_source_makes_an_untitled_child(self, storage) -> None:
+        job, source = await _make_clip(storage, email="t-extend-untitled@example.com", title=None)
+        job.job_type = tasks.EXTEND_JOB_TYPE
+        job.input_params = {"clip_id": str(source.id), "duration": "2s", "from_point": "end"}
+
+        result = await tasks.process_extend_job(
+            job, storage=storage, client=FakeAce(_wav_bytes(5.0)), poll=_make_poll()
+        )
+
+        assert (await _child(result)).title is None
 
     async def test_mid_clip_extend_trims_source_to_prefix(self, storage, monkeypatch) -> None:
         job, source = await _make_clip(storage, email="t-extend-mid@example.com", duration=3.0)
@@ -186,6 +198,7 @@ class TestRestyle:
 
         child = await _child(result)
         assert child.generation_mode == "cover"
+        assert child.title == "Source (cover)"
         # Effective style/lyrics are recorded so a chained op reads the new style.
         assert child.style_tags == ["jazz"]
         assert child.lyrics == "new words"
@@ -206,6 +219,7 @@ class TestRestyle:
 
         child = await _child(result)
         assert child.generation_mode == "remix"
+        assert child.title == "Source (remix)"
         assert child.style_tags == ["house"]
         assert child.lyrics == "original"  # remix preserves the source lyrics
         assert client.submitted[0]["task_type"] == "cover"
@@ -221,6 +235,7 @@ class TestRestyle:
 
         child = await _child(result)
         assert child.generation_mode == "add_vocal"
+        assert child.title == "Source (vocal)"
         # The added lyrics and vocal style are persisted on the child.
         assert child.lyrics == "sing this"
         assert child.style_tags == ["soulful"]
@@ -253,6 +268,7 @@ class TestRepaint:
 
         child = await _child(result)
         assert child.generation_mode == "repaint"
+        assert child.title == "Source (repaint)"
         # Stitched output stays ~the original length; the two 50ms crossfade
         # seams trim ~100ms off the 3.0s total.
         assert child.duration == pytest.approx(2.9, abs=0.05)
@@ -308,6 +324,7 @@ class TestMashup:
 
         child = await _child(result)
         assert child.generation_mode == "mashup"
+        assert child.title == "Source + Second (mashup)"
         assert child.parent_clip_ids == [primary.id, secondary.id]
         submitted = client.submitted[0]
         assert submitted["task_type"] == "mashup"
@@ -456,6 +473,7 @@ class TestSample:
         for cid in result["clip_ids"]:
             child = await Clip.get(PydanticObjectId(cid))
             assert child.generation_mode == "sample"
+            assert child.title == "Source (sample, loop-bed)"
             assert child.parent_clip_ids == [source.id]
             assert child.duration and child.duration > 0
         assert client.submitted[0]["num_clips"] == 2
