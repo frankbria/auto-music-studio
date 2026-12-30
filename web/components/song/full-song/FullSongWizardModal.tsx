@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 
 import {
@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/hooks/use-auth"
 import { useFullSongFlow } from "@/hooks/use-full-song-flow"
+import { updateClipTitle } from "@/lib/clips"
 import {
   DEFAULT_TARGET_DURATION,
   planSections,
@@ -50,6 +51,25 @@ export function FullSongWizardModal({
   const { state } = flow
   const index = state.currentSectionIndex
   const [confirmingCancel, setConfirmingCancel] = useState(false)
+  const namedClipRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const finalClipId = state.finalClipId
+    if (state.status !== "complete" || !finalClipId) return
+    if (!clip.title || !accessToken) return
+    if (namedClipRef.current === finalClipId) return
+    namedClipRef.current = finalClipId
+    void updateClipTitle(
+      finalClipId,
+      `${clip.title} (full song)`,
+      accessToken
+    ).then((result) => {
+      if (!result.ok)
+        console.warn(
+          `Couldn't name the full song ${finalClipId}: ${result.message}`
+        )
+    })
+  }, [state.status, state.finalClipId, clip.title, accessToken])
 
   function doClose() {
     setConfirmingCancel(false)

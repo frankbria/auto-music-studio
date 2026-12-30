@@ -13,7 +13,7 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { versionLabel } from "@/lib/clip-labels"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 import type { Clip } from "@/lib/workspace-clips"
 
 // One song in the playlist detail list (US-20.3). Play affordance links to the
@@ -93,7 +93,7 @@ export function PlaylistSongRow({
       <div className="hidden items-center gap-3 text-xs text-muted-foreground sm:flex">
         {version && <span>{version}</span>}
         {clip.duration != null && (
-          <span className="tabular-nums">{formatTime(clip.duration)}</span>
+          <span className="tabular-nums">{formatDuration(clip.duration)}</span>
         )}
       </div>
 

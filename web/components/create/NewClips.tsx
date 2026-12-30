@@ -7,7 +7,7 @@ import { PlayIcon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { usePlayer } from "@/contexts/player-context"
 import { useClip } from "@/hooks/use-clip"
-import { formatTime, trackFromClip } from "@/lib/clips"
+import { formatDuration, trackFromClip } from "@/lib/clips"
 
 function NewClipRow({ id }: { id: string }) {
   const { clip, loading } = useClip(id)
@@ -39,7 +39,7 @@ function NewClipRow({ id }: { id: string }) {
         </span>
         {clip?.duration != null && (
           <span className="text-xs text-muted-foreground tabular-nums">
-            {formatTime(clip.duration)}
+            {formatDuration(clip.duration)}
           </span>
         )}
       </div>

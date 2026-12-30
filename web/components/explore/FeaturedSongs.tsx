@@ -8,7 +8,7 @@ import { PlayIcon } from "@hugeicons/core-free-icons"
 import { SongCover } from "@/components/brand/SongCover"
 import { Button } from "@/components/ui/button"
 import { usePlayer } from "@/contexts/player-context"
-import { formatTime, trackFromClip } from "@/lib/clips"
+import { formatDuration, trackFromClip } from "@/lib/clips"
 import { fetchPublicClips } from "@/lib/discover"
 import type { Clip } from "@/lib/workspace-clips"
 
@@ -81,7 +81,7 @@ export function FeaturedSongs() {
                   </Link>
                   {clip.duration != null && (
                     <span className="text-xs text-muted-foreground tabular-nums">
-                      {formatTime(clip.duration)}
+                      {formatDuration(clip.duration)}
                     </span>
                   )}
                 </div>

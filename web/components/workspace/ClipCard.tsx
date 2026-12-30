@@ -1,6 +1,7 @@
 "use client"
 
 import { useMemo, useRef, useState } from "react"
+import Link from "next/link"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   ArrowDown01Icon,
@@ -40,7 +41,7 @@ import { useSongActions } from "@/hooks/use-song-actions"
 import { setClipDragData, setDragTrackType } from "@/lib/clip-drag"
 import { inferTrackType } from "@/lib/track-types"
 import { modeLabel, versionLabel } from "@/lib/clip-labels"
-import { formatTime, trackFromClip } from "@/lib/clips"
+import { formatDuration, trackFromClip } from "@/lib/clips"
 import { isFullSongEligible } from "@/lib/song-structure"
 import { cn } from "@/lib/utils"
 import type { Clip, Visibility } from "@/lib/workspace-clips"
@@ -295,7 +296,7 @@ export function ClipCard({
         </button>
         {clip.duration != null && (
           <span className="pointer-events-none absolute right-0.5 bottom-0.5 rounded bg-background/80 px-1 text-[10px] tabular-nums">
-            {formatTime(clip.duration)}
+            {formatDuration(clip.duration)}
           </span>
         )}
       </div>
@@ -319,26 +320,27 @@ export function ClipCard({
             }}
             className="h-7"
           />
-        ) : !isOwner ? (
-          <span className="truncate text-sm font-medium">
-            {title ?? "Untitled clip"}
-          </span>
         ) : (
-          <button
-            type="button"
-            aria-label={`Edit title: ${title ?? "Untitled clip"}`}
-            onClick={startEdit}
-            className="relative flex min-w-0 items-center gap-1 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']"
-          >
-            <span className="truncate text-sm font-medium">
+          <div className="flex min-w-0 items-center gap-1">
+            <Link
+              href={`/song/${encodeURIComponent(clip.id)}`}
+              draggable={false}
+              title={title ?? undefined}
+              className="truncate text-sm font-medium outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
               {title ?? "Untitled clip"}
-            </span>
-            <HugeiconsIcon
-              icon={Edit02Icon}
-              size={14}
-              className="shrink-0 text-muted-foreground"
-            />
-          </button>
+            </Link>
+            {isOwner && (
+              <button
+                type="button"
+                aria-label={`Edit title: ${title ?? "Untitled clip"}`}
+                onClick={startEdit}
+                className="relative flex shrink-0 items-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:-inset-3 pointer-coarse:after:content-['']"
+              >
+                <HugeiconsIcon icon={Edit02Icon} size={14} />
+              </button>
+            )}
+          </div>
         )}
 
         {/* Badges. */}

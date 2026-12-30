@@ -4,7 +4,7 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { CheckmarkCircle01Icon } from "@hugeicons/core-free-icons"
 
 import { Button } from "@/components/ui/button"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 
 import { SectionPreviewPlayer } from "./SectionPreviewPlayer"
 
@@ -53,7 +53,7 @@ export function CompletionStep({
       <dl className="grid grid-cols-3 gap-2 text-center text-sm">
         <div>
           <dt className="text-xs text-muted-foreground">Length</dt>
-          <dd className="tabular-nums">{formatTime(totalDuration)}</dd>
+          <dd className="tabular-nums">{formatDuration(totalDuration)}</dd>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">Sections</dt>

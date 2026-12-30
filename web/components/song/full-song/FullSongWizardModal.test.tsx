@@ -20,11 +20,18 @@ vi.mock("@/lib/job-status", () => ({
   fetchJobStatus: (...args: unknown[]) => fetchJobStatus(...args),
 }))
 
+const updateClipTitle = vi.fn()
+vi.mock("@/lib/clips", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/clips")>()),
+  updateClipTitle: (...args: unknown[]) => updateClipTitle(...args),
+}))
+
 let genCounter = 0
 
 beforeEach(() => {
   genCounter = 0
   submitExtend.mockResolvedValue({ status: "accepted", jobId: "j", estimatedSeconds: 0 })
+  updateClipTitle.mockResolvedValue({ ok: true })
   // Each section's extend completes with a fresh clip id, so we can assert the
   // next extend continues from the previously accepted clip.
   fetchJobStatus.mockImplementation(() =>
@@ -104,6 +111,61 @@ describe("FullSongWizardModal", () => {
       screen.getByRole("button", { name: /open in song detail/i })
     ).toBeInTheDocument()
     expect(submitExtend).toHaveBeenCalledTimes(7)
+  })
+
+  it("names the finished song after the seed, once", async () => {
+    renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    for (let i = 0; i < 6; i++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    }
+    expect(updateClipTitle).not.toHaveBeenCalled()
+
+    await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    await screen.findByText(/saved to your workspace/i)
+
+    await waitFor(() => expect(updateClipTitle).toHaveBeenCalledTimes(1))
+    expect(updateClipTitle).toHaveBeenCalledWith("gen-7", "Seed (full song)", "tok")
+  })
+
+  it("warns in the console when the finished song can't be named", async () => {
+    updateClipTitle.mockResolvedValue({
+      ok: false,
+      status: 422,
+      message: "That title isn't allowed.",
+    })
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    for (let i = 0; i < 7; i++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    }
+    await screen.findByText(/saved to your workspace/i)
+
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        "Couldn't name the full song gen-7: That title isn't allowed."
+      )
+    )
+    warn.mockRestore()
+  })
+
+  it("leaves an untitled seed's song untitled", async () => {
+    render(
+      <PlayerProvider>
+        <FullSongWizardModal
+          clip={makeClip({ id: "seed", duration: 30, title: null, style_tags: ["lofi"] })}
+          open
+          onClose={vi.fn()}
+        />
+      </PlayerProvider>
+    )
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    for (let i = 0; i < 7; i++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    }
+    await screen.findByText(/saved to your workspace/i)
+    expect(updateClipTitle).not.toHaveBeenCalled()
   })
 
   it("confirms before discarding an in-progress generation", async () => {

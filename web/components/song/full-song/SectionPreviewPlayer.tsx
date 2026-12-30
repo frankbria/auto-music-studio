@@ -5,7 +5,7 @@ import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons"
 
 import { Button } from "@/components/ui/button"
 import { usePlayer } from "@/contexts/player-context"
-import { formatTime, trackFromClip } from "@/lib/clips"
+import { formatDuration, trackFromClip } from "@/lib/clips"
 
 // Preview control for a generated section / the finished song (US-17.4). Reuses
 // the global player store (like SongPlayer/ClipCard) so playback flows through
@@ -62,7 +62,7 @@ export function SectionPreviewPlayer({
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{title}</p>
         <p className="text-xs tabular-nums text-muted-foreground">
-          {formatTime(durationSeconds)}
+          {formatDuration(durationSeconds)}
         </p>
       </div>
     </div>

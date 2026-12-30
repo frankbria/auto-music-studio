@@ -5,7 +5,7 @@ import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Slider } from "@/components/ui/slider"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 import {
   DEFAULT_TARGET_DURATION,
   planSections,
@@ -39,7 +39,7 @@ export function StructurePreviewStep({
       <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
         <p className="font-medium">{seedTitle}</p>
         <p className="text-xs text-muted-foreground">
-          Seed clip · {formatTime(seedDuration)}
+          Seed clip · {formatDuration(seedDuration)}
         </p>
       </div>
 
@@ -47,7 +47,7 @@ export function StructurePreviewStep({
         <div className="flex items-center justify-between">
           <Label htmlFor="full-song-target">Target length</Label>
           <span className="text-sm tabular-nums text-muted-foreground">
-            {formatTime(target)}
+            {formatDuration(target)}
           </span>
         </div>
         <Slider
@@ -77,7 +77,7 @@ export function StructurePreviewStep({
                 aria-hidden
               />
               <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                {formatTime(section.durationSeconds)}
+                {formatDuration(section.durationSeconds)}
               </span>
             </li>
           ))}

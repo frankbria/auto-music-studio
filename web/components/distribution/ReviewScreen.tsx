@@ -11,7 +11,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { TargetSelector } from "@/components/distribution/TargetSelector"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 import {
   loadDraft,
   prefillFromClip,
@@ -139,7 +139,7 @@ export function ReviewScreen({ clip }: { clip: Clip | null }) {
 
             <Section title="Audio">
               <Row label="Format" value={clip.format?.toUpperCase()} />
-              <Row label="Duration" value={clip.duration ? formatTime(clip.duration) : null} />
+              <Row label="Duration" value={clip.duration ? formatDuration(clip.duration) : null} />
               <Row label="BPM" value={m.bpm != null ? String(m.bpm) : null} />
               <Row label="Key" value={m.key} />
             </Section>

@@ -175,11 +175,20 @@ async function patchClip(
   return { ok: false, status: res.status, message }
 }
 
-/** Format a number of seconds as `m:ss` (negative/NaN → `0:00`). */
-export function formatTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0
-  const total = Math.floor(seconds)
+function formatSeconds(total: number): string {
   const m = Math.floor(total / 60)
   const s = total % 60
   return `${m}:${s.toString().padStart(2, "0")}`
+}
+
+/** Format a playback position as `m:ss`, rounded down so it never runs ahead of the audio (negative/NaN → `0:00`). */
+export function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0
+  return formatSeconds(Math.floor(seconds))
+}
+
+/** Format a length as `m:ss`, rounded to the nearest second so 29.9 s reads `0:30` (negative/NaN → `0:00`). */
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0
+  return formatSeconds(Math.round(seconds))
 }

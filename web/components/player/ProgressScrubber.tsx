@@ -1,7 +1,7 @@
 "use client"
 
 import { usePlayer } from "@/contexts/player-context"
-import { formatTime } from "@/lib/clips"
+import { formatDuration, formatTime } from "@/lib/clips"
 
 /** Seek bar with current / total time. Click or drag commits live seeks. */
 export function ProgressScrubber() {
@@ -17,7 +17,7 @@ export function ProgressScrubber() {
       <input
         type="range"
         aria-label="Seek"
-        aria-valuetext={`${formatTime(state.currentTime)} of ${formatTime(state.duration)}`}
+        aria-valuetext={`${formatTime(state.currentTime)} of ${formatDuration(state.duration)}`}
         min={0}
         max={max || 1}
         step={0.1}
@@ -30,7 +30,7 @@ export function ProgressScrubber() {
         className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-muted bg-brand bg-no-repeat accent-primary disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:bg-clip-content pointer-coarse:py-5"
       />
       <span className="w-10 text-xs text-muted-foreground tabular-nums">
-        {formatTime(state.duration)}
+        {formatDuration(state.duration)}
       </span>
     </div>
   )

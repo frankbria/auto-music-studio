@@ -153,6 +153,28 @@ class TestExtend:
 
         assert (await _child(result)).title is None
 
+    async def test_extending_an_extended_clip_does_not_stack_the_suffix(self, storage) -> None:
+        job, source = await _make_clip(storage, email="t-extend-chain@example.com", title="Source (extended)")
+        job.job_type = tasks.EXTEND_JOB_TYPE
+        job.input_params = {"clip_id": str(source.id), "duration": "2s", "from_point": "end"}
+
+        result = await tasks.process_extend_job(
+            job, storage=storage, client=FakeAce(_wav_bytes(5.0)), poll=_make_poll()
+        )
+
+        assert (await _child(result)).title == "Source (extended)"
+
+    async def test_extending_after_another_step_adds_the_suffix_again(self, storage) -> None:
+        job, source = await _make_clip(storage, email="t-extend-mixed@example.com", title="Source (extended) (cover)")
+        job.job_type = tasks.EXTEND_JOB_TYPE
+        job.input_params = {"clip_id": str(source.id), "duration": "2s", "from_point": "end"}
+
+        result = await tasks.process_extend_job(
+            job, storage=storage, client=FakeAce(_wav_bytes(5.0)), poll=_make_poll()
+        )
+
+        assert (await _child(result)).title == "Source (extended) (cover) (extended)"
+
     async def test_mid_clip_extend_trims_source_to_prefix(self, storage, monkeypatch) -> None:
         job, source = await _make_clip(storage, email="t-extend-mid@example.com", duration=3.0)
         job.job_type = tasks.EXTEND_JOB_TYPE
@@ -206,6 +228,15 @@ class TestRestyle:
         assert submitted["task_type"] == "cover"
         assert submitted["lyrics"] == "new words"
         assert submitted["style"] == "jazz"
+
+    async def test_a_cover_of_an_extended_clip_names_both_steps(self, storage) -> None:
+        job, source = await _make_clip(storage, email="t-cover-chain@example.com", title="Source (extended)")
+        job.job_type = tasks.COVER_JOB_TYPE
+        job.input_params = {"clip_id": str(source.id), "style": "jazz"}
+
+        result = await tasks.process_cover_job(job, storage=storage, client=FakeAce(_wav_bytes(3.0)), poll=_make_poll())
+
+        assert (await _child(result)).title == "Source (extended) (cover)"
 
     async def test_remix_uses_cover_task_and_keeps_source_lyrics(self, storage) -> None:
         job, source = await _make_clip(storage, email="t-remix@example.com")
