@@ -90,7 +90,7 @@ const comparison: { row: string; ours: Cell; suno: Cell; mozart: Cell }[] = [
     row: "Commercial use on the free plan",
     ours: yes,
     suno: no,
-    mozart: notCompared,
+    mozart: no,
   },
   {
     row: "No monthly download limit on paid plans",
@@ -102,7 +102,7 @@ const comparison: { row: string; ours: Cell; suno: Cell; mozart: Cell }[] = [
     row: "Buy extra credits without a subscription",
     ours: yes,
     suno: no,
-    mozart: notCompared,
+    mozart: no,
   },
   {
     row: "Lowest paid plan",
@@ -339,8 +339,9 @@ export default function HomePage() {
             >
               mozartai.com/pricing
             </a>
-            . &ldquo;Not compared&rdquo; means their pages don&apos;t say
-            clearly.
+            . Mozart AI&apos;s free-plan commercial use, extra credits and
+            download limits were also checked in the Mozart app on 30 Dec 2026.
+            &ldquo;Not compared&rdquo; means we couldn&apos;t confirm it.
           </p>
         </section>
 
