@@ -1,7 +1,7 @@
 "use client"
 
 import { versionLabel } from "@/lib/clip-labels"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 import { type Clip, visibilityOf } from "@/lib/workspace-clips"
 
 // Song-detail metadata panel (US-17.1): the clip's display fields. Only fields
@@ -29,7 +29,7 @@ export function SongMetadata({ clip }: { clip: Clip }) {
   if (clip.bpm != null) rows.push({ label: "BPM", value: String(clip.bpm) })
   if (clip.key) rows.push({ label: "Key", value: clip.key })
   if (clip.duration != null)
-    rows.push({ label: "Duration", value: formatTime(clip.duration) })
+    rows.push({ label: "Duration", value: formatDuration(clip.duration) })
   rows.push({ label: "Created", value: formatDate(clip.created_at) })
   const vis = visibilityOf(clip)
   rows.push({ label: "Visibility", value: vis[0].toUpperCase() + vis.slice(1) })

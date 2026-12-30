@@ -7,7 +7,7 @@ import { MusicNote01Icon, PauseIcon, PlayIcon } from "@hugeicons/core-free-icons
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { clipAudioUrl, formatTime } from "@/lib/clips"
+import { clipAudioUrl, formatDuration } from "@/lib/clips"
 import type { Clip } from "@/lib/workspace-clips"
 import { ClipArtwork } from "@/components/song/ClipArtwork"
 
@@ -53,7 +53,7 @@ export function SourceSongCard({ clip }: { clip: Clip }) {
             {clip.title ?? "Untitled"}
           </h2>
           <p className="text-sm text-muted-foreground tabular-nums">
-            {formatTime(clip.duration ?? 0)}
+            {formatDuration(clip.duration ?? 0)}
           </p>
           {clip.style_tags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 pt-1">

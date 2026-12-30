@@ -6,7 +6,7 @@ import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons"
 import { SongWaveform } from "@/components/song/SongWaveform"
 import { Button } from "@/components/ui/button"
 import { usePlayer } from "@/contexts/player-context"
-import { formatTime, trackFromClip } from "@/lib/clips"
+import { formatDuration, formatTime, trackFromClip } from "@/lib/clips"
 import type { Clip } from "@/lib/workspace-clips"
 
 // Song-detail player (US-17.1): a large play/pause control wired to the global
@@ -54,7 +54,7 @@ export function SongPlayer({ clip }: { clip: Clip }) {
       </div>
       <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
         <span>{formatTime(currentTime)}</span>
-        <span>{formatTime(duration)}</span>
+        <span>{formatDuration(duration)}</span>
       </div>
     </div>
   )

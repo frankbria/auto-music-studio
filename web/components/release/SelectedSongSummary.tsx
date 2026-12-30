@@ -6,7 +6,7 @@ import { MusicNote01Icon } from "@hugeicons/core-free-icons"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 import type { Clip } from "@/lib/workspace-clips"
 import { ClipArtwork } from "@/components/song/ClipArtwork"
 
@@ -45,7 +45,7 @@ export function SelectedSongSummary({
             {clip.title ?? "Untitled"}
           </h2>
           <p className="text-sm text-muted-foreground tabular-nums">
-            {formatTime(clip.duration ?? 0)}
+            {formatDuration(clip.duration ?? 0)}
           </p>
           <div className="flex flex-wrap items-center gap-1 pt-1">
             <Badge variant={mastered ? "default" : "secondary"}>

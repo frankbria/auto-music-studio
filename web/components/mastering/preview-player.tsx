@@ -5,7 +5,7 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { PauseIcon, PlayIcon } from "@hugeicons/core-free-icons"
 
 import { Button } from "@/components/ui/button"
-import { clipAudioUrl, formatTime } from "@/lib/clips"
+import { clipAudioUrl, formatDuration, formatTime } from "@/lib/clips"
 
 type ABMode = "original" | "mastered"
 
@@ -103,7 +103,7 @@ export function PreviewPlayer({
         </Button>
 
         <span className="text-xs text-muted-foreground tabular-nums">
-          {formatTime(currentTime)} / {formatTime(duration)}
+          {formatTime(currentTime)} / {formatDuration(duration)}
         </span>
 
         <input

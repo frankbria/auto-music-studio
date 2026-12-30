@@ -127,8 +127,15 @@ def _source_prompt(clip: Clip, fallback: str) -> str:
 
 
 def _child_title(source_title: str | None, label: str) -> str | None:
-    """A child's title: the source's with what was done to it, as the CLI names them ("<title> (extended)")."""
-    return f"{source_title} ({label})" if source_title else None
+    """A child's title: the source's with what was done to it, as the CLI names them ("<title> (extended)").
+
+    A source that already carries the same label keeps its title, so chained edits (Get Full Song extends
+    once per section) don't stack "(extended) (extended)".
+    """
+    if not source_title:
+        return None
+    suffix = f" ({label})"
+    return source_title if source_title.endswith(suffix) else f"{source_title}{suffix}"
 
 
 def _style_tags(style: str | None) -> list[str] | None:

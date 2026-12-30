@@ -13,7 +13,7 @@ import { useClips } from "@/hooks/use-clips"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { useWorkspaces } from "@/hooks/use-workspaces"
 import { modeLabel } from "@/lib/clip-labels"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 import type { SortOrder } from "@/lib/workspace-clips"
 
 const PER_PAGE = 20
@@ -116,7 +116,7 @@ export function SongSelector({
                       {clip.title ?? "Untitled clip"}
                     </span>
                     <span className="text-xs text-muted-foreground tabular-nums">
-                      {formatTime(clip.duration ?? 0)}
+                      {formatDuration(clip.duration ?? 0)}
                     </span>
                   </span>
                   {label && (

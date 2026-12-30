@@ -9,7 +9,7 @@ import {
 import { ReportClipButton } from "@/components/moderation/ReportClipButton"
 import { Badge } from "@/components/ui/badge"
 import { versionLabel } from "@/lib/clip-labels"
-import { formatTime } from "@/lib/clips"
+import { formatDuration } from "@/lib/clips"
 import { cn } from "@/lib/utils"
 import type { Clip } from "@/lib/workspace-clips"
 import { ClipArtwork } from "@/components/song/ClipArtwork"
@@ -80,7 +80,7 @@ export function ExploreClipCard({
           </span>
           {clip.duration != null && (
             <span className="absolute right-1 bottom-1 rounded bg-background/80 px-1 text-[10px] tabular-nums">
-              {formatTime(clip.duration)}
+              {formatDuration(clip.duration)}
             </span>
           )}
         </div>

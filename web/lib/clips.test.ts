@@ -4,6 +4,7 @@ import {
   clipAudioUrl,
   clipArtworkUrl,
   downloadClipAudio,
+  formatDuration,
   formatTime,
   trackFromClip,
   updateClipVisibility,
@@ -38,6 +39,20 @@ describe("formatTime", () => {
     expect(formatTime(9.9)).toBe("0:09")
     expect(formatTime(-3)).toBe("0:00")
     expect(formatTime(NaN)).toBe("0:00")
+  })
+})
+
+describe("formatDuration", () => {
+  it("rounds a length to the nearest second", () => {
+    expect(formatDuration(29.9)).toBe("0:30")
+    expect(formatDuration(29.4)).toBe("0:29")
+    expect(formatDuration(59.6)).toBe("1:00")
+    expect(formatDuration(95)).toBe("1:35")
+  })
+
+  it("clamps invalid input", () => {
+    expect(formatDuration(-3)).toBe("0:00")
+    expect(formatDuration(NaN)).toBe("0:00")
   })
 })
 

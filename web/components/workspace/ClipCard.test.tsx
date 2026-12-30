@@ -111,6 +111,27 @@ describe("ClipCard", () => {
     expect(screen.getByText("lofi, chill")).toBeInTheDocument()
   })
 
+  it("links the title to the song page, where every edit lives", () => {
+    renderCard()
+    expect(screen.getByRole("link", { name: "Midnight" })).toHaveAttribute(
+      "href",
+      "/song/c1"
+    )
+  })
+
+  it("keeps renaming on its own button beside the title link", async () => {
+    renderCard()
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit title: Midnight" })
+    )
+    expect(screen.getByRole("textbox", { name: /title/i })).toHaveValue(
+      "Midnight"
+    )
+    expect(
+      screen.queryByRole("link", { name: "Midnight" })
+    ).not.toBeInTheDocument()
+  })
+
   it("falls back to a placeholder title for untitled clips", () => {
     render(
       <AllProviders>
@@ -971,6 +992,14 @@ describe("ClipCard for a visitor (#564)", () => {
     }
     await userEvent.click(screen.getByRole("button", { name: "Play Midnight" }))
     expect(screen.getByTestId("current-track")).toHaveTextContent("c1")
+  })
+
+  it("still links a visitor to the song page", () => {
+    renderCard({ isOwner: false })
+    expect(screen.getByRole("link", { name: "Midnight" })).toHaveAttribute(
+      "href",
+      "/song/c1"
+    )
   })
 
   it("is not a Studio drag source, since Studio only mixes the viewer's own clips", () => {
