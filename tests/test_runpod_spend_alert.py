@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 from datetime import date
 from pathlib import Path
 
@@ -29,8 +30,7 @@ def _load_script():
 
 sa = _load_script()
 
-KEY = "test-billing-key"
-ENV = {sa.KEY_NAME: KEY}
+KEY = "test-agents-key"
 
 
 def _billing(days: dict[str, float]) -> bytes:
@@ -46,9 +46,10 @@ def _billing(days: dict[str, float]) -> bytes:
 
 
 class _Fetch:
-    def __init__(self, days: dict[str, float] | None = None, error: Exception | None = None):
+    def __init__(self, days: dict[str, float] | None = None, error: Exception | None = None, balance: float = 40.0):
         self.days = days or {}
         self.error = error
+        self.balance = balance
         self.urls: list[str] = []
         self.keys: list[str] = []
 
@@ -57,6 +58,8 @@ class _Fetch:
         self.keys.append(key)
         if self.error:
             raise self.error
+        if url == sa.BALANCE_URL:
+            return json.dumps({"balanceAmount": self.balance, "billingMode": "PREPAID"}).encode()
         return _billing(self.days)
 
 
@@ -72,13 +75,16 @@ class _Rig:
                 "destination": args["--destination"],
                 "summary": args["--summary"],
                 "body": Path(args["--body-file"]).read_text(),
+                "args": args,
             }
         )
         return subprocess.CompletedProcess(command, self.returncode, stdout="", stderr="queue is down")
 
 
-def _run(tmp_path, today: date, fetch, rig=None, environ=ENV, dry_run=False, out=None):
+def _run(tmp_path, today: date, fetch, rig=None, key=KEY, dry_run=False, out=None):
     rig = rig or _Rig()
+    if key is not None:
+        (tmp_path / "keys.env").write_text(f"{sa.KEY_NAME}={key}\n")
     code = sa.run(
         today=today,
         keys_file=tmp_path / "keys.env",
@@ -86,7 +92,6 @@ def _run(tmp_path, today: date, fetch, rig=None, environ=ENV, dry_run=False, out
         destination="advisor-lead@kernel",
         rig="rig",
         dry_run=dry_run,
-        environ=environ,
         fetch=fetch,
         runner=rig,
         out=out or io.StringIO(),
@@ -99,19 +104,36 @@ WED = date(2026, 12, 16)
 
 
 class TestKey:
-    def test_the_environment_wins(self, tmp_path) -> None:
-        assert sa.load_key(tmp_path / "missing.env", ENV) == KEY
+    def test_it_is_the_agents_key_file(self) -> None:
+        assert sa.KEY_NAME == "RUNPOD_API_KEY"
+        assert sa.DEFAULT_KEYS_FILE == Path.home() / ".openrig" / "secrets" / "runpod-agents.env"
 
     def test_read_from_the_keys_file_without_a_shell(self, tmp_path) -> None:
         keys = tmp_path / "keys.env"
-        keys.write_text(f"RUNPOD_API_KEY=other\nexport {sa.KEY_NAME}='{KEY}'\n")
-        assert sa.load_key(keys, {}) == KEY
+        keys.write_text(f"OTHER_KEY=other\nexport {sa.KEY_NAME}='{KEY}'\n")
+        assert sa.load_key(keys) == KEY
+
+    def test_the_environment_is_never_read(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setenv(sa.KEY_NAME, "from-the-environment")
+        keys = tmp_path / "keys.env"
+        keys.write_text(f"{sa.KEY_NAME}={KEY}\n")
+        assert sa.load_key(keys) == KEY
+        with pytest.raises(sa.SpendError):
+            sa.load_key(tmp_path / "missing.env")
+
+    def test_the_retired_keys_are_never_read(self, tmp_path) -> None:
+        keys = tmp_path / "keys.env"
+        keys.write_text("RUNPOD_BILLING_API_KEY=old\nR2_API_TOKEN=old\n")
+        with pytest.raises(sa.SpendError) as exc:
+            sa.load_key(keys)
+        assert "old" not in str(exc.value)
+        assert "runpod-setup.env" not in Path(sa.__file__).read_text()
 
     def test_missing_key_is_a_failure_that_names_no_value(self, tmp_path) -> None:
         keys = tmp_path / "keys.env"
-        keys.write_text("RUNPOD_API_KEY=other\n")
+        keys.write_text("OTHER_KEY=other\n")
         with pytest.raises(sa.SpendError) as exc:
-            sa.load_key(keys, {})
+            sa.load_key(keys)
         assert "other" not in str(exc.value)
 
 
@@ -170,12 +192,20 @@ class TestLimits:
         assert any("reached 7.50" in row["summary"] for row in rig.rows)
 
     def test_the_projection_waits_for_five_complete_days(self, tmp_path) -> None:
-        # 0.34 a day stays under the daily limit but projects to 10.54 in a 31-day month.
+        # 0.34 a day stays under the daily limit but projects past 10 in a 31-day month: 1.70 spent plus 25 days left.
         days = {f"2026-12-{day:02d}": 0.34 for day in range(1, 6)}
         _, early = _run(tmp_path, date(2026, 12, 5), _Fetch(days))
         assert early.rows == []
         _, rig = _run(tmp_path, date(2026, 12, 6), _Fetch(days))
-        assert [row["summary"] for row in rig.rows] == ["RunPod spend on course for 10.54 USD this month"]
+        assert [row["summary"] for row in rig.rows] == ["RunPod spend on course for 10.20 USD this month"]
+
+    def test_the_projection_is_never_below_the_month_so_far(self) -> None:
+        # The 29 Dec dry run: 28 complete days of about 2.03 USD, and 0.32 spent today by the time of the run.
+        days = {date(2026, 12, day): 2.03 / 28 for day in range(1, 29)} | {date(2026, 12, 29): 0.32}
+        figures = sa.figures_for(days, date(2026, 12, 29))
+        assert figures.month_so_far == 2.35
+        assert figures.projection == round(2.35 + 2.03 / 28 * 2, 2)  # 2.50
+        assert figures.projection >= figures.month_so_far
 
 
 class TestFailures:
@@ -225,7 +255,7 @@ class TestFailures:
     def test_a_403_says_plainly_the_key_lacks_billing_read(self, tmp_path) -> None:
         error = urllib.error.HTTPError("https://api.runpod.io/v2/billing", 403, "Forbidden", {}, None)
         _, rig = _run(tmp_path, WED, self._raising(error))
-        assert "the key lacks the billing:read scope" in rig.rows[0]["body"]
+        assert "(HTTP 403): it lacks the billing:read scope" in rig.rows[0]["body"]
 
     def test_a_401_says_the_key_is_wrong_or_revoked(self, tmp_path) -> None:
         error = urllib.error.HTTPError("https://api.runpod.io/v2/billing", 401, "Unauthorized", {}, None)
@@ -233,13 +263,13 @@ class TestFailures:
         assert "wrong or has been revoked" in rig.rows[0]["body"]
 
     def test_no_key_files_a_failure_row(self, tmp_path) -> None:
-        code, rig = _run(tmp_path, WED, _Fetch(), environ={})
+        code, rig = _run(tmp_path, WED, _Fetch(), key=None)
         assert code == 1
         assert sa.KEY_NAME in rig.rows[0]["body"]
 
     def test_a_failure_is_reported_once_a_day(self, tmp_path) -> None:
-        _run(tmp_path, WED, _Fetch(), environ={})
-        _, rig = _run(tmp_path, WED, _Fetch(), environ={})
+        _run(tmp_path, WED, _Fetch(), key=None)
+        _, rig = _run(tmp_path, WED, _Fetch(), key=None)
         assert rig.rows == []
 
     def test_when_the_row_itself_cannot_be_filed_it_exits_2_and_retries_next_run(self, tmp_path) -> None:
@@ -371,3 +401,187 @@ class TestNoSilentDeath:
 
         code, _ = _run(tmp_path, WED, fetch, rig=_Rig(returncode=1))
         assert code == 2
+
+
+class TestOutsideASeat:
+    def test_rows_name_their_source_so_cron_can_file_them(self, tmp_path) -> None:
+        # Outside a seat (cron), rig queue create refuses a row without --source.
+        commands = []
+
+        class _Recording(_Rig):
+            def __call__(self, command):
+                commands.append(command)
+                return super().__call__(command)
+
+        _run(tmp_path, WED, _Fetch({"2026-12-15": 0.50}), rig=_Recording())
+        assert commands
+        for command in commands:
+            assert command[command.index("--source") + 1] == "runpod-spend-alert@auto-music-studio"
+
+
+class TestSpike:
+    """A day over the higher of 5 USD or 3 times the 7 days before it: a row to the advisor and an email to the owner."""
+
+    def test_the_threshold_is_the_higher_of_5_or_3_times_the_week(self) -> None:
+        day = date(2026, 12, 15)
+        quiet = {date(2026, 12, d): 0.30 for d in range(8, 15)}
+        assert sa.spike_threshold(quiet, day) == 5.00  # 3 x 0.30 = 0.90, under the 5.00 floor
+        busy = {date(2026, 12, d): 2.00 for d in range(8, 15)}
+        assert sa.spike_threshold(busy, day) == 6.00  # 3 x 2.00 beats the floor
+        assert sa.spike_threshold(busy | {day: 50.0}, day) == 6.00  # the day itself is left out
+
+    def test_a_spike_goes_to_the_advisor_and_emails_the_owner(self, tmp_path) -> None:
+        days = {f"2026-12-{d:02d}": 0.30 for d in range(8, 15)} | {"2026-12-15": 6.40}
+        code, rig = _run(tmp_path, WED, _Fetch(days, balance=18.25))
+        assert code == 0
+        spike = [row for row in rig.rows if "spiked" in row["summary"]]
+        assert [row["destination"] for row in spike] == ["advisor-lead@kernel", "owner@external"]
+        email = spike[1]
+        assert email["args"]["--human-intent"] == "update"
+        assert email["body"].splitlines() == [
+            "RunPod GPU spend spiked yesterday: 6.40 USD, over the usual line of 5.00 USD.",
+            "Spend on 2026-12-15 (UTC): 6.40 USD.",
+            "RunPod balance now: 18.25 USD.",
+        ]
+        assert KEY not in "".join(row["body"] for row in rig.rows)
+
+    def test_a_spike_day_sends_one_row_and_one_email(self, tmp_path) -> None:
+        days = {f"2026-12-{d:02d}": 0.30 for d in range(8, 15)} | {"2026-12-15": 6.40}
+        _, rig = _run(tmp_path, WED, _Fetch(days))
+        assert not any(f"over {sa.DAILY_LIMIT:.2f}" in row["summary"] for row in rig.rows)
+        spike = [row["destination"] for row in rig.rows if "spiked" in row["summary"]]
+        assert spike == ["advisor-lead@kernel", "owner@external"]
+
+    def test_a_day_over_the_pace_but_under_the_spike_line_gets_the_daily_row_only(self, tmp_path) -> None:
+        _, rig = _run(tmp_path, WED, _Fetch({"2026-12-15": 0.40}))
+        assert [row["destination"] for row in rig.rows] == ["advisor-lead@kernel"]
+        assert "over 0.35" in rig.rows[0]["summary"]
+
+    def test_under_the_line_no_spike(self, tmp_path) -> None:
+        days = {f"2026-12-{d:02d}": 2.00 for d in range(8, 15)} | {"2026-12-15": 5.90}  # line is 6.00
+        _, rig = _run(tmp_path, WED, _Fetch(days))
+        assert not any("spiked" in row["summary"] for row in rig.rows)
+
+    def test_a_failed_email_is_retried_without_a_second_advisor_row(self, tmp_path) -> None:
+        days = {f"2026-12-{d:02d}": 0.30 for d in range(8, 15)} | {"2026-12-15": 6.40}
+
+        class _EmailDown(_Rig):
+            def __call__(self, command):
+                super().__call__(command)
+                failed = "owner@external" in command
+                return subprocess.CompletedProcess(command, 1 if failed else 0, stdout="", stderr="relay down")
+
+        code, _ = _run(tmp_path, WED, _Fetch(days), rig=_EmailDown())
+        assert code == 2
+        _, rig = _run(tmp_path, WED, _Fetch(days))
+        spike = [row["destination"] for row in rig.rows if "spiked" in row["summary"]]
+        assert spike == ["owner@external"]
+
+
+class TestTopUp:
+    """The balance went up since the last run: auto-pay topped it up. First run only records."""
+
+    THU = date(2026, 12, 17)
+    FRI = date(2026, 12, 18)
+
+    @staticmethod
+    def _email_down():
+        class _EmailDown(_Rig):
+            def __call__(self, command):
+                super().__call__(command)
+                failed = "owner@external" in command
+                return subprocess.CompletedProcess(command, 1 if failed else 0, stdout="", stderr="relay down")
+
+        return _EmailDown()
+
+    def test_a_failed_email_is_retried_once_without_a_second_advisor_row(self, tmp_path) -> None:
+        _run(tmp_path, WED, _Fetch(balance=9.80))
+        code, _ = _run(tmp_path, self.THU, _Fetch(balance=34.55), rig=self._email_down())
+        assert code == 2
+        _, rig = _run(tmp_path, self.FRI, _Fetch(balance=34.30))
+        topup = [(row["destination"], row["summary"]) for row in rig.rows if "went up" in row["summary"]]
+        assert topup == [
+            ("owner@external", "RunPod balance went up 24.75 USD: an auto-pay top-up was probably charged")
+        ]
+        _, rig = _run(tmp_path, date(2026, 12, 19), _Fetch(balance=34.00))
+        assert not any("went up" in row["summary"] for row in rig.rows)
+
+    def test_the_owed_email_still_goes_out_when_the_balance_has_fallen_since(self, tmp_path) -> None:
+        _run(tmp_path, WED, _Fetch(balance=9.80))
+        _run(tmp_path, self.THU, _Fetch(balance=34.55), rig=self._email_down())
+        _, rig = _run(tmp_path, self.FRI, _Fetch(balance=8.10))
+        email = [row for row in rig.rows if row["destination"] == "owner@external"]
+        assert len(email) == 1 and "from 9.80 to 34.55" in email[0]["body"]
+
+    def test_the_first_run_only_records_the_balance(self, tmp_path) -> None:
+        _, rig = _run(tmp_path, WED, _Fetch(balance=12.00))
+        assert rig.rows == []
+        saved = tmp_path / sa.BALANCE_FILE_NAME
+        assert json.loads(saved.read_text())["balance"] == 12.00
+        assert saved.stat().st_mode & 0o777 == 0o600
+        assert KEY not in saved.read_text()
+
+    def test_a_rise_alerts_the_advisor_and_emails_the_owner(self, tmp_path) -> None:
+        _run(tmp_path, WED, _Fetch({"2026-12-15": 0.2}, balance=9.80))
+        _, rig = _run(tmp_path, self.THU, _Fetch({"2026-12-16": 0.25}, balance=34.55))
+        topup = [row for row in rig.rows if "went up" in row["summary"]]
+        assert [row["destination"] for row in topup] == ["advisor-lead@kernel", "owner@external"]
+        assert topup[1]["body"].splitlines() == [
+            "RunPod balance went up from 9.80 to 34.55 USD: an auto-pay top-up was probably charged to the card.",
+            "Spend on 2026-12-16 (UTC): 0.25 USD.",
+            "RunPod balance now: 34.55 USD.",
+        ]
+        assert json.loads((tmp_path / sa.BALANCE_FILE_NAME).read_text())["balance"] == 34.55
+
+    def test_a_fall_is_quiet(self, tmp_path) -> None:
+        _run(tmp_path, WED, _Fetch(balance=20.00))
+        _, rig = _run(tmp_path, self.THU, _Fetch(balance=19.70))
+        assert rig.rows == []
+
+    def test_a_dry_run_records_nothing(self, tmp_path) -> None:
+        _run(tmp_path, WED, _Fetch(balance=20.00), dry_run=True)
+        assert not (tmp_path / sa.BALANCE_FILE_NAME).exists()
+
+    def test_an_unreadable_balance_is_a_failure_row(self, tmp_path) -> None:
+        def fetch(url, key):
+            if url == sa.BALANCE_URL:
+                return b'{"unexpected": true}'
+            return _billing({})
+
+        code, rig = _run(tmp_path, WED, fetch)
+        assert code == 1
+        assert "balance answer" in rig.rows[0]["body"]
+
+
+class TestTestEmail:
+    def test_one_marked_email_to_the_owner_and_nothing_else(self, tmp_path) -> None:
+        rig = _Rig()
+        assert sa.send_test_email("rig", tmp_path, rig) == 0
+        assert len(rig.rows) == 1
+        row = rig.rows[0]
+        assert row["destination"] == "owner@external"
+        assert row["args"]["--human-intent"] == "update"
+        assert row["summary"].startswith("TEST:")
+        lines = row["body"].splitlines()
+        assert len(lines) == 3 and lines[0].startswith("TEST, nothing happened")
+        assert all("example" in line for line in lines[1:])
+
+    def test_a_relay_failure_says_so(self, tmp_path) -> None:
+        assert sa.send_test_email("rig", tmp_path, _Rig(returncode=1)) == 2
+
+
+class TestSpikeBaseline:
+    """A day owed from early last month is judged against its real 7 days before, fetched too."""
+
+    def test_a_retried_check_fetches_the_week_before_last_months_first(self, tmp_path) -> None:
+        days = {f"2026-11-{d:02d}": 2.00 for d in range(24, 31)} | {"2026-12-01": 5.50}
+
+        def fetch(url, key):
+            if url == sa.BALANCE_URL:
+                return json.dumps({"balanceAmount": 40.0}).encode()
+            start = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["startTime"][0][:10]
+            return _billing({day: amount for day, amount in days.items() if day >= start})
+
+        (tmp_path / "state.json").write_text(json.dumps({"sent": [], "checked_through": "2026-11-30"}))
+        _, rig = _run(tmp_path, date(2027, 1, 1), fetch)
+        assert not any("spiked" in row["summary"] for row in rig.rows)  # 5.50 is under the 6.00 line, not 5.00

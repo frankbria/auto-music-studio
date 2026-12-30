@@ -4,18 +4,26 @@
 #   - Pod / standalone API server (default): serves the ACE-Step REST API on :8001.
 #   - RunPod serverless worker: override the CMD to `python /app/handler.py`.
 #
-# Model weights are NOT baked in — they load at runtime from a RunPod Network Volume
-# (models/.cache at the volume root). Pods mount it at /workspace; serverless endpoints
-# always mount it at /runpod-volume, and handler.py switches HF_HOME to match (#799).
-# Never create /runpod-volume in this image: handler.py takes its presence to mean the
-# volume is attached, and fails every job when it's missing rather than downloading the
-# models to container disk on each cold start.
-# See model-deployment.md §3.3, §5.3. Keeping weights
-# out of the image holds it under the 10GB target and lets every worker share one
-# volume.
+# The model weights (about 10 GB) are built into the image at /app/models/checkpoints, so a
+# serverless worker needs no network volume and the endpoint can run in any data centre
+# (29 Dec 2026, after a GPU shortage in the two data centres our volumes pinned us to).
+# They are fetched at build time from one pinned Hugging Face revision and checked file by
+# file against weights-manifest.json (size and SHA-256), so a changed upstream fails the
+# build. handler.py serves songs from them and never downloads a model; an attached volume
+# is ignored. Licences: licenses/WEIGHTS-NOTICE.md (ACE-Step MIT, Qwen3 Apache 2.0).
+# Never create /runpod-volume in this image.
 FROM pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime
 
 WORKDIR /app
+
+# The weights come first, one layer per model, so they sit below everything that changes:
+# a code or dependency change rebuilds and re-pushes only the layers after these, and a
+# worker host that already has them pulls only the small layers on top.
+COPY fetch_weights.py weights-manifest.json /app/models/
+RUN python /app/models/fetch_weights.py fetch /app/models/checkpoints acestep-v15-turbo
+RUN python /app/models/fetch_weights.py fetch /app/models/checkpoints acestep-5Hz-lm-1.7B
+RUN python /app/models/fetch_weights.py fetch /app/models/checkpoints Qwen3-Embedding-0.6B vae ""
+COPY licenses/ /app/models/licenses/
 
 # System dependencies: git to clone the model repo at build time; ffmpeg because
 # ACE-Step writes mp3 (and opus/aac) by running the ffmpeg program, and without it
@@ -65,10 +73,11 @@ RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs')"
 COPY handler.py /app/handler.py
 COPY extract.py /app/extract.py
 
-# Load model weights from the Network Volume cache, never from the image (§5.3). This is
-# the pod path; on serverless, handler.py uses /runpod-volume/models/.cache instead.
-# Setting HF_HOME to any other value in the RunPod env overrides both (this exact value
-# counts as unset, since it can't be told apart from this ENV).
+# The serverless handler loads the baked weights: it points HF_HOME at /app/models/.cache and ACE-Step's checkpoints
+# folder at /app/models/checkpoints beside it. Setting ACESTEP_BAKED_MODELS to empty in the endpoint's settings goes
+# back to the network volume (the rollback path, with a volume attached).
+ENV ACESTEP_BAKED_MODELS=/app/models
+# The plain pod server's cache, on a pod's /workspace volume; the serverless handler doesn't use it.
 ENV HF_HOME=/workspace/models/.cache
 
 EXPOSE 8001

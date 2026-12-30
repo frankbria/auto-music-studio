@@ -15,6 +15,7 @@ vi.mock("@/contexts/model-selection-context", () => ({
     selectedModel: "base",
     isLoading: false,
   }),
+  useSelectedModelCredits: () => null,
 }))
 
 // The Add Voice modal reads the musician's real library (US-25.4).

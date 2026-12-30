@@ -89,6 +89,10 @@ export const LOCKED_FEATURES: Record<string, LockedFeature> = {
     name: "The XL model family",
     benefit: "create with the largest, highest-quality models",
   },
+  ace_music: {
+    name: "ACE Music",
+    benefit: "a paid plan to create with ACE Music v1.1 Preview",
+  },
 }
 
 export const FREE_FEATURES = [

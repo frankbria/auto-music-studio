@@ -231,4 +231,5 @@ class TestEnums:
         }
 
     def test_compute_target_values(self):
-        assert {t.value for t in ComputeTarget} == {"local", "remote"}
+        # "ace" is ACE Music's hosted API, chosen by model, never by routing (services/ace_music.py).
+        assert {t.value for t in ComputeTarget} == {"local", "remote", "ace"}

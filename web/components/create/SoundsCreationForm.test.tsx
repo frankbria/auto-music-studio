@@ -14,6 +14,7 @@ vi.mock("@/contexts/model-selection-context", () => ({
     selectedModel: "base",
     isLoading: false,
   }),
+  useSelectedModelCredits: () => null,
 }))
 
 // Stubbed so the unauthorized path's router.push("/login") never throws.

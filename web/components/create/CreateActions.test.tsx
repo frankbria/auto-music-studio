@@ -8,6 +8,10 @@ let state: CreditsState
 vi.mock("@/contexts/credits-context", () => ({
   useCredits: () => ({ state, refresh: vi.fn() }),
 }))
+let modelCredits: number | null = null
+vi.mock("@/contexts/model-selection-context", () => ({
+  useSelectedModelCredits: () => modelCredits,
+}))
 
 const withBalance = (balance: number): CreditsState => ({
   phase: "ready",
@@ -17,6 +21,23 @@ const withBalance = (balance: number): CreditsState => ({
 describe("CreateActions cost (#811)", () => {
   beforeEach(() => {
     state = { phase: "loading" }
+    modelCredits = null
+  })
+
+  it("says a model's own price when it has one (ACE Music)", () => {
+    state = withBalance(9)
+    modelCredits = 3
+    render(<CreateActions>x</CreateActions>)
+    expect(screen.getByText("3 credits, 9 left")).toBeInTheDocument()
+  })
+
+  it("points at more credits when the balance is short of a model's own price", () => {
+    state = withBalance(2)
+    modelCredits = 3
+    render(<CreateActions>x</CreateActions>)
+    expect(
+      screen.getByRole("link", { name: "Get more credits" })
+    ).toBeInTheDocument()
   })
 
   it("says what Create costs and what is left", () => {

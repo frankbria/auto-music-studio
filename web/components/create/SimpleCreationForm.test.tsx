@@ -35,6 +35,7 @@ vi.mock("@/contexts/model-selection-context", () => ({
     selectedModel: "base",
     isLoading: false,
   }),
+  useSelectedModelCredits: () => null,
 }))
 
 const submitGeneration = vi.fn()

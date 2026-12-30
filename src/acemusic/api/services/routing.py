@@ -35,6 +35,8 @@ class ComputeTarget(str, Enum):
 
     LOCAL = "local"
     REMOTE = "remote"
+    #: ACE Music's hosted API (``services/ace_music.py``), chosen by model, never by routing preference.
+    ACE = "ace"
 
 
 class ComputePreference(str, Enum):

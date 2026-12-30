@@ -23,6 +23,7 @@ on:
     paths:
       - "docker/**"
       - ".github/workflows/docker-publish.yml"
+      - "scripts/free-runner-disk.sh"
   # Allow manual publishing from the Actions tab.
   workflow_dispatch:
 
@@ -34,6 +35,8 @@ permissions:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    # A cold build fetches about 10 GB of weights and pushes about 20 GB.
+    timeout-minutes: 90
     # Only ever publish from main — a manual workflow_dispatch on a feature branch must
     # not overwrite the public `latest` tag. The `vars` context (unlike `secrets`) is
     # available in `if:`, so the whole job can be skipped rather than run empty.
@@ -52,6 +55,10 @@ jobs:
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # About 18 GB with the model weights built in; the script frees space and puts Docker where there's most room.
+      - name: Make room for an 18 GB image
+        run: bash scripts/free-runner-disk.sh
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
@@ -82,5 +89,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # The build cache lives in the registry beside the image: GitHub's cache holds 10 GB, less than the weights,
+          # and evicting them would rebuild and re-push 10 GB on every change. With it, a code change pushes only the
+          # layers after the weights, and worker hosts that have them pull only those.
+          cache-from: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/ace-step:buildcache
+          cache-to: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/ace-step:buildcache,mode=max,image-manifest=true,oci-mediatypes=true

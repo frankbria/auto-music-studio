@@ -225,7 +225,10 @@ class TestErrorTracking:
             "extra": {"user_id": "0123456789abcdef01234567"},
             "breadcrumbs": {
                 "values": [
-                    {"category": "httplib", "data": {"url": "https://x.test/a?token=t", "method": "GET", "body": "b"}},
+                    {
+                        "category": "httplib",
+                        "data": {"url": "https://u:p@x.test/v1/dl/tok?token=t", "method": "GET", "body": "b"},
+                    },
                     {"category": "acemusic", "message": "signed in someone@example.com", "level": "info"},
                 ]
             },
@@ -240,7 +243,7 @@ class TestErrorTracking:
         assert scrubbed["exception"]["values"][0]["value"] == "no user [redacted]"
         assert "extra" not in scrubbed
         assert scrubbed["breadcrumbs"]["values"] == [
-            {"category": "httplib", "data": {"url": "https://x.test/a", "method": "GET"}},
+            {"category": "httplib", "data": {"url": "https://x.test", "method": "GET"}},
             {"category": "acemusic", "level": "info", "message": "signed in [redacted]"},
         ]
 
