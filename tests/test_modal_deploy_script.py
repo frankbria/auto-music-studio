@@ -44,7 +44,7 @@ def _run(tmp_path: Path, token_text: str) -> tuple[subprocess.CompletedProcess, 
     "token_text",
     [
         f"MODAL_TOKEN_ID={FAKE_ID}\nMODAL_TOKEN_SECRET={FAKE_SECRET}\n",
-        f"export MODAL_TOKEN_ID={FAKE_ID}\nexport MODAL_TOKEN_SECRET={FAKE_SECRET}\n",  # the owner's file has this
+        f"export MODAL_TOKEN_ID={FAKE_ID}\nexport MODAL_TOKEN_SECRET={FAKE_SECRET}\n",
         f"# Modal\nexport MODAL_TOKEN_ID=\"{FAKE_ID}\"\nexport  MODAL_TOKEN_SECRET='{FAKE_SECRET}'\n",
     ],
 )
