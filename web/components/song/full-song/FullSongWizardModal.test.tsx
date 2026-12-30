@@ -21,9 +21,11 @@ vi.mock("@/lib/job-status", () => ({
 }))
 
 const updateClipTitle = vi.fn()
+const foldFullSongSteps = vi.fn()
 vi.mock("@/lib/clips", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/clips")>()),
   updateClipTitle: (...args: unknown[]) => updateClipTitle(...args),
+  foldFullSongSteps: (...args: unknown[]) => foldFullSongSteps(...args),
 }))
 
 let genCounter = 0
@@ -32,6 +34,7 @@ beforeEach(() => {
   genCounter = 0
   submitExtend.mockResolvedValue({ status: "accepted", jobId: "j", estimatedSeconds: 0 })
   updateClipTitle.mockResolvedValue({ ok: true })
+  foldFullSongSteps.mockResolvedValue({ ok: true })
   // Each section's extend completes with a fresh clip id, so we can assert the
   // next extend continues from the previously accepted clip.
   fetchJobStatus.mockImplementation(() =>
@@ -41,17 +44,18 @@ beforeEach(() => {
 
 afterEach(() => vi.clearAllMocks())
 
-function renderWizard(onClose = vi.fn()) {
+function renderWizard(onClose = vi.fn(), onFolded = vi.fn()) {
   render(
     <PlayerProvider>
       <FullSongWizardModal
         clip={makeClip({ id: "seed", duration: 30, title: "Seed", style_tags: ["lofi"] })}
         open
         onClose={onClose}
+        onFolded={onFolded}
       />
     </PlayerProvider>
   )
-  return { onClose }
+  return { onClose, onFolded }
 }
 
 describe("FullSongWizardModal", () => {
@@ -148,6 +152,57 @@ describe("FullSongWizardModal", () => {
       )
     )
     warn.mockRestore()
+  })
+
+  it("folds the accepted sections under the finished song and leaves a rejected attempt out", async () => {
+    const { onFolded } = renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    await screen.findByRole("button", { name: "Accept" })
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }))
+    await userEvent.click(screen.getByRole("button", { name: "Regenerate" }))
+    for (let i = 0; i < 6; i++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    }
+    expect(foldFullSongSteps).not.toHaveBeenCalled()
+
+    await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    await screen.findByText(/saved to your workspace/i)
+
+    await waitFor(() => expect(foldFullSongSteps).toHaveBeenCalledTimes(1))
+    expect(foldFullSongSteps).toHaveBeenCalledWith(
+      "gen-8",
+      "seed",
+      ["gen-2", "gen-3", "gen-4", "gen-5", "gen-6", "gen-7"],
+      "tok"
+    )
+    await waitFor(() => expect(onFolded).toHaveBeenCalledTimes(1))
+  })
+
+  it("doesn't ask for a refresh when the fold fails", async () => {
+    foldFullSongSteps.mockResolvedValue({ ok: false, status: 422, message: "No." })
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const { onFolded } = renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    for (let i = 0; i < 7; i++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    }
+    await screen.findByText(/saved to your workspace/i)
+
+    await waitFor(() => expect(warn).toHaveBeenCalled())
+    expect(onFolded).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it("folds nothing when the build is left before the last section", async () => {
+    const { onClose } = renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    await screen.findByRole("button", { name: "Accept" })
+
+    await userEvent.keyboard("{Escape}")
+
+    expect(onClose).toHaveBeenCalled()
+    expect(foldFullSongSteps).not.toHaveBeenCalled()
   })
 
   it("leaves an untitled seed's song untitled", async () => {

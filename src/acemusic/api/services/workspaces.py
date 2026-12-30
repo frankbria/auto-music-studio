@@ -97,6 +97,13 @@ async def create_workspace(user_id: str, name: str) -> Workspace:
     return workspace
 
 
+#: The owner's clips their Library lists: all but the sections folded under a full song. A folded section that
+#: moderation flagged or took down is listed anyway, since the appeal is on its card.
+LISTED_IN_LIBRARY: dict = {
+    "$or": [{"full_song_of": None}, {"flagged_at": {"$ne": None}}, {"removed_at": {"$ne": None}}]
+}
+
+
 async def list_workspaces(user_id: str) -> list[tuple[Workspace, int]]:
     """Return all of ``user_id``'s workspaces (oldest first) with clip counts."""
     user_oid = PydanticObjectId(user_id)
@@ -104,7 +111,7 @@ async def list_workspaces(user_id: str) -> list[tuple[Workspace, int]]:
     # One aggregation for all counts instead of a count query per workspace.
     rows = await Clip.aggregate(
         [
-            {"$match": {"user_id": user_oid}},
+            {"$match": {"user_id": user_oid, **LISTED_IN_LIBRARY}},
             {"$group": {"_id": "$workspace_id", "count": {"$sum": 1}}},
         ]
     ).to_list()
@@ -124,6 +131,11 @@ async def get_workspace(workspace_id: str, user_id: str) -> Workspace:
 async def count_clips(workspace: Workspace) -> int:
     """Number of clips stored in ``workspace``."""
     return await Clip.find(Eq(Clip.workspace_id, workspace.id)).count()
+
+
+async def count_listed_clips(workspace: Workspace) -> int:
+    """Number of songs ``workspace`` lists: its clips less the sections folded under a full song."""
+    return await Clip.find(Eq(Clip.workspace_id, workspace.id), LISTED_IN_LIBRARY).count()
 
 
 async def update_workspace(workspace_id: str, user_id: str, name: str) -> Workspace:

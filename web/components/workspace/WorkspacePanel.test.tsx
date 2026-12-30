@@ -6,6 +6,7 @@ import type { ReactNode } from "react"
 
 import { WorkspacePanel } from "@/components/workspace/WorkspacePanel"
 import { AuthContext } from "@/contexts/auth-context"
+import { setEditingModesForTests } from "@/lib/coming-soon"
 import type { Clip, Workspace } from "@/lib/workspace-clips"
 
 let clipsResult: { data: unknown; loading: boolean; fetching: boolean; error: boolean }
@@ -27,6 +28,14 @@ vi.mock("@/contexts/player-context", () => ({
 // no profile fetch runs during these list-focused tests.
 vi.mock("@/hooks/use-subscription-tier", () => ({
   useSubscriptionTier: () => ({ tier: "free", isFreeTier: true, isLoading: false }),
+}))
+
+vi.mock("@/components/song/full-song/FullSongWizardModal", () => ({
+  FullSongWizardModal: ({ onFolded }: { onFolded?: () => void }) => (
+    <button type="button" onClick={onFolded}>
+      Finish full song
+    </button>
+  ),
 }))
 
 // Cards mount a wired context menu (US-17.5) that needs auth context.
@@ -148,6 +157,23 @@ describe("WorkspacePanel", () => {
     expect(
       screen.getByText("Couldn't load clips. Please try again.")
     ).toBeInTheDocument()
+  })
+
+  it("reloads its clips once a full song's sections are folded under it", async () => {
+    setEditingModesForTests(["full-song"])
+    clipsResult = {
+      ...clipsResult,
+      data: { ...(clipsResult.data as object), clips: [clip("short-seed", { duration: 20 })] },
+    }
+    renderPanel()
+    const refreshKey = () => useClips.mock.lastCall?.[1]?.refreshKey
+
+    const before = refreshKey()
+    await userEvent.click(screen.getByRole("button", { name: "Get Full Song" }))
+    await userEvent.click(screen.getByRole("button", { name: "Finish full song" }))
+
+    expect(refreshKey()).toBe(before + 1)
+    setEditingModesForTests([])
   })
 
   it("renders the pagination indicator", () => {
