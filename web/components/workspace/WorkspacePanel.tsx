@@ -164,6 +164,7 @@ export function WorkspacePanel({
           clip={fullSongClip}
           open
           onClose={() => setFullSongClip(null)}
+          onFolded={() => setDeleteBump((n) => n + 1)}
         />
       )}
     </div>

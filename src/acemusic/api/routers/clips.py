@@ -296,6 +296,20 @@ async def public_clip_responses(clips: list[Clip], current_user_id: str | None) 
     ]
 
 
+class FullSongStepsRequest(BaseModel):
+    """The sections a finished Get Full Song build made, to fold under its song."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seed_id: str
+    clip_ids: Annotated[list[str], Field(min_length=1, max_length=clip_service.MAX_FULL_SONG_STEP_IDS)]
+
+
+class FullSongStepsResponse(BaseModel):
+    clip_id: str
+    folded: int
+
+
 class ClipListResponse(BaseModel):
     clips: list[ClipResponse]
     total: int
@@ -576,6 +590,17 @@ async def get_clip_children(
         total=len(children),
         children=[ClipSummary.from_clip(child) for child in children],
     )
+
+
+@router.post("/{clip_id}/full-song-steps", response_model=FullSongStepsResponse)
+async def fold_full_song_steps(
+    clip_id: str, body: FullSongStepsRequest, current: CurrentUser = Depends(require_existing_user)
+) -> FullSongStepsResponse:
+    """Fold a finished full song's section clips under it, so the Library lists one song."""
+    folded = await clip_service.fold_full_song_steps(
+        clip_id, current.user_id, seed_id=body.seed_id, step_ids=body.clip_ids
+    )
+    return FullSongStepsResponse(clip_id=clip_id, folded=folded)
 
 
 @router.patch("/{clip_id}", response_model=ClipResponse)

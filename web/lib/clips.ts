@@ -143,6 +143,47 @@ export async function updateClipTitle(
   )
 }
 
+/**
+ * Fold a finished full song's section clips under it (`POST /api/clips/{id}/full-song-steps`), so the Library lists
+ * one song. The server accepts only the extends this song was grown through from `seedId`.
+ */
+export async function foldFullSongSteps(
+  songId: string,
+  seedId: string,
+  clipIds: string[],
+  accessToken: string
+): Promise<
+  { ok: true } | { ok: false; status: number | null; message: string }
+> {
+  let res: Response
+  try {
+    res = await fetch(
+      `/api/clips/${encodeURIComponent(songId)}/full-song-steps`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ seed_id: seedId, clip_ids: clipIds }),
+      }
+    )
+  } catch {
+    return {
+      ok: false,
+      status: null,
+      message: "Couldn't reach the server. Please try again.",
+    }
+  }
+  if (res.ok) return { ok: true }
+  const detail = (await res.json().catch(() => ({}))) as { detail?: unknown }
+  const message =
+    typeof detail.detail === "string"
+      ? detail.detail
+      : "Couldn't tidy the full song's sections."
+  return { ok: false, status: res.status, message }
+}
+
 /** PATCH the clip proxy; a failure carries the server's string `detail`, else `fallback`. */
 async function patchClip(
   id: string,

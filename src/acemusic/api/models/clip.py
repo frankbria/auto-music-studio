@@ -51,6 +51,9 @@ class Clip(Document):
     seed: int | None = None
     inference_steps: int | None = None
     parent_clip_ids: list[PydanticObjectId] = Field(default_factory=list)
+    #: A section a Get Full Song build made on the way to its finished song: that song's id. Every clip list leaves
+    #: it out, so one full song is one song; its song page and the finished song's history still reach it.
+    full_song_of: PydanticObjectId | None = None
     generation_mode: str | None = None
     # The request parameters that produced this clip (US-10.3 iterative
     # generation), stored verbatim so an operation can be reproduced from its

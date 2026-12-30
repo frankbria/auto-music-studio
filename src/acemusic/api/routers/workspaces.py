@@ -115,7 +115,7 @@ async def get_workspace(
     current: CurrentUser = Depends(require_existing_user),
 ) -> WorkspaceResponse:
     workspace = await workspace_service.get_workspace(workspace_id, current.user_id)
-    clip_count = await workspace_service.count_clips(workspace)
+    clip_count = await workspace_service.count_listed_clips(workspace)
     return WorkspaceResponse.from_workspace(workspace, clip_count)
 
 
@@ -130,7 +130,7 @@ async def update_workspace(
         workspace = await workspace_service.get_workspace(workspace_id, current.user_id)
     else:
         workspace = await workspace_service.update_workspace(workspace_id, current.user_id, body.name)
-    clip_count = await workspace_service.count_clips(workspace)
+    clip_count = await workspace_service.count_listed_clips(workspace)
     return WorkspaceResponse.from_workspace(workspace, clip_count)
 
 
