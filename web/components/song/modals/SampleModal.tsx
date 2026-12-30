@@ -81,7 +81,7 @@ export function SampleModal({
       open={open}
       onOpenChange={handleOpenChange}
       title="Sample from song"
-      description="Extract a sample from a section of this clip."
+      description="Make a new track built around a section of this clip. The section you pick sets its sound; the new track is about 2 minutes long."
       state={edit.state}
       onSubmit={handleSubmit}
       canSubmit={canSubmit}
