@@ -70,7 +70,7 @@ describe("legal pages (#805)", () => {
     const { container } = render(await TermsPage())
 
     expect(container).toHaveTextContent(
-      "Songs are made by ACE-Step 1.5, an open-source music generation model"
+      "Most songs are made by ACE-Step 1.5, an open-source music generation model"
     )
     expect(container).toHaveTextContent(
       "released under the MIT License, Copyright (c) 2026 ACEStep"
@@ -78,6 +78,28 @@ describe("legal pages (#805)", () => {
     expect(container).toHaveTextContent("released under the Apache License 2.0")
     expect(container).toHaveTextContent(
       "We did not train the model and cannot check that statement ourselves."
+    )
+  })
+
+  it("names ACE Music, what it receives, and the training ban on its songs", async () => {
+    const terms = render(await TermsPage()).container
+    expect(terms).toHaveTextContent(
+      "you can also choose ACE Music v1.1 Preview, a music model hosted by ACE Music (TimeDomain Inc.)"
+    )
+    expect(terms).toHaveTextContent(
+      "Songs made with ACE Music (section 2) may not be used to train, fine-tune, distil"
+    )
+    expect(terms).toHaveTextContent(
+      "Improving the Service never includes training AI models on songs made with ACE Music."
+    )
+    terms.remove()
+
+    const privacy = render(await PrivacyPage()).container
+    expect(privacy).toHaveTextContent(
+      "ACE Music (TimeDomain Inc.), when you choose an ACE Music model"
+    )
+    expect(privacy).toHaveTextContent(
+      "Songs made with ACE Music are also kept by ACE Music for up to 7 days"
     )
   })
 

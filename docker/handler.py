@@ -47,6 +47,7 @@ import logging
 import math
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -467,6 +468,68 @@ def _stop_api_server() -> None:
         process.wait(timeout=10)
 
 
+#: The ACE-Step server's own output never reaches the worker's log: it goes to a file in the container's temp folder.
+#: ACE-Step logs every song's caption and lyrics at INFO (acestep/inference.py, ``generate_music``), and a worker's
+#: log (RunPod's, Modal's) outlives the job and is read outside it. ``ACESTEP_SERVER_OUTPUT`` may name another file,
+#: but only inside the temp folder, which the container alone holds: anything else (a network volume at
+#: /runpod-volume or /workspace, which outlives the worker) is ignored for the default.
+SERVER_OUTPUT_ENV = "ACESTEP_SERVER_OUTPUT"
+DEFAULT_SERVER_OUTPUT = os.path.join(tempfile.gettempdir(), "acestep-server.log")
+SERVER_COMMAND = ["uv", "run", "acestep-api"]
+
+
+def server_output_path(env) -> str:
+    """Where the server's output goes: ``ACESTEP_SERVER_OUTPUT`` if it is an absolute path inside the temp folder
+    (links resolved), else the default."""
+    asked = (env.get(SERVER_OUTPUT_ENV) or "").strip()
+    if not asked:
+        return DEFAULT_SERVER_OUTPUT
+    temp = os.path.realpath(tempfile.gettempdir())
+    path = os.path.realpath(asked)
+    if not os.path.isabs(asked) or os.path.commonpath([temp, path]) != temp or path == temp:
+        logger.warning("Ignoring %s=%s: the server's output stays in %s", SERVER_OUTPUT_ENV, asked, temp)
+        return DEFAULT_SERVER_OUTPUT
+    return path
+
+
+#: How much of the server's output a failed start shows on stderr.
+_START_FAILURE_TAIL_LINES = 40
+_START_FAILURE_TAIL_BYTES = 8000
+
+
+def _start_server_process(env: dict[str, str]) -> subprocess.Popen:
+    """``uv run acestep-api``, its output (stdout and stderr) to :func:`server_output_path`.
+
+    The file starts empty with each server, so until the server has answered its start-up check it holds nothing but
+    that server's start-up: no request has been sent to it yet.
+    """
+    with open(server_output_path(os.environ), "wb") as output:  # the server keeps its own copy of the handle
+        return subprocess.Popen(SERVER_COMMAND, cwd=APP_DIR, env=env, stdout=output, stderr=subprocess.STDOUT)
+
+
+def _print_start_failure_tail() -> None:
+    """Show why a server just started failed its start-up check: the tail of its output, on stderr.
+
+    Called only for a server started by the same call, before any request was sent to it, so the output holds
+    start-up messages and no user's prompt or lyrics (see :func:`_start_server_process`).
+    """
+    path = server_output_path(os.environ)
+    try:
+        with open(path, "rb") as output:
+            output.seek(0, os.SEEK_END)
+            output.seek(max(0, output.tell() - _START_FAILURE_TAIL_BYTES))
+            text = output.read().decode("utf-8", "replace")
+    except OSError as exc:
+        sys.stderr.write(f"ACE-Step server output unreadable at {path}: {type(exc).__name__}\n")
+        return
+    lines = text.splitlines()[-_START_FAILURE_TAIL_LINES:]
+    sys.stderr.write(
+        f"ACE-Step server failed its start-up check; the last {len(lines)} lines of {path}:\n"
+        + "".join(f"  {line}\n" for line in lines)
+    )
+    sys.stderr.flush()
+
+
 def start_api_server() -> bool:
     """Start the ACE-Step API server subprocess if needed and wait until it is healthy.
 
@@ -483,7 +546,8 @@ def start_api_server() -> bool:
     """
     global api_process
     env = _server_env()
-    if api_process is None or api_process.poll() is not None:
+    started_now = api_process is None or api_process.poll() is not None
+    if started_now:
         checkpoints = link_checkpoints(env["HF_HOME"])
         require_model_weights(checkpoints, env)
         logger.info(
@@ -492,12 +556,24 @@ def start_api_server() -> bool:
             checkpoints,
             "set" if "ACESTEP_API_KEY" in env else "not set",
         )
-        api_process = subprocess.Popen(
-            ["uv", "run", "acestep-api"],
-            cwd=APP_DIR,
-            env=env,
-        )
+        api_process = _start_server_process(env)
 
+    try:
+        healthy = _wait_until_healthy(env)
+    except HandlerError:
+        if started_now:
+            _print_start_failure_tail()
+        raise
+    if not healthy and started_now:
+        _print_start_failure_tail()
+    return healthy
+
+
+def _wait_until_healthy(env: dict[str, str]) -> bool:
+    """Poll the server until it answers with its models loaded (True), or the start-up budget runs out (False).
+
+    Raises :class:`HandlerError` at once for what waiting can't fix: a refused key, an exited process, missing models.
+    """
     # Bounded by wall time as well as by attempts: each probe can take up to its own 2 s timeout on top of the pause.
     deadline = time.monotonic() + _HEALTH_ATTEMPTS * _HEALTH_INTERVAL
     for _ in range(_HEALTH_ATTEMPTS):
@@ -521,7 +597,10 @@ def start_api_server() -> bool:
             pass
         exit_code = api_process.poll()
         if exit_code is not None:
-            raise HandlerError(f"ACE-Step API server failed to start: the server process exited with code {exit_code}")
+            raise HandlerError(
+                f"ACE-Step API server failed to start: the server process exited with code {exit_code}"
+                f" (its output is in {server_output_path(os.environ)} on the worker)"
+            )
         if time.monotonic() >= deadline:
             break
         time.sleep(_HEALTH_INTERVAL)
@@ -538,6 +617,53 @@ def handler(event: dict) -> dict:
     A stems or MIDI job (``"worker_task": "stems" | "midi"``) runs :func:`run_extraction` instead and never starts
     the ACE-Step server.
     """
+    try:
+        out = _handle(event)
+    except Exception as exc:  # noqa: BLE001 - else RunPod's SDK logs the exception's text and traceback on its log
+        out = _failure(f"Worker error ({type(exc).__name__}): {exc}")
+    if out.get("status") == "failed":
+        # One line on the worker's own log per failed job: our job id and a fixed reason. That log is RunPod's or
+        # Modal's, so it never carries the engine's own error text, which a future engine could fill with a lyric.
+        # The full text goes back to our API (Job.error_detail) and stays in the engine's file (server_output_path).
+        logger.error("Job %s failed on the worker: %s", (event or {}).get("id"), log_reason(out.get("error")))
+    return out
+
+
+# The fixed reasons the worker's log may show, by the start of the failure text this module writes. Anything else,
+# above all an engine's own error, is "engine error" (or "out of GPU memory" when it says so).
+_LOG_REASONS = (
+    (("ACE-Step API server failed to start", "ACESTEP_API_KEY"), "start-up"),
+    (("ACE-Step generation timed out",), "timeout"),
+    (("ACE-Step finished without an audio file",), "no audio"),
+    (
+        (
+            "Failed to deliver",
+            "Serverless audio delivery requires",
+            "ACEMUSIC_S3_BUCKET is set",
+            "Stems and MIDI need ACEMUSIC_S3_BUCKET",
+        ),
+        "delivery",
+    ),
+    (("The source audio", "Couldn't download the source audio"), "source audio download"),
+    (("Worker error (",), "worker error"),
+    (("Unknown worker task", "bpm must", "stem_urls must", "A stems job needs", "A midi job needs"), "bad request"),
+)
+_OUT_OF_MEMORY = re.compile(r"\bOOM\b|out of memory", re.IGNORECASE)
+
+
+def log_reason(error: object) -> str:
+    """The fixed reason the worker's log shows for a failure: never any of the failure's own text."""
+    text = str(error or "")
+    for prefixes, reason in _LOG_REASONS:
+        if text.startswith(prefixes):
+            return reason
+    if _OUT_OF_MEMORY.search(text):
+        return "out of GPU memory"
+    return "engine error"
+
+
+def _handle(event: dict) -> dict:
+    """:func:`handler`'s work: an extraction job, or a song or edit through the ACE-Step server."""
     input_data = (event or {}).get("input") or {}
     if "worker_task" in input_data:
         return run_extraction(input_data, (event or {}).get("id"))
@@ -887,7 +1013,7 @@ def _poll_until_complete(task_id: str) -> dict:
                 # so a finished task with no file is a failed song, not a finished one.
                 return _failure(
                     "ACE-Step finished without an audio file: saving the audio failed "
-                    "(see 'Failed to save audio file' in the worker log)"
+                    f"(see 'Failed to save audio file' in {server_output_path(os.environ)} on the worker)"
                 )
             urls = _deliver_audio(clip_urls, task_id)
             return {"status": "completed", "audio_urls": urls}
@@ -1036,7 +1162,14 @@ def _failure(message: str) -> dict:
     return {"status": "failed", "error": message, "audio_urls": []}
 
 
+def quiet_runpod_logs(env) -> None:
+    """Keep RunPod's SDK at INFO unless the endpoint asks for more: at its default, DEBUG, it logs every handler
+    output, a failure's full text included, on RunPod's log. Read once, when ``runpod`` is imported."""
+    env.setdefault("RUNPOD_LOG_LEVEL", "INFO")
+
+
 if __name__ == "__main__":  # pragma: no cover - exercised only inside the container
+    quiet_runpod_logs(os.environ)
     import runpod
 
     runpod.serverless.start({"handler": handler})
