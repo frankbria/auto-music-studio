@@ -7,6 +7,7 @@ only throttled workers does. The tests marked ``integration`` use the local Mong
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 
@@ -303,6 +304,22 @@ class TestNeverTwice:
         modal = _FakeModal()
         out = await _processor(runpod, modal, storage)._handle_generate(job)
         assert len(out["clip_ids"]) == 1
+        assert runpod.cancelled == ["rp-1"] and modal.spawned == []
+        assert (await Job.get(job.id)).compute_target == "remote"
+
+    async def test_a_shutdown_during_the_handoff_cancels_the_runpod_task(self, mongo_db, storage, clock):
+        _, job = await _runpod_job("fo-handoff-stop@example.com")
+
+        class _StoppedAtTheHandoff(_FakeRunPod):
+            def query_result(self, task_id):
+                if self.clock.now - self.started >= 185:
+                    raise asyncio.CancelledError
+                return super().query_result(task_id)
+
+        runpod = _StoppedAtTheHandoff(clock, live=0, queued_for=None)
+        modal = _FakeModal()
+        with pytest.raises(asyncio.CancelledError):
+            await _processor(runpod, modal, storage)._handle_generate(job)
         assert runpod.cancelled == ["rp-1"] and modal.spawned == []
         assert (await Job.get(job.id)).compute_target == "remote"
 
