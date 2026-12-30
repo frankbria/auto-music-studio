@@ -215,6 +215,9 @@ def test_on_the_runpod_path_too_no_marker_reaches_the_workers_output(worker_on_f
     for marker in MARKERS.values():
         assert marker not in logged, f"{marker!r} reached the worker's output"
     assert all(marker in default.read_text() for marker in MARKERS.values())
+    # Our own line for the failed job is on the worker's log: the job id and the reason.
+    failed = [r for r in caplog.records if r.levelno == logging.ERROR and "job-runpod" in r.getMessage()]
+    assert len(failed) == 1 and failed[0].getMessage() == "Job job-runpod failed on the worker: delivery"
 
 
 class TestAFailedStartShowsWhy:
