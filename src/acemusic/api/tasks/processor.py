@@ -833,7 +833,11 @@ class JobProcessor:
                     if remote:
                         await self._cancel_remote(client, task_id)
                     raise
-                result = await self._runpod_kept(client, task_id, poll_interval, timeout)
+                try:
+                    result = await self._runpod_kept(client, task_id, poll_interval, timeout)
+                except BaseException:
+                    await self._cancel_remote(client, task_id)
+                    raise
                 if result is None:
                     raise _MoveToModal(refused) from None
             except BaseException:
