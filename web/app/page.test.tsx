@@ -133,11 +133,28 @@ describe("home page (#722)", () => {
       "From 6 USD a month billed yearly (10 USD monthly)"
     )
     expect(table).toHaveTextContent("10 songs a month, 2 versions each")
-    expect(within(table).getAllByLabelText("Not compared")).toHaveLength(3)
-    expect(screen.getByText(/Compared on 29 Dec 2026/)).toBeInTheDocument()
+    expect(within(table).getAllByLabelText("Not compared")).toHaveLength(1)
+    expect(screen.getByText(/Compared on 29 Dec 2026/)).toHaveTextContent(
+      "checked in the Mozart app on 30 Dec 2026"
+    )
     expect(
       screen.getByRole("link", { name: "suno.com/pricing" })
     ).toHaveAttribute("href", "https://suno.com/pricing")
+  })
+
+  it("shows Mozart AI's free plan as checked in its app", () => {
+    render(<HomePage />)
+    const table = screen.getByRole("table")
+    for (const row of [
+      "Commercial use on the free plan",
+      "Buy extra credits without a subscription",
+    ]) {
+      const cells = within(
+        within(table).getByRole("rowheader", { name: row }).closest("tr")!
+      ).getAllByRole("cell")
+      expect(within(cells[0]).getByLabelText("Yes")).toBeInTheDocument()
+      expect(within(cells[2]).getByLabelText("No")).toBeInTheDocument()
+    }
   })
 
   it("stacks the comparison into one card per row on phones", () => {
