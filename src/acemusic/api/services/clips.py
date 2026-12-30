@@ -423,7 +423,7 @@ async def list_clips(
     filter is validated for ownership first and raises 404 like any other
     workspace access.
     """
-    query: dict = {"user_id": PydanticObjectId(user_id), "full_song_of": None}
+    query: dict = {"user_id": PydanticObjectId(user_id), "$and": [workspace_service.LISTED_IN_LIBRARY]}
     if workspace_id is not None:
         workspace = await workspace_service.get_workspace(workspace_id, user_id)
         query["workspace_id"] = workspace.id

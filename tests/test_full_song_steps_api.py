@@ -177,6 +177,18 @@ class TestFold:
         listed = await _listed_ids(client, settings, user)
         assert listed == {str(seed.id), str(song.id), str(rejected.id), str(steps[0].id)}
 
+    @pytest.mark.parametrize("field", ["flagged_at", "removed_at"])
+    async def test_a_section_under_moderation_stays_listed_for_its_appeal(self, client, settings, field) -> None:
+        user, workspace, seed, steps, song, rejected = await _build(f"fold-moderated-{field}@example.com")
+        await _fold(client, settings, user, song, seed, steps)
+        await Clip.find_one({"_id": steps[0].id}).update({"$set": {field: datetime(2026, 12, 30, tzinfo=timezone.utc)}})
+
+        listed = await _listed_ids(client, settings, user)
+        assert listed == {str(seed.id), str(song.id), str(rejected.id), str(steps[0].id)}
+        assert await _listed_ids(client, settings, user, search="extended") == {str(rejected.id), str(steps[0].id)}
+        workspace_resp = await client.get(f"{WORKSPACES_URL}/{workspace.id}", headers=_auth(user, settings))
+        assert workspace_resp.json()["clip_count"] == 4
+
     async def test_a_long_build_folds_every_section(self, client, settings) -> None:
         user = await make_user("fold-long@example.com")
         workspace = Workspace(name="WS", user_id=user.id)
