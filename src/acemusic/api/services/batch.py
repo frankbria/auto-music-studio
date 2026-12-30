@@ -19,6 +19,7 @@ from beanie import PydanticObjectId
 
 from ..models import BatchClipEntry, BatchJob
 from . import clips as clip_service
+from .audio_conversion import CONVERSION_FORMATS
 from .clips import native_format
 from .export import create_export_job
 from .extraction import STEMS_JOB_TYPE, create_extraction_job
@@ -54,15 +55,15 @@ async def create_batch(
         if clip is None:
             entries.append(BatchClipEntry(clip_id=clip_id, error="Clip not found."))
             continue
-        # Stems extraction (torchaudio / basic-pitch) needs a wav source; export
-        # transcodes through ffmpeg, which reads any supported format, so the
-        # wav-only gate applies to stems only (matches the single-clip endpoints).
+        # The stems job converts mp3 and flac to wav itself; export transcodes
+        # through ffmpeg, which reads any supported format, so the format gate
+        # applies to stems only (matches the single-clip endpoint).
         src_fmt = native_format(clip)
-        if operation == BATCH_STEMS_OPERATION and src_fmt != "wav":
+        if operation == BATCH_STEMS_OPERATION and src_fmt not in CONVERSION_FORMATS:
             entries.append(
                 BatchClipEntry(
                     clip_id=clip_id,
-                    error=f"unsupported format {src_fmt!r}; only wav is supported.",
+                    error=f"unsupported format {src_fmt!r}; only wav, mp3 and flac are supported.",
                 )
             )
             continue
