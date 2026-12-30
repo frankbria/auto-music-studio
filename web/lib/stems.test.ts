@@ -162,7 +162,8 @@ describe("submitStems", () => {
     )
     expect(await submitStems("song", "tok")).toEqual({
       status: "error",
-      detail: "Couldn't start separating this song. Please try again.",
+      detail:
+        "Something went wrong starting this. Please try again — you won't be charged twice for the same stems.",
     })
   })
 
@@ -170,7 +171,8 @@ describe("submitStems", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")))
     expect(await submitStems("song", "tok")).toEqual({
       status: "error",
-      detail: "Couldn't start separating this song. Please try again.",
+      detail:
+        "Something went wrong starting this. Please try again — you won't be charged twice for the same stems.",
     })
   })
 })

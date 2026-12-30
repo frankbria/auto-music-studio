@@ -16,7 +16,8 @@ export type StemsLookup =
   | { status: "unauthorized" }
   | { status: "error" }
 
-const COULDNT_START = "Couldn't start separating this song. Please try again."
+const COULDNT_START =
+  "Something went wrong starting this. Please try again — you won't be charged twice for the same stems."
 const NOT_FOUND = "This song couldn't be found. It may have been deleted."
 
 const stemsPath = (clipId: string) =>
