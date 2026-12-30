@@ -164,6 +164,9 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
                     ),
                     runpod_timeout=settings.runpod_timeout,
                     runpod_queue_timeout=settings.runpod_queue_timeout,
+                    # How long RunPod may show no live worker before a song fails, or moves to Modal with the
+                    # failover on: one number for both.
+                    runpod_queue_grace=settings.modal_failover_after_seconds,
                     runpod_poll_interval=settings.runpod_poll_interval,
                     # Mastering (US-12.2 Dolby.io + US-12.3 LANDR/Bakuage
                     # fallback): the orchestrator selects the requested backend
@@ -207,6 +210,10 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
                     ),
                     modal_timeout=settings.modal_timeout,
                     modal_poll_interval=settings.modal_poll_interval,
+                    modal_failover=settings.modal_failover_on,
+                    modal_models=settings.modal_model_set,
+                    modal_daily_job_cap=settings.modal_daily_job_cap,
+                    runpod_primary_model=settings.runpod_primary_model,
                 )
                 await processor.start()
             app_.state.job_processor = processor
