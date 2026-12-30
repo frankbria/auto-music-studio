@@ -36,9 +36,16 @@ def log_at_startup(settings: ApiSettings) -> None:
     """Say at start whether Modal is set up and for how many forced users, never its token."""
     forced = len(settings.modal_force_user_set)
     if not settings.modal_ready:
+        if settings.modal_failover_enabled:
+            logger.warning("Modal failover is switched on but Modal has no token: it is off")
         logger.info("Modal: off%s", " (forced users listed, but no token)" if forced else "")
         return
-    logger.info("Modal: ready, %d forced user(s), cap %d songs a day", forced, settings.modal_daily_job_cap)
+    logger.info(
+        "Modal: ready, failover %s, %d forced user(s), cap %d songs a day",
+        "on" if settings.modal_failover_on else "off",
+        forced,
+        settings.modal_daily_job_cap,
+    )
 
 
 def forced(settings: ApiSettings, user_id: object, *, mode: str, voice_model_id: object) -> bool:
@@ -94,6 +101,11 @@ async def _reserve(cap: int) -> str | None:
         if await _counts().find_one_and_update(under_cap, {"$inc": {"sent": 1}}) is None:
             return None
     return day
+
+
+async def take_place(cap: int) -> bool:
+    """Take one of today's places for a song the failover moves to Modal; False when the cap is reached."""
+    return cap > 0 and await _reserve(cap) is not None
 
 
 @asynccontextmanager

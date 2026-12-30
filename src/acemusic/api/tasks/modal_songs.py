@@ -10,6 +10,8 @@
 * **Polling:** every ``poll_interval`` seconds until ``timeout`` from the start of this run. Given up on, or failed,
   the call is cancelled so it stops using Modal's budget. A shutdown leaves it running: the requeued job reads it.
 * **Storing:** Modal returns the audio itself (it has no storage credentials). Each clip is stored with our others.
+  Each output's clip id is saved on the job (``Job.provider_clips``, keyed ``<call id>#<n>``) before any is stored, so
+  a job requeued after a crash reuses a clip that is there, and stores a missing one under the same id, never twice.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
+
+from beanie import PydanticObjectId
 
 from acemusic.modal_client import ModalClient, ModalError, ModalRefusedError
 
@@ -30,7 +34,7 @@ logger = logging.getLogger(__name__)
 #: The formats a clip may be stored as; anything else from Modal is stored as the format the job asked for.
 _FORMATS = ("wav", "mp3", "flac")
 
-StoreClip = Callable[[bytes, str], Awaitable[Clip]]
+StoreClip = Callable[[bytes, str, PydanticObjectId], Awaitable[Clip]]
 
 
 #: How long a shutdown waits for a spawn already in flight, to save the call Modal accepts.
@@ -110,8 +114,8 @@ async def run_modal_job(
 ) -> list[str]:
     """Make the job's song on Modal and store its clips; returns their ids.
 
-    ``store_clip(data, fmt)`` uploads one clip and inserts it; the caller rolls back what was stored if a later clip
-    fails.
+    ``store_clip(data, fmt, clip_id)`` uploads one clip and inserts it under that id; the caller rolls back what was
+    stored if a later clip fails.
     """
     call_id = job.modal_call_id or await _spawn(client, job, submit_kwargs)
     try:
@@ -122,4 +126,16 @@ async def run_modal_job(
         await asyncio.to_thread(client.cancel, call_id)
         raise
     wanted = (job.input_params or {}).get("format") or "wav"
-    return [str((await store_clip(data, fmt)).id) for data, fmt in _clips(out, wanted)]
+    outputs = _clips(out, wanted)
+    keys = [f"{call_id}#{n}" for n in range(len(outputs))]
+    clips = {entry["task_id"]: entry["clip_id"] for entry in job.provider_clips or []}
+    if any(key not in clips for key in keys):
+        clips.update({key: str(PydanticObjectId()) for key in keys if key not in clips})
+        await job.set({Job.provider_clips: [{"task_id": key, "clip_id": clip} for key, clip in clips.items()]})
+    clip_ids = []
+    for key, (data, fmt) in zip(keys, outputs):
+        clip_id = PydanticObjectId(clips[key])
+        if await Clip.get(clip_id) is None:
+            await store_clip(data, fmt, clip_id)
+        clip_ids.append(str(clip_id))
+    return clip_ids

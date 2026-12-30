@@ -443,6 +443,26 @@ class TestJob:
         await _processor(modal, storage)._handle_generate(job)
         assert modal.spawned == []
 
+    async def test_a_job_requeued_after_its_clips_were_stored_stores_none_twice(self, mongo_db, storage):
+        user, job = await _modal_job("modal-recover-all@example.com")
+        modal = _FakeModal()
+        first = await _processor(modal, storage)._handle_generate(job)
+        again = await _processor(modal, storage)._handle_generate(await Job.get(job.id))
+        assert again["clip_ids"] == first["clip_ids"]
+        assert await Clip.find(Clip.user_id == user.id).count() == 2
+        assert len(modal.spawned) == 1
+
+    async def test_a_job_requeued_between_its_clips_stores_only_the_missing_one(self, mongo_db, storage):
+        user, job = await _modal_job("modal-recover-one@example.com")
+        modal = _FakeModal()
+        first = await _processor(modal, storage)._handle_generate(job)
+        await (await Clip.get(PydanticObjectId(first["clip_ids"][1]))).delete()
+        again = await _processor(modal, storage)._handle_generate(await Job.get(job.id))
+        assert again["clip_ids"] == first["clip_ids"]
+        assert await Clip.find(Clip.user_id == user.id).count() == 2
+        saved = await Job.get(job.id)
+        assert [entry["task_id"] for entry in saved.provider_clips] == ["fc-1#0", "fc-1#1"]
+
     async def test_a_budget_refusal_fails_cleanly_refunded_and_says_budget(self, mongo_db, storage, caplog):
         caplog.set_level(logging.ERROR)
         user, job = await _modal_job("modal-budget@example.com")
