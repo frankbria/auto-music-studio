@@ -12,8 +12,9 @@ import { routerMock } from "./test/router-mock"
 // The editing tools' and voices' own suites exercise them; tests of the "coming soon" state turn it back on.
 beforeEach(() => {
   setComingSoonForTests(false)
-  // No API in unit tests: start with no modes listed, and mark the list loaded so nothing is fetched.
-  setEditingModesForTests([])
+  // No API in unit tests: list only stems (which follows the list alone), and mark the list loaded so nothing is
+  // fetched.
+  setEditingModesForTests(["stems"])
 })
 
 // One shared router instance so a test capturing `const { push } = useRouter()`

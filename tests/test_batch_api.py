@@ -239,17 +239,26 @@ class TestBatchStemsEnqueue:
         assert by_clip[bogus]["status"] == "failed"
         assert by_clip[str(good.id)]["status"] in {"queued", "processing"}
 
-    async def test_non_wav_clip_becomes_failed_entry(self, client, settings) -> None:
+    async def test_unconvertible_clip_becomes_failed_entry(self, client, settings) -> None:
         user = await make_user("batch-stems-nonwav@example.com", tier=PRO)
+        ws = await _make_workspace(user)
+        aac = await _insert_clip(user, ws, fmt="aac")
+
+        resp = await client.post(_stems_url(), json={"clip_ids": [str(aac.id)]}, headers=_auth_headers(user, settings))
+        assert resp.status_code == 202
+        assert resp.json()["sub_job_ids"] == []
+        assert await Job.count() == 0  # no sub-job queued for the bad clip
+        batch = await BatchJob.get(PydanticObjectId(resp.json()["batch_job_id"]))
+        assert "aac" in (batch.entries[0].error or "")
+
+    async def test_mp3_clip_is_queued(self, client, settings) -> None:
+        user = await make_user("batch-stems-mp3@example.com", tier=PRO)
         ws = await _make_workspace(user)
         mp3 = await _insert_clip(user, ws, fmt="mp3")
 
         resp = await client.post(_stems_url(), json={"clip_ids": [str(mp3.id)]}, headers=_auth_headers(user, settings))
         assert resp.status_code == 202
-        assert resp.json()["sub_job_ids"] == []
-        assert await Job.count() == 0  # no sub-job queued for the bad clip
-        batch = await BatchJob.get(PydanticObjectId(resp.json()["batch_job_id"]))
-        assert "mp3" in (batch.entries[0].error or "")
+        assert len(resp.json()["sub_job_ids"]) == 1
 
     async def test_50_clips_is_accepted(self, client, settings) -> None:
         # The 50-clip boundary is allowed (51 is rejected by validation, tested

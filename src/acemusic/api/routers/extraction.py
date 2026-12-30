@@ -41,6 +41,7 @@ from ..services import (
     extraction as extraction_service,
     extraction_modes,
 )
+from ..services.audio_conversion import CONVERSION_FORMATS
 from ..services.routing import ComputeTarget
 from ..services.tiers import Capability
 from ..settings import ApiSettings
@@ -73,6 +74,15 @@ def _require_wav(clip: Clip) -> None:
     fmt = clip_service.native_format(clip)
     if fmt != "wav":
         raise _unprocessable(f"unsupported format {fmt!r} for extraction; currently only wav is supported.")
+
+
+STEMS_FORMAT_DETAIL = "Stems can be made from WAV, MP3 or FLAC songs only. You haven't been charged."
+
+
+def _require_stems_format(clip: Clip) -> None:
+    """422 unless the clip's audio is one the stems job can convert to wav (``audio_conversion``)."""
+    if clip_service.native_format(clip) not in CONVERSION_FORMATS:
+        raise _unprocessable(STEMS_FORMAT_DETAIL)
 
 
 def _target(settings: ApiSettings, mode: str) -> ComputeTarget | None:
@@ -148,7 +158,7 @@ async def separate_stems(
         response.status_code = status.HTTP_200_OK
         return _stems_result(clip, existing)
 
-    _require_wav(clip)
+    _require_stems_format(clip)
     refuse_unless_available(availability.stems_available(settings), availability.STEMS_COMING_SOON_DETAIL)
     # Charged only once the cache miss and the format check have passed, so a
     # request that was never going to run costs nothing (US-26.1).

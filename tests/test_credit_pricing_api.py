@@ -315,15 +315,15 @@ class TestNewlyPricedActions:
 
     @pytest.mark.parametrize("op", ["stems", "midi"])
     async def test_a_rejected_request_costs_nothing(self, client, settings, op) -> None:
-        # Non-wav is rejected before the charge, so a request that could never run
-        # is free — the ordering that makes pricing these fair.
-        user = await make_user(f"{op}-mp3@example.com", tier=PRO, credits_balance=10.0)
+        # A format the job can't read is rejected before the charge, so a request
+        # that could never run is free — the ordering that makes pricing these fair.
+        user = await make_user(f"{op}-aac@example.com", tier=PRO, credits_balance=10.0)
         workspace_id = PydanticObjectId()
         clip = Clip(
             user_id=user.id,
             workspace_id=workspace_id,
-            file_path=f"{user.id}/{workspace_id}/clips/source.mp3",
-            format="mp3",
+            file_path=f"{user.id}/{workspace_id}/clips/source.aac",
+            format="aac",
             duration=30.0,
         )
         await clip.insert()

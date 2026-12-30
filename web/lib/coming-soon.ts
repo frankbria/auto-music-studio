@@ -20,6 +20,7 @@ export const XL_MODELS_COMING_SOON = true
  * the live deployment doesn't have yet, and the API refuses them before charging (`services/availability.py`,
  * `video_enabled`). While this is true, the plan lists mark them "coming soon" and the song menus show their actions
  * as coming soon. Remaster, which runs on the API itself, is not one of them. Set this to false once they run live.
+ * The song menus' Stems no longer waits on this: it shows once the API lists `stems` under `extraction`.
  */
 export const PAID_EXTRAS_COMING_SOON = true
 
@@ -41,7 +42,6 @@ const COMING_SOON_ACTIONS: ReadonlySet<SongActionId> = new Set<SongActionId>([
 ])
 
 const PAID_EXTRA_ACTIONS: ReadonlySet<SongActionId> = new Set<SongActionId>([
-  "download-stems",
   "send-mastering",
   "create-video",
 ])
@@ -58,6 +58,11 @@ const ACTION_MODES: Partial<Record<SongActionId, string>> = {
   extend: "extend",
   "get-full-song": "full-song",
   sample: "sample",
+}
+
+/** Stems and MIDI: each shows once the API lists it under `extraction` (it runs on the API's host or the worker). */
+const EXTRACTION_ACTION_MODES: Partial<Record<SongActionId, string>> = {
+  "download-stems": "stems",
 }
 
 let comingSoon = EDITING_TOOLS_COMING_SOON
@@ -90,11 +95,14 @@ export function loadEditingModes(): void {
       if (!res.ok) throw new Error(`editing modes: HTTP ${res.status}`)
       return res.json()
     })
-    .then((body: { modes?: unknown }) => {
-      const modes = Array.isArray(body.modes)
-        ? body.modes.filter((m): m is string => typeof m === "string")
-        : []
-      setEnabledModes(new Set(modes))
+    .then((body: { modes?: unknown; extraction?: unknown }) => {
+      const names = (list: unknown) =>
+        Array.isArray(list)
+          ? list.filter((m): m is string => typeof m === "string")
+          : []
+      setEnabledModes(
+        new Set([...names(body.modes), ...names(body.extraction)])
+      )
       nextModesLoadAt = Date.now() + MODES_FRESH_MS
     })
     .catch(() => {
@@ -123,6 +131,8 @@ export function getServerEditingModes(): ReadonlySet<string> {
 }
 
 export function isSongActionComingSoon(id: SongActionId): boolean {
+  const extraction = EXTRACTION_ACTION_MODES[id]
+  if (extraction) return !enabledModes.has(extraction)
   if (paidExtrasComingSoon && PAID_EXTRA_ACTIONS.has(id)) return true
   if (!COMING_SOON_ACTIONS.has(id) || !comingSoon) return false
   const mode = ACTION_MODES[id]

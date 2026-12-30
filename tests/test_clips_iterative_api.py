@@ -152,7 +152,7 @@ class TestEditingModes:
         for operation in [*CLIP_OPS, "full-song"]:
             resp = client.post(_op_url(PydanticObjectId(), operation), json={}, headers=headers)
             assert resp.status_code == 503, operation
-        assert client.get(f"{API_V1_PREFIX}/editing/modes").json() == {"modes": []}
+        assert client.get(f"{API_V1_PREFIX}/editing/modes").json()["modes"] == []
 
     def test_a_listed_mode_is_on_and_the_rest_stay_off(self) -> None:
         client, headers = self._client("extend")
@@ -176,13 +176,13 @@ class TestEditingModes:
         body = {"clip_ids": [str(PydanticObjectId()), str(PydanticObjectId())]}
         assert client.post(MASHUP_URL, json=body, headers=headers).status_code == 503
         assert client.post(_op_url(PydanticObjectId(), "extend"), json={}, headers=headers).status_code == 503
-        assert client.get(f"{API_V1_PREFIX}/editing/modes").json() == {"modes": []}
+        assert client.get(f"{API_V1_PREFIX}/editing/modes").json()["modes"] == []
 
     def test_the_app_is_told_only_the_listed_modes_without_signing_in(self) -> None:
         client, _ = self._client(" Cover , extend,mashup,typo")
         resp = client.get(f"{API_V1_PREFIX}/editing/modes")
         assert resp.status_code == 200
-        assert resp.json() == {"modes": ["cover", "extend"]}
+        assert resp.json()["modes"] == ["cover", "extend"]
 
     def test_a_listed_mode_still_refuses_a_custom_voice(self) -> None:
         # Custom voices stay under editing_tools_enabled: their adapter is a file on a local engine's host.

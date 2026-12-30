@@ -85,6 +85,8 @@ export type MashupPayload = {
 /** One editing endpoint's accepted-job / error outcome, classified for the UI. */
 export type EditSubmitResult =
   | { status: "accepted"; jobId: string; estimatedSeconds: number }
+  /** Already made (a stems request for a song that has them): no job, nothing charged. */
+  | { status: "done"; clipIds: string[] }
   | { status: "unauthorized" }
   | { status: "invalid"; detail: string }
   | {
@@ -193,7 +195,9 @@ async function postEdit(
  * JSON `postEdit` above and the multipart `saveClipVersion` below so both hit
  * the same status → UI mapping.
  */
-async function classifyEditResponse(res: Response): Promise<EditSubmitResult> {
+export async function classifyEditResponse(
+  res: Response
+): Promise<EditSubmitResult> {
   if (res.status === 202) {
     const body = await res.json().catch(() => ({}))
     const { job_id: jobId, estimated_time_seconds: estimated } = body as {

@@ -19,7 +19,8 @@ export type ClipEditState =
   | { phase: "submitting" }
   | { phase: "polling"; estimatedSeconds: number; progress?: string }
   | { phase: "success"; clipIds: string[] }
-  | { phase: "error"; message: string }
+  /** `jobFailed`: the job ran and failed (and was refunded), as opposed to a refused request. */
+  | { phase: "error"; message: string; jobFailed?: boolean }
 
 /** A per-modal closure that builds + submits the request, returning the result. */
 export type ClipEditSubmitFn = () => Promise<EditSubmitResult>
@@ -107,7 +108,7 @@ export function useClipEdit(): UseClipEdit {
         // deduction for work they were not charged for, until something else
         // happens to refresh.
         refreshCreditsRef.current()
-        setState({ phase: "error", message: result.error })
+        setState({ phase: "error", message: result.error, jobFailed: true })
         return
       case "unauthorized":
         jobRef.current = null
@@ -164,6 +165,9 @@ export function useClipEdit(): UseClipEdit {
           })
           // Poll immediately so a fast job doesn't idle through the first interval.
           void poll()
+          return
+        case "done":
+          setState({ phase: "success", clipIds: result.clipIds })
           return
         case "unauthorized":
           router.push("/login")

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   isSongActionComingSoon,
   setComingSoonForTests,
+  setEditingModesForTests,
 } from "@/lib/coming-soon"
 import {
   ENTERPRISE_FEATURES,
@@ -40,8 +41,9 @@ describe("plan lists sell only what runs live", () => {
     )
   })
 
-  it("show stems, Send to Mastering and video as coming soon in the song menus, but not Remaster", () => {
+  it("show stems (until the API lists it), Send to Mastering and video as coming soon in the song menus, but not Remaster", () => {
     setComingSoonForTests(true)
+    setEditingModesForTests([])
     expect(isSongActionComingSoon("download-stems")).toBe(true)
     expect(isSongActionComingSoon("send-mastering")).toBe(true)
     expect(isSongActionComingSoon("create-video")).toBe(true)

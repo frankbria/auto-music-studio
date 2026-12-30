@@ -44,6 +44,7 @@ from acemusic.stems_client import STEM_LABELS, StemsClient
 from acemusic.storage import StorageBackend
 
 from ..models import Clip, Job
+from ..services.audio_conversion import convert_audio_format
 from ..services.clips import native_format
 from ..services.extraction import MIDI_JOB_TYPE, STEMS_JOB_TYPE
 from .common import JobProcessingError, download_clip, load_source_clip, rollback_clips, store_clip
@@ -96,6 +97,18 @@ class RemoteExtraction:
         return produced
 
 
+async def _source_as_wav(storage: StorageBackend, source: Clip) -> bytes:
+    """The source clip's audio as wav: an MP3 or FLAC upload is converted here, so the separator only reads wav."""
+    data = await download_clip(storage, source)
+    fmt = native_format(source)
+    if fmt == "wav":
+        return data
+    try:
+        return await asyncio.to_thread(convert_audio_format, data, fmt, "wav")
+    except Exception as exc:
+        raise JobProcessingError(f"Couldn't convert clip {source.id} from {fmt} to wav: {exc}") from exc
+
+
 async def process_stems_job(
     job: Job, storage: StorageBackend, remote: RemoteExtraction | None = None
 ) -> dict[str, Any]:
@@ -109,8 +122,8 @@ async def process_stems_job(
     source = await load_source_clip(job)
 
     with tempfile.TemporaryDirectory(prefix="acemusic-stems-") as tmp_dir:
-        input_path = Path(tmp_dir) / f"source.{native_format(source)}"
-        input_path.write_bytes(await download_clip(storage, source))
+        input_path = Path(tmp_dir) / "source.wav"
+        input_path.write_bytes(await _source_as_wav(storage, source))
         if remote is not None:
             produced = await remote.run(STEMS_JOB_TYPE, STEM_LABELS, src_audio_path=str(input_path))
         else:

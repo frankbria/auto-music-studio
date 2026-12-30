@@ -50,6 +50,38 @@ describe("editing tools follow the API's list", () => {
     expect(isSongActionComingSoon("mashup")).toBe(true)
   })
 
+  it("keeps Stems coming soon until the API lists stems", () => {
+    setComingSoonForTests(true)
+    setEditingModesForTests(["extend", "midi"])
+    expect(isSongActionComingSoon("download-stems")).toBe(true)
+  })
+
+  it("follows the API's list for Stems even with the paid extras released", () => {
+    setComingSoonForTests(false)
+    setEditingModesForTests([])
+    expect(isSongActionComingSoon("download-stems")).toBe(true)
+    setEditingModesForTests(["stems"])
+    expect(isSongActionComingSoon("download-stems")).toBe(false)
+  })
+
+  it("offers Stems once the API lists it under extraction, and nothing else with it", async () => {
+    setComingSoonForTests(true)
+    setEditingModesForTests([], false)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ modes: [], extraction: ["stems"] }),
+      })
+    )
+    loadEditingModes()
+    await vi.waitFor(() =>
+      expect(isSongActionComingSoon("download-stems")).toBe(false)
+    )
+    expect(isSongActionComingSoon("extend")).toBe(true)
+    expect(isSongActionComingSoon("send-mastering")).toBe(true)
+  })
+
   it("loads the list from the same-origin proxy", async () => {
     setComingSoonForTests(true)
     setEditingModesForTests([], false)

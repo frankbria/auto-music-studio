@@ -179,6 +179,30 @@ class TestAvailability:
         assert not real_checks.midi_available()
 
 
+class TestTheAppIsTold:
+    """``GET /editing/modes`` lists stems and MIDI as they run, so the app shows them only then."""
+
+    def _extraction(self, settings: ApiSettings) -> list[str]:
+        from fastapi.testclient import TestClient
+
+        settings = settings.model_copy(update={"job_processor_enabled": False})
+        resp = TestClient(create_app(settings)).get(f"{API_V1_PREFIX}/editing/modes")
+        assert resp.status_code == 200
+        return resp.json()["extraction"]
+
+    def test_off_lists_neither(self, real_checks):
+        assert self._extraction(_settings(**_REMOTE_READY)) == []
+
+    def test_stems_switched_on_is_listed_alone(self, real_checks):
+        assert self._extraction(_settings(extraction_modes="stems", **_REMOTE_READY)) == ["stems"]
+
+    def test_switched_on_without_the_worker_is_not_listed(self, real_checks):
+        assert self._extraction(_settings(extraction_modes="stems,midi")) == []
+
+    def test_both_switched_on_are_listed(self, real_checks):
+        assert self._extraction(_settings(extraction_modes="stems,midi", **_REMOTE_READY)) == ["midi", "stems"]
+
+
 # ---------------------------------------------------------------------------
 # What is sent to the worker
 # ---------------------------------------------------------------------------
