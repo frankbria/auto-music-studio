@@ -35,6 +35,13 @@ describe("SampleModal", () => {
     expect(screen.getByText("Number of clips")).toBeInTheDocument()
   })
 
+  it("says the sample is a new track of about 2 minutes built around the section", () => {
+    render(<SampleModal clip={makeClip()} open onClose={vi.fn()} />)
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Make a new track built around a section of this clip. The section you pick sets its sound; the new track is about 2 minutes long."
+    )
+  })
+
   it("disables submit while the prompt is empty", () => {
     render(<SampleModal clip={makeClip({ duration: 60 })} open onClose={vi.fn()} />)
     expect(screen.getByRole("button", { name: "Create sample" })).toBeDisabled()
