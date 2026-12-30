@@ -10,7 +10,13 @@ import {
 } from "react"
 
 import { useAuth } from "@/hooks/use-auth"
-import { DEFAULT_MODEL_KEY, fetchModels, usableModelKey, type ModelInfo } from "@/lib/models"
+import {
+  DEFAULT_MODEL_KEY,
+  fetchModels,
+  soundModelKey,
+  usableModelKey,
+  type ModelInfo,
+} from "@/lib/models"
 import { fetchCurrentProfile } from "@/lib/profile-request"
 import { hasTier, toTier } from "@/lib/tiers"
 
@@ -22,6 +28,8 @@ import { hasTier, toTier } from "@/lib/tiers"
 type ModelSelectionValue = {
   models: ModelInfo[]
   selectedModel: string
+  /** The model a sound is made with: the selected one, unless that makes songs only (ACE Music). */
+  soundModel: string
   setSelectedModel: (key: string) => void
   /** Subscription tier of the current user ("free" until the profile loads). */
   subscriptionTier: string
@@ -33,7 +41,8 @@ const ModelSelectionContext = createContext<ModelSelectionValue | null>(null)
 export function ModelSelectionProvider({ children }: { children: ReactNode }) {
   const { accessToken, isLoading: authLoading } = useAuth()
   const [models, setModels] = useState<ModelInfo[]>([])
-  const [selectedModel, setSelectedModelState] = useState<string>(DEFAULT_MODEL_KEY)
+  const [selectedModel, setSelectedModelState] =
+    useState<string>(DEFAULT_MODEL_KEY)
   const [subscriptionTier, setSubscriptionTier] = useState("free")
   // Two independent fetches gate readiness: the public models list and the
   // profile (which seeds the saved default). isLoading stays true until BOTH
@@ -123,11 +132,20 @@ export function ModelSelectionProvider({ children }: { children: ReactNode }) {
 
   // The API refuses a Pro model on a free account (#807), and, where RunPod runs the songs, a model it hasn't
   // loaded. A saved default or the standard default can be either, so create with a model this account can use.
-  const usableModel = usableModelKey(models, selectedModel, hasTier(toTier(subscriptionTier), "pro"))
+  const isPro = hasTier(toTier(subscriptionTier), "pro")
+  const usableModel = usableModelKey(models, selectedModel, isPro)
+  const soundModel = soundModelKey(models, usableModel, isPro)
 
   return (
     <ModelSelectionContext.Provider
-      value={{ models, selectedModel: usableModel, setSelectedModel, subscriptionTier, isLoading }}
+      value={{
+        models,
+        selectedModel: usableModel,
+        soundModel,
+        setSelectedModel,
+        subscriptionTier,
+        isLoading,
+      }}
     >
       {children}
     </ModelSelectionContext.Provider>
@@ -148,6 +166,8 @@ export function useSelectedModelCredits(): number | null {
 export function useModelSelection(): ModelSelectionValue {
   const ctx = useContext(ModelSelectionContext)
   if (!ctx)
-    throw new Error("useModelSelection must be used within a ModelSelectionProvider")
+    throw new Error(
+      "useModelSelection must be used within a ModelSelectionProvider"
+    )
   return ctx
 }
