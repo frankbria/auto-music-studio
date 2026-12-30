@@ -918,11 +918,12 @@ class JobProcessor:
     async def _runpod_kept(
         self, client: RunPodClient, task_id: str, poll_interval: float, timeout: float
     ) -> dict[str, Any] | None:
-        """Hand a song RunPod couldn't take over to Modal without making it twice: None when RunPod has let it go
-        (cancelled while queued), or RunPod's result when a worker took it after all.
+        """Hand a song RunPod couldn't take over to Modal without making it twice: None only when RunPod has let it go,
+        or RunPod's result when it keeps the song.
 
-        A task a worker is already running is kept and polled to the end (no queue watch); a queued one is cancelled,
-        then read once more, in case it finished in between."""
+        A queued task is cancelled, then read once more. It is let go only when that read shows it ended (cancelled,
+        failed or timed out); one that finished in between is used. A task a worker is running, or one whose cancel
+        isn't confirmed (still queued or running, or unreadable), is kept on RunPod and polled to the end."""
         try:
             latest = await asyncio.to_thread(client.query_result, task_id)
         except RunPodError:
@@ -931,19 +932,30 @@ class JobProcessor:
             return latest
         if latest.get("status") == "pending" and not latest.get("queued"):
             logger.warning("RunPod job %s started as it was being moved: kept on RunPod", task_id)
-            try:
-                return await self._poll_until_complete(
-                    client, task_id, poll_interval=poll_interval, timeout=timeout, watch_queue=False
-                )
-            except BaseException:
-                await self._cancel_remote(client, task_id)
-                raise
+            return await self._keep_on_runpod(client, task_id, poll_interval, timeout)
         await self._cancel_remote(client, task_id)
         try:
             after = await asyncio.to_thread(client.query_result, task_id)
         except RunPodError:
+            after = {"status": "unreadable"}
+        if after.get("status") == "completed":
+            return after
+        if after.get("status") == "failed":
             return None
-        return after if after.get("status") == "completed" else None
+        logger.error("RunPod job %s not confirmed cancelled (%s): kept on RunPod", task_id, after.get("status"))
+        return await self._keep_on_runpod(client, task_id, poll_interval, timeout)
+
+    async def _keep_on_runpod(
+        self, client: RunPodClient, task_id: str, poll_interval: float, timeout: float
+    ) -> dict[str, Any]:
+        """Poll a task kept on RunPod to the end, with no queue watch; given up on, it is cancelled."""
+        try:
+            return await self._poll_until_complete(
+                client, task_id, poll_interval=poll_interval, timeout=timeout, watch_queue=False
+            )
+        except BaseException:
+            await self._cancel_remote(client, task_id)
+            raise
 
     async def _handle_modal(self, job: Job) -> dict[str, Any]:
         """A song on Modal (tasks/modal_songs.py). Anything stored before a later failure is rolled back."""

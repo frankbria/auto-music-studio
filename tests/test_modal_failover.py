@@ -257,6 +257,55 @@ class TestNeverTwice:
         assert len(out["clip_ids"]) == 1
         assert runpod.cancelled == ["rp-1"] and modal.spawned == []
 
+    async def test_a_task_whose_cancel_fails_stays_on_runpod(self, mongo_db, storage, clock):
+        _, job = await _runpod_job("fo-cancel-fails@example.com")
+        done = {"status": "completed", "queued": False, "audio_urls": ["https://rp.test/a.wav"]}
+
+        class _CancelFails(_FakeRunPod):
+            cancel_tries = 0
+            reads_after = 0
+
+            def cancel(self, task_id):
+                self.cancel_tries += 1
+                raise RunPodError("cancel failed", status_code=500)
+
+            def query_result(self, task_id):
+                if not self.cancel_tries:
+                    return super().query_result(task_id)
+                self.clock.now += _STEP
+                self.reads_after += 1
+                return done if self.reads_after >= 3 else {"status": "pending", "queued": True, "audio_urls": []}
+
+        runpod = _CancelFails(clock, live=0, queued_for=None)
+        modal = _FakeModal()
+        out = await _processor(runpod, modal, storage)._handle_generate(job)
+        assert len(out["clip_ids"]) == 1
+        assert runpod.cancel_tries == 1 and modal.spawned == []
+        assert (await Job.get(job.id)).compute_target == "remote"
+
+    async def test_a_task_unreadable_after_its_cancel_stays_on_runpod(self, mongo_db, storage, clock):
+        _, job = await _runpod_job("fo-unreadable@example.com")
+        done = {"status": "completed", "queued": False, "audio_urls": ["https://rp.test/a.wav"]}
+
+        class _Unreadable(_FakeRunPod):
+            reads_after = 0
+
+            def query_result(self, task_id):
+                if not self.cancelled:
+                    return super().query_result(task_id)
+                self.clock.now += _STEP
+                self.reads_after += 1
+                if self.reads_after == 1:
+                    raise RunPodError("status unavailable", status_code=503)
+                return done
+
+        runpod = _Unreadable(clock, live=0, queued_for=None)
+        modal = _FakeModal()
+        out = await _processor(runpod, modal, storage)._handle_generate(job)
+        assert len(out["clip_ids"]) == 1
+        assert runpod.cancelled == ["rp-1"] and modal.spawned == []
+        assert (await Job.get(job.id)).compute_target == "remote"
+
 
 @pytest.mark.integration
 class TestWhenItDoesNotMove:
