@@ -167,6 +167,16 @@ class TestFold:
         listed = await _listed_ids(client, settings, user)
         assert listed == {str(seed.id), str(rejected.id), *(str(step.id) for step in steps)}
 
+    async def test_deleting_a_section_brings_the_others_back(self, client, settings) -> None:
+        user, _, seed, steps, song, rejected = await _build("fold-delete-section@example.com")
+        await _fold(client, settings, user, song, seed, steps)
+
+        resp = await client.delete(f"{CLIPS_URL}/{steps[1].id}", headers=_auth(user, settings))
+
+        assert resp.status_code == 204
+        listed = await _listed_ids(client, settings, user)
+        assert listed == {str(seed.id), str(song.id), str(rejected.id), str(steps[0].id)}
+
     async def test_a_long_build_folds_every_section(self, client, settings) -> None:
         user = await make_user("fold-long@example.com")
         workspace = Workspace(name="WS", user_id=user.id)

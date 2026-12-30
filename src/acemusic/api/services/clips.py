@@ -658,7 +658,8 @@ async def delete_clip(clip_id: str, user_id: str) -> None:
     otherwise be orphaned with the parent clip.
     """
     clip = await get_owned_clip(clip_id, user_id)
-    await Clip.find({"full_song_of": clip.id}).update({"$set": {"full_song_of": None}})
+    song_id = clip.full_song_of or clip.id
+    await Clip.find({"full_song_of": song_id}).update({"$set": {"full_song_of": None}})
     storage = get_storage_backend()
     # delete() does file/network I/O via the sync backend; keep it off the
     # event loop. Storage goes first so a crash between the two steps leaves a
