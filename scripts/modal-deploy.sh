@@ -19,9 +19,10 @@ if [ ! -r "$token_file" ]; then
 fi
 
 read_key() {
-  # The value of one KEY=value line, without quotes; nothing else in the file is read or run.
+  # The value of one KEY=value line (or "export KEY=value", as a shell env file has it), without quotes; nothing else
+  # in the file is read or run.
   local value
-  value=$(grep -m1 -E "^$1=" "$token_file" | cut -d= -f2-) || true
+  value=$(grep -m1 -E "^(export[[:space:]]+)?$1=" "$token_file" | cut -d= -f2-) || true
   value=${value%\"}; value=${value#\"}; value=${value%\'}; value=${value#\'}
   printf '%s' "$value"
 }
