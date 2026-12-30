@@ -302,7 +302,7 @@ class FullSongStepsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seed_id: str
-    clip_ids: Annotated[list[str], Field(min_length=1, max_length=clip_service.MAX_FULL_SONG_STEPS)]
+    clip_ids: Annotated[list[str], Field(min_length=1, max_length=clip_service.MAX_FULL_SONG_STEP_IDS)]
 
 
 class FullSongStepsResponse(BaseModel):

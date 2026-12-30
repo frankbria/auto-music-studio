@@ -163,6 +163,16 @@ class TestFold:
         assert resp.status_code == 204
         assert await _listed_ids(client, settings, user) == {str(seed.id), *(str(step.id) for step in steps)}
 
+    async def test_a_build_with_many_rejected_attempts_still_folds(self, client, settings) -> None:
+        user, workspace, seed, steps, song = await _build("fold-many@example.com")
+        attempts = [await _clip(user, workspace, "Seed (extended)", parent=steps[0], mode="extend") for _ in range(60)]
+
+        resp = await _fold(client, settings, user, song, seed, [*steps, *attempts])
+
+        assert resp.status_code == 200
+        assert resp.json()["folded"] == 63
+        assert await _listed_ids(client, settings, user) == {str(seed.id), str(song.id)}
+
     async def test_folding_again_is_harmless(self, client, settings) -> None:
         user, _, seed, steps, song = await _build("fold-twice@example.com")
         await _fold(client, settings, user, song, seed, steps)

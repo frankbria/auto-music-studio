@@ -760,6 +760,8 @@ async def get_lineage(
 
 
 MAX_FULL_SONG_STEPS = 50
+#: Every attempt a build made, rejected ones too, at one credit each: far above any real build, still a bounded query.
+MAX_FULL_SONG_STEP_IDS = 500
 
 
 def _not_a_step() -> HTTPException:
