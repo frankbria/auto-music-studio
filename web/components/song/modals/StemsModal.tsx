@@ -48,6 +48,7 @@ export function StemsModal({
   const edit = useClipEdit()
   const [lookup, setLookup] = useState<Lookup>({ phase: "checking" })
   const [failedDownload, setFailedDownload] = useState<string | null>(null)
+  const [lookupAttempt, setLookupAttempt] = useState(0)
 
   const separated = edit.state.phase === "success"
 
@@ -66,7 +67,12 @@ export function StemsModal({
     return () => {
       current = false
     }
-  }, [open, accessToken, clip.id, separated, router])
+  }, [open, accessToken, clip.id, separated, router, lookupAttempt])
+
+  function retryLookup() {
+    setLookup({ phase: "checking" })
+    setLookupAttempt((n) => n + 1)
+  }
 
   function separate() {
     if (!accessToken) return
@@ -153,9 +159,10 @@ export function StemsModal({
               data-icon="inline-start"
             />
             <span>
-              {lookup.phase === "checking" && edit.state.phase === "idle"
-                ? "Checking for stems…"
-                : "Separating… this can take a couple of minutes."}
+              {edit.state.phase === "submitting" ||
+              edit.state.phase === "polling"
+                ? "Separating… this can take a couple of minutes."
+                : "Checking for stems…"}
             </span>
           </div>
         ) : null}
@@ -177,6 +184,13 @@ export function StemsModal({
             <Button variant="ghost" onClick={() => handleOpenChange(false)}>
               Close
             </Button>
+          ) : lookup.phase === "error" ? (
+            <>
+              <Button variant="ghost" onClick={() => handleOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button onClick={retryLookup}>Try again</Button>
+            </>
           ) : (
             <>
               {!busy && (
@@ -187,10 +201,7 @@ export function StemsModal({
               <Button variant="ghost" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
-              <Button
-                onClick={separate}
-                disabled={busy || lookup.phase === "error" || !accessToken}
-              >
+              <Button onClick={separate} disabled={busy || !accessToken}>
                 {edit.state.phase === "error" ? "Try again" : "Separate stems"}
               </Button>
             </>

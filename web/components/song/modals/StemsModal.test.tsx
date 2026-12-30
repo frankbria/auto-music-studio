@@ -180,8 +180,48 @@ describe("StemsModal", () => {
       "Couldn't load the stems. Please try again."
     )
     expect(
-      screen.getByRole("button", { name: "Separate stems" })
-    ).toBeDisabled()
+      screen.queryByRole("button", { name: "Separate stems" })
+    ).not.toBeInTheDocument()
+  })
+
+  it("looks the stems up again from Try again, without separating", async () => {
+    fetchStems
+      .mockResolvedValueOnce({ status: "error" })
+      .mockResolvedValue({ status: "found", stems: STEMS })
+    renderModal()
+
+    await screen.findByText("Couldn't load the stems. Please try again.")
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }))
+
+    expect(await screen.findByText("Your stems are ready.")).toBeInTheDocument()
+    expect(fetchStems).toHaveBeenCalledTimes(2)
+    expect(submitStems).not.toHaveBeenCalled()
+  })
+
+  it("lets someone reach the stems they paid for when the lookup after separating fails", async () => {
+    fetchStems
+      .mockResolvedValueOnce({ status: "none" })
+      .mockResolvedValueOnce({ status: "error" })
+      .mockResolvedValue({ status: "found", stems: STEMS })
+    submitStems.mockResolvedValue({
+      status: "accepted",
+      jobId: "j1",
+      estimatedSeconds: 0,
+    })
+    fetchJobStatus.mockResolvedValue({
+      kind: "completed",
+      clipIds: ["v", "d", "b", "o"],
+    })
+    renderModal()
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Separate stems" })
+    )
+    await screen.findByText("Couldn't load the stems. Please try again.")
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }))
+
+    expect(await screen.findByText("Your stems are ready.")).toBeInTheDocument()
+    expect(submitStems).toHaveBeenCalledTimes(1)
   })
 
   it("closes from Cancel", async () => {
