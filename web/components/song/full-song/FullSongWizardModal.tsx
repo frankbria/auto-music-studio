@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/hooks/use-auth"
 import { useFullSongFlow } from "@/hooks/use-full-song-flow"
-import { updateClipTitle } from "@/lib/clips"
+import { foldFullSongSteps, updateClipTitle } from "@/lib/clips"
 import {
   DEFAULT_TARGET_DURATION,
   planSections,
@@ -55,21 +55,40 @@ export function FullSongWizardModal({
 
   useEffect(() => {
     const finalClipId = state.finalClipId
-    if (state.status !== "complete" || !finalClipId) return
-    if (!clip.title || !accessToken) return
+    if (state.status !== "complete" || !finalClipId || !accessToken) return
     if (namedClipRef.current === finalClipId) return
     namedClipRef.current = finalClipId
-    void updateClipTitle(
-      finalClipId,
-      `${clip.title} (full song)`,
-      accessToken
-    ).then((result) => {
-      if (!result.ok)
-        console.warn(
-          `Couldn't name the full song ${finalClipId}: ${result.message}`
-        )
-    })
-  }, [state.status, state.finalClipId, clip.title, accessToken])
+    if (clip.title) {
+      void updateClipTitle(
+        finalClipId,
+        `${clip.title} (full song)`,
+        accessToken
+      ).then((result) => {
+        if (!result.ok)
+          console.warn(
+            `Couldn't name the full song ${finalClipId}: ${result.message}`
+          )
+      })
+    }
+    const steps = state.madeClipIds.filter((id) => id !== finalClipId)
+    if (steps.length > 0) {
+      void foldFullSongSteps(finalClipId, clip.id, steps, accessToken).then(
+        (result) => {
+          if (!result.ok)
+            console.warn(
+              `Couldn't fold the sections of full song ${finalClipId}: ${result.message}`
+            )
+        }
+      )
+    }
+  }, [
+    state.status,
+    state.finalClipId,
+    state.madeClipIds,
+    clip.id,
+    clip.title,
+    accessToken,
+  ])
 
   function doClose() {
     setConfirmingCancel(false)

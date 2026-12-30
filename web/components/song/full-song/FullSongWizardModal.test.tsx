@@ -21,9 +21,11 @@ vi.mock("@/lib/job-status", () => ({
 }))
 
 const updateClipTitle = vi.fn()
+const foldFullSongSteps = vi.fn()
 vi.mock("@/lib/clips", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/clips")>()),
   updateClipTitle: (...args: unknown[]) => updateClipTitle(...args),
+  foldFullSongSteps: (...args: unknown[]) => foldFullSongSteps(...args),
 }))
 
 let genCounter = 0
@@ -32,6 +34,7 @@ beforeEach(() => {
   genCounter = 0
   submitExtend.mockResolvedValue({ status: "accepted", jobId: "j", estimatedSeconds: 0 })
   updateClipTitle.mockResolvedValue({ ok: true })
+  foldFullSongSteps.mockResolvedValue({ ok: true })
   // Each section's extend completes with a fresh clip id, so we can assert the
   // next extend continues from the previously accepted clip.
   fetchJobStatus.mockImplementation(() =>
@@ -148,6 +151,41 @@ describe("FullSongWizardModal", () => {
       )
     )
     warn.mockRestore()
+  })
+
+  it("folds every section it made under the finished song, rejected attempts included", async () => {
+    renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    await screen.findByRole("button", { name: "Accept" })
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }))
+    await userEvent.click(screen.getByRole("button", { name: "Regenerate" }))
+    for (let i = 0; i < 6; i++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    }
+    expect(foldFullSongSteps).not.toHaveBeenCalled()
+
+    await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    await screen.findByText(/saved to your workspace/i)
+
+    await waitFor(() => expect(foldFullSongSteps).toHaveBeenCalledTimes(1))
+    expect(foldFullSongSteps).toHaveBeenCalledWith(
+      "gen-8",
+      "seed",
+      ["gen-1", "gen-2", "gen-3", "gen-4", "gen-5", "gen-6", "gen-7"],
+      "tok"
+    )
+  })
+
+  it("folds nothing when the build is left before the last section", async () => {
+    const { onClose } = renderWizard()
+    await userEvent.click(screen.getByRole("button", { name: /start generation/i }))
+    await userEvent.click(await screen.findByRole("button", { name: "Accept" }))
+    await screen.findByRole("button", { name: "Accept" })
+
+    await userEvent.keyboard("{Escape}")
+
+    expect(onClose).toHaveBeenCalled()
+    expect(foldFullSongSteps).not.toHaveBeenCalled()
   })
 
   it("leaves an untitled seed's song untitled", async () => {

@@ -4,6 +4,7 @@ import {
   clipAudioUrl,
   clipArtworkUrl,
   downloadClipAudio,
+  foldFullSongSteps,
   formatDuration,
   formatTime,
   trackFromClip,
@@ -53,6 +54,53 @@ describe("formatDuration", () => {
   it("clamps invalid input", () => {
     expect(formatDuration(-3)).toBe("0:00")
     expect(formatDuration(NaN)).toBe("0:00")
+  })
+})
+
+describe("foldFullSongSteps", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it("POSTs the seed and the section ids to the song's fold route", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ clip_id: "song", folded: 2 }))
+      )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = await foldFullSongSteps("song", "seed", ["a", "b"], "tok")
+
+    expect(result).toEqual({ ok: true })
+    const [url, opts] = fetchMock.mock.calls[0]
+    expect(url).toBe("/api/clips/song/full-song-steps")
+    expect(opts.method).toBe("POST")
+    expect(opts.headers.authorization).toBe("Bearer tok")
+    expect(JSON.parse(opts.body)).toEqual({
+      seed_id: "seed",
+      clip_ids: ["a", "b"],
+    })
+  })
+
+  it("passes on the server's reason when it refuses", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "Only the sections…" }), {
+          status: 422,
+        })
+      )
+    )
+
+    const result = await foldFullSongSteps("song", "seed", ["x"], "tok")
+
+    expect(result).toEqual({
+      ok: false,
+      status: 422,
+      message: "Only the sections…",
+    })
   })
 })
 

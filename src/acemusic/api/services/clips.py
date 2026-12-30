@@ -185,6 +185,7 @@ async def find_similar_clips(
             scope_clause,
             {"$or": similarity_clauses},
             {"_id": {"$ne": seed.id}},
+            {"full_song_of": None},
         ]
     }
     candidates = await Clip.find(query).to_list()
@@ -253,6 +254,7 @@ async def public_clip_filter() -> dict:
         "visibility": {"$in": [VisibilityState.PUBLIC.value, None]},
         "removed_at": None,
         "owner_banned_at": None,
+        "full_song_of": None,
     }
 
 
@@ -421,7 +423,7 @@ async def list_clips(
     filter is validated for ownership first and raises 404 like any other
     workspace access.
     """
-    query: dict = {"user_id": PydanticObjectId(user_id)}
+    query: dict = {"user_id": PydanticObjectId(user_id), "full_song_of": None}
     if workspace_id is not None:
         workspace = await workspace_service.get_workspace(workspace_id, user_id)
         query["workspace_id"] = workspace.id
@@ -656,6 +658,7 @@ async def delete_clip(clip_id: str, user_id: str) -> None:
     otherwise be orphaned with the parent clip.
     """
     clip = await get_owned_clip(clip_id, user_id)
+    await Clip.find({"full_song_of": clip.id}).update({"$set": {"full_song_of": None}})
     storage = get_storage_backend()
     # delete() does file/network I/O via the sync backend; keep it off the
     # event loop. Storage goes first so a crash between the two steps leaves a
@@ -754,6 +757,62 @@ async def get_lineage(
         depth += 1
 
     return nodes, truncated
+
+
+MAX_FULL_SONG_STEPS = 50
+
+
+def _not_a_step() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail="Only the sections this full song was built from can be folded under it.",
+    )
+
+
+async def fold_full_song_steps(final_id: str, user_id: str, *, seed_id: str, step_ids: list[str]) -> int:
+    """Fold a finished Get Full Song build's section clips under its song; returns how many were folded.
+
+    The wizard extends once per section, so its song is the last of a chain of extends from the seed. A step must be
+    the owner's extend of the seed or of a clip on that chain: an accepted section is on it, and a rejected attempt
+    branches from it. The song's own later edits branch from the song itself, so they can't be folded.
+    """
+    final = await get_owned_clip(final_id, user_id)
+    seed = await get_owned_clip(seed_id, user_id)
+    owner = PydanticObjectId(user_id)
+
+    chain: set[PydanticObjectId] = {seed.id}
+    current = final
+    for _ in range(MAX_FULL_SONG_STEPS):
+        if len(current.parent_clip_ids) != 1:
+            raise _not_a_step()
+        parent_id = current.parent_clip_ids[0]
+        if parent_id == seed.id:
+            break
+        parent = await Clip.get(parent_id)
+        if parent is None or parent.user_id != owner:
+            raise _not_a_step()
+        chain.add(parent.id)
+        current = parent
+    else:
+        raise _not_a_step()
+
+    oids = {coerce_object_id(step_id) for step_id in step_ids}
+    if None in oids:
+        raise _clip_not_found()
+    steps = await Clip.find(In(Clip.id, list(oids)), Clip.user_id == owner).to_list()
+    if len(steps) != len(oids):
+        raise _clip_not_found()
+    for step in steps:
+        if (
+            step.id == final.id
+            or step.generation_mode != "extend"
+            or len(step.parent_clip_ids) != 1
+            or step.parent_clip_ids[0] not in chain
+        ):
+            raise _not_a_step()
+
+    result = await Clip.find(In(Clip.id, list(oids))).update({"$set": {"full_song_of": final.id}})
+    return result.modified_count
 
 
 async def get_children(clip_id: str, user_id: str) -> tuple[Clip, list[Clip]]:

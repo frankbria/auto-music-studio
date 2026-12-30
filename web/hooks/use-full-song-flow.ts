@@ -25,6 +25,8 @@ export type FullSongState = {
   cumulativeClipId: string
   /** Section index → most recently generated clip id (awaiting review). */
   generatedClips: Record<number, string>
+  /** Every clip a section produced, accepted or not, in order: what the finished song folds under it. */
+  madeClipIds: string[]
   sectionStatuses: Record<number, SectionStatus>
   /** Extra style/instructions for the *current* section's next generation. */
   regenerationInstructions: string
@@ -53,6 +55,7 @@ function initialState(seedClipId: string, targetDuration: number): FullSongState
     currentSectionIndex: 0,
     cumulativeClipId: seedClipId,
     generatedClips: {},
+    madeClipIds: [],
     sectionStatuses: {},
     regenerationInstructions: "",
     regenAttempts: {},
@@ -82,6 +85,7 @@ export function fullSongReducer(
           ...state.generatedClips,
           [state.currentSectionIndex]: action.clipId,
         },
+        madeClipIds: [...state.madeClipIds, action.clipId],
         creditsUsed: state.creditsUsed + 1,
       }
     }

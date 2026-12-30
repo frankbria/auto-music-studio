@@ -104,7 +104,7 @@ async def list_workspaces(user_id: str) -> list[tuple[Workspace, int]]:
     # One aggregation for all counts instead of a count query per workspace.
     rows = await Clip.aggregate(
         [
-            {"$match": {"user_id": user_oid}},
+            {"$match": {"user_id": user_oid, "full_song_of": None}},
             {"$group": {"_id": "$workspace_id", "count": {"$sum": 1}}},
         ]
     ).to_list()
@@ -124,6 +124,11 @@ async def get_workspace(workspace_id: str, user_id: str) -> Workspace:
 async def count_clips(workspace: Workspace) -> int:
     """Number of clips stored in ``workspace``."""
     return await Clip.find(Eq(Clip.workspace_id, workspace.id)).count()
+
+
+async def count_listed_clips(workspace: Workspace) -> int:
+    """Number of songs ``workspace`` lists: its clips less the sections folded under a full song."""
+    return await Clip.find(Eq(Clip.workspace_id, workspace.id), {"full_song_of": None}).count()
 
 
 async def update_workspace(workspace_id: str, user_id: str, name: str) -> Workspace:

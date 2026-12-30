@@ -20,6 +20,7 @@ function seed(overrides: Partial<FullSongState> = {}): FullSongState {
     currentSectionIndex: 0,
     cumulativeClipId: "seed",
     generatedClips: {},
+    madeClipIds: [],
     sectionStatuses: {},
     regenerationInstructions: "",
     regenAttempts: {},
@@ -138,6 +139,7 @@ describe("fullSongReducer", () => {
     state = fullSongReducer(state, { type: "REGENERATE", instructions: "x" })
     state = fullSongReducer(state, { type: "SECTION_COMPLETE", clipId: "gen-0b" })
     expect(state.creditsUsed).toBe(2)
+    expect(state.madeClipIds).toEqual(["gen-0", "gen-0b"])
     state = fullSongReducer(state, { type: "ACCEPT" })
     expect(state.cumulativeClipId).toBe("gen-0b")
     expect(state.currentSectionIndex).toBe(1)
