@@ -50,7 +50,7 @@ from ..services import ace_music, credits as credits_service, modal_songs
 from ..services.source_staging import SourceStager
 from .ace_music import run_ace_job
 from .artwork import ARTWORK_JOB_HANDLERS
-from .common import ComputeRefusedError, JobProcessingError, failure_message
+from .common import ComputeRefusedError, JobProcessingError, failure_message, store_clip as store_uploaded_clip
 from .daw_export import DAW_EXPORT_JOB_HANDLERS
 from .editing import EDIT_JOB_HANDLERS
 from .export import EXPORT_JOB_HANDLERS
@@ -853,9 +853,8 @@ class JobProcessor:
         async def store_clip(data: bytes, fmt: str) -> Clip:
             clip_id = PydanticObjectId()
             path = f"{job.user_id}/{job.workspace_id}/clips/{clip_id}.{fmt}"
-            await asyncio.to_thread(storage.upload, path, data)
             clip = self._build_clip(job, params, clip_id, path, fmt, self._measured_duration(data))
-            await clip.insert()
+            await store_uploaded_clip(storage, clip, data)
             stored.append((clip, path))
             return clip
 

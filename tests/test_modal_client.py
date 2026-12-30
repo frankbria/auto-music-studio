@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -244,6 +245,45 @@ class TestRoute:
         assert "charged" in resp.json()["detail"]
         assert await _balance(user) == 10.0 - credits_service.get_cost("song")
 
+    async def test_a_model_modal_has_not_loaded_is_refused_before_the_charge(self, settings):
+        user = await make_user("modal-base@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings.model_copy(update={"modal_force_user_ids": str(user.id)}), user, model="base")
+        assert resp.status_code == 503
+        assert "base" in resp.json()["detail"] and "charged" in resp.json()["detail"]
+        assert await _balance(user) == 10.0
+        assert await Job.find(Job.user_id == user.id).count() == 0
+        assert await modal_songs.sent_today() == 0
+
+    async def test_a_model_modal_has_loaded_goes_to_modal(self, settings):
+        user = await make_user("modal-turbo@example.com", tier=PRO, credits_balance=10.0)
+        resp = await _post(settings.model_copy(update={"modal_force_user_ids": str(user.id)}), user, model="turbo")
+        assert resp.status_code == 202, resp.text
+
+    async def test_a_burst_cannot_pass_the_daily_cap(self, settings):
+        user = await make_user("modal-burst@example.com", tier=PRO, credits_balance=20.0)
+        capped = settings.model_copy(update={"modal_force_user_ids": str(user.id), "modal_daily_job_cap": 2})
+        answers = await asyncio.gather(*(_post(capped, user) for _ in range(6)))
+        assert sorted(resp.status_code for resp in answers) == [202, 202, 503, 503, 503, 503]
+        assert await modal_songs.sent_today() == 2
+        assert await Job.find(Job.user_id == user.id).count() == 2
+
+    async def test_a_refused_charge_gives_its_place_back(self, settings):
+        broke = await make_user("modal-broke@example.com", tier=PRO, credits_balance=0.0)
+        paying = await make_user("modal-paying@example.com", tier=PRO, credits_balance=10.0)
+        capped = settings.model_copy(
+            update={"modal_force_user_ids": f"{broke.id},{paying.id}", "modal_daily_job_cap": 1}
+        )
+        assert (await _post(capped, broke)).status_code == 402
+        assert await modal_songs.sent_today() == 0
+        assert (await _post(capped, paying)).status_code == 202
+        assert await modal_songs.sent_today() == 1
+
+    async def test_a_zero_cap_refuses_every_song(self, settings):
+        user = await make_user("modal-zero@example.com", tier=PRO, credits_balance=10.0)
+        zero = settings.model_copy(update={"modal_force_user_ids": str(user.id), "modal_daily_job_cap": 0})
+        assert (await _post(zero, user)).status_code == 503
+        assert await _balance(user) == 10.0
+
     async def test_without_a_token_it_is_refused_before_the_charge(self, settings):
         user = await make_user("modal-notoken@example.com", tier=PRO, credits_balance=10.0)
         no_token = settings.model_copy(
@@ -424,6 +464,63 @@ class TestJob:
             await _processor(modal, storage)._handle_generate(job)
         assert modal.cancelled == []
         assert (await Job.get(job.id)).modal_call_id == "fc-1"
+
+    async def test_a_shutdown_during_the_spawn_keeps_the_call_for_the_requeued_job(self, mongo_db, storage):
+        _, job = await _modal_job("modal-spawn-stop@example.com")
+        started, release = threading.Event(), threading.Event()
+
+        class _SlowSpawn(_FakeModal):
+            def submit_song(self, job_id, **kwargs):
+                started.set()
+                release.wait(5)
+                return super().submit_song(job_id, **kwargs)
+
+        modal = _SlowSpawn()
+        task = asyncio.ensure_future(_processor(modal, storage)._handle_generate(job))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await Job.get(job.id)).modal_call_id == "fc-1"
+        assert modal.cancelled == [] and modal.reads == 0
+
+    async def test_a_spawned_call_that_cannot_be_saved_at_shutdown_is_cancelled(self, mongo_db, storage, monkeypatch):
+        _, job = await _modal_job("modal-spawn-unsaved@example.com")
+        started, release = threading.Event(), threading.Event()
+
+        class _SlowSpawn(_FakeModal):
+            def submit_song(self, job_id, **kwargs):
+                started.set()
+                release.wait(5)
+                return super().submit_song(job_id, **kwargs)
+
+        async def _no_save(self, *args, **kwargs):
+            raise RuntimeError("database unreachable")
+
+        modal = _SlowSpawn()
+        task = asyncio.ensure_future(_processor(modal, storage)._handle_generate(job))
+        await asyncio.to_thread(started.wait, 5)
+        monkeypatch.setattr(Job, "set", _no_save)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert modal.cancelled == ["fc-1"]
+
+    async def test_a_failed_clip_insert_leaves_no_stored_audio(self, mongo_db, storage, monkeypatch, tmp_path):
+        _, job = await _modal_job("modal-insert-fails@example.com")
+
+        async def _insert_fails(self, *args, **kwargs):
+            raise RuntimeError("insert failed")
+
+        monkeypatch.setattr(Clip, "insert", _insert_fails)
+        with pytest.raises(RuntimeError, match="insert failed"):
+            await _processor(_FakeModal(), storage)._handle_generate(job)
+        root = tmp_path / "storage"
+        assert not root.exists() or [path for path in root.rglob("*") if path.is_file()] == []
 
     async def test_without_a_token_a_routed_job_fails_unavailable_and_refunded(self, mongo_db, storage):
         user, job = await _modal_job("modal-unset@example.com")

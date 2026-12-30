@@ -1,7 +1,9 @@
 """Running a song on Modal (``compute_target="modal"``): spawn, poll, store the audio it returns.
 
 * **Spawning:** Modal's call id is saved on the job (``Job.modal_call_id``) as soon as Modal accepts the song, so a job
-  requeued after a restart goes on reading that call and never starts a second one. The function has no retries.
+  requeued after a restart goes on reading that call and never starts a second one. The function has no retries. A
+  shutdown during the spawn can't stop the request in flight, so it is let finish (briefly) and its id saved all the
+  same; if the id can't be saved, the call is cancelled rather than left running unwatched.
 * **Refused at the spawn** (a budget or quota limit, a bad token, the app not deployed, Modal unreachable): the job
   fails at once as "temporarily unavailable" and is refunded, with no retry. It is logged at error level, which alerts,
   naming only the kind of refusal; a budget refusal says so.
@@ -31,9 +33,33 @@ _FORMATS = ("wav", "mp3", "flac")
 StoreClip = Callable[[bytes, str], Awaitable[Clip]]
 
 
-async def _spawn(client: ModalClient, job: Job, submit_kwargs: dict[str, Any]) -> str:
+#: How long a shutdown waits for a spawn already in flight, to save the call Modal accepts.
+_SPAWN_GRACE_SECONDS = 15.0
+
+
+async def _keep_spawned(client: ModalClient, job: Job, spawn: asyncio.Future) -> None:
+    """On shutdown during a spawn: wait (briefly) for Modal's answer and save the call id for the requeued job."""
     try:
-        call_id = await asyncio.to_thread(client.submit_song, str(job.id), **submit_kwargs)
+        call_id = await asyncio.wait_for(spawn, _SPAWN_GRACE_SECONDS)
+    except asyncio.TimeoutError:
+        logger.error("Modal spawn still unanswered at shutdown (job %s): a call it accepts will run unwatched", job.id)
+        return
+    except Exception:
+        return  # refused or failed: there is no call to keep
+    try:
+        await job.set({Job.modal_call_id: call_id})
+    except Exception:
+        logger.exception("Could not save Modal call %s at shutdown (job %s): cancelling it", call_id, job.id)
+        await asyncio.to_thread(client.cancel, call_id)
+
+
+async def _spawn(client: ModalClient, job: Job, submit_kwargs: dict[str, Any]) -> str:
+    spawn = asyncio.ensure_future(asyncio.to_thread(client.submit_song, str(job.id), **submit_kwargs))
+    try:
+        call_id = await asyncio.shield(spawn)
+    except asyncio.CancelledError:
+        await _keep_spawned(client, job, spawn)
+        raise
     except ModalRefusedError as exc:
         if exc.budget:
             logger.error("Modal refused a song for its budget or quota (job %s): failed and refunded, no retry", job.id)
