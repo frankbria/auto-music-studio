@@ -40,6 +40,13 @@ describe("CreateActions cost (#811)", () => {
     ).toBeInTheDocument()
   })
 
+  it("says the standard price for a sound, even with a song model of its own price picked", () => {
+    state = withBalance(9)
+    modelCredits = 3
+    render(<CreateActions sound>x</CreateActions>)
+    expect(screen.getByText("1 credit, 9 left")).toBeInTheDocument()
+  })
+
   it("says what Create costs and what is left", () => {
     state = withBalance(9)
     render(<CreateActions>x</CreateActions>)

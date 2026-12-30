@@ -8,10 +8,18 @@ vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ accessToken: "tok" }),
 }))
 
+// The selected model; an ACE Music test sets it and the next test starts from "base" again.
+let selectedModel = "base"
+// The model a sound is made with; with ACE Music picked the context gives a song engine's model instead.
+let soundModel = "base"
 vi.mock("@/contexts/model-selection-context", () => ({
   useModelSelection: () => ({
-    models: [{ key: "base", display_name: "Base" }],
-    selectedModel: "base",
+    models: [
+      { key: "base", display_name: "Base" },
+      { key: "ace-music-v1.1", display_name: "ACE Music v1.1 Preview" },
+    ],
+    selectedModel,
+    soundModel,
     isLoading: false,
   }),
   useSelectedModelCredits: () => null,
@@ -156,7 +164,9 @@ describe("SoundsCreationForm", () => {
       "tok",
       "base"
     )
-    expect(await screen.findByText(/your 2 new clips are below/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/your 2 new clips are below/i)
+    ).toBeInTheDocument()
     expect(onGenerated).toHaveBeenCalledOnce()
   })
 
@@ -192,7 +202,9 @@ describe("SoundsCreationForm", () => {
       "tok",
       "base"
     )
-    expect(await screen.findByText(/your 2 new clips are below/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/your 2 new clips are below/i)
+    ).toBeInTheDocument()
   })
 
   it("surfaces an error notice when generation fails", async () => {
@@ -221,5 +233,27 @@ describe("SoundsCreationForm", () => {
     await user.click(screen.getByRole("button", { name: /clear all/i }))
     expect(screen.getByLabelText("Sound description")).toHaveValue("")
     expect(createButton()).toBeDisabled()
+  })
+
+  it("makes a sound with the sound model, not ACE Music, when ACE Music is picked for songs", async () => {
+    selectedModel = "ace-music-v1.1"
+    soundModel = "base"
+    submitSoundsGeneration.mockResolvedValue({
+      status: "accepted",
+      jobId: "job-1",
+      estimatedSeconds: 5,
+    })
+    fetchJobStatus.mockResolvedValue({ kind: "completed", clipIds: ["c1"] })
+    const user = userEvent.setup()
+    render(<SoundsCreationForm />)
+    await user.type(screen.getByLabelText("Sound description"), "a punchy kick")
+    await user.click(oneShot())
+    await user.click(createButton())
+    expect(submitSoundsGeneration).toHaveBeenCalledWith(
+      expect.anything(),
+      "tok",
+      "base"
+    )
+    selectedModel = "base"
   })
 })

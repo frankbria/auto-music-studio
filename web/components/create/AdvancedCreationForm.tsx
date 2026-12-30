@@ -47,6 +47,7 @@ import {
   WEIRDNESS_DEFAULT,
 } from "@/lib/constants/generation"
 import { SELECT_CLASS } from "@/lib/constants/ui"
+import { ACE_LYRICS_NEEDED, isAceMusic } from "@/lib/models"
 
 const STUB_NOTICE = "This feature is coming soon."
 
@@ -105,12 +106,19 @@ export function AdvancedCreationForm({
     )
   }
 
+  // ACE Music writes no lyrics and takes no vocal language, tempo, key, time signature or seed: with it picked,
+  // lyrics are written by hand (or Instrumental is on) and those controls are hidden and never sent.
+  const ace = isAceMusic(selectedModel)
+  const mode = ace ? "manual" : lyricsMode
   const effectiveStyle = combineStyles(stylesField.value, selectedTags)
-  const effectiveLyrics = lyricsMode === "manual" ? lyricsField.value : ""
+  const effectiveLyrics = mode === "manual" ? lyricsField.value : ""
+  const needsLyrics =
+    ace && !instrumental && effectiveLyrics.trim().length === 0
   // Enabled the moment there's a style or lyrics to build a prompt from; range
   // validation runs on submit so out-of-range values surface a message.
   const canSubmit =
-    effectiveStyle.trim().length > 0 || effectiveLyrics.trim().length > 0
+    (effectiveStyle.trim().length > 0 || effectiveLyrics.trim().length > 0) &&
+    !needsLyrics
   // Editing the field a message is about retires the message (#339).
   const clearProblem = (field: AdvancedField) =>
     setProblem((current) => (current?.field === field ? null : current))
@@ -118,7 +126,7 @@ export function AdvancedCreationForm({
     problem?.field === field ? problem.message : undefined
   const stylesError =
     messageFor("styles") ??
-    (stylesLeftEmpty && !canSubmit
+    (stylesLeftEmpty && !canSubmit && !needsLyrics
       ? "Add a style or lyrics to create."
       : undefined)
   const lyricsError = messageFor("lyrics")
@@ -135,20 +143,20 @@ export function AdvancedCreationForm({
   function formData(): AdvancedFormData {
     return {
       lyrics: lyricsField.value,
-      lyricsMode,
-      vocalLanguage,
+      lyricsMode: mode,
+      vocalLanguage: ace ? "" : vocalLanguage,
       styles: stylesField.value,
       selectedTags,
       instrumental,
-      bpmAuto: options.bpmAuto,
-      bpm: options.bpm,
-      key: options.key,
-      timeSignature: options.timeSignature,
+      bpmAuto: ace || options.bpmAuto,
+      bpm: ace ? "" : options.bpm,
+      key: ace ? "" : options.key,
+      timeSignature: ace ? "" : options.timeSignature,
       duration: options.duration,
       weirdness: options.weirdness,
       styleInfluence: options.styleInfluence,
-      seedRandom: options.seedRandom,
-      seed: options.seed,
+      seedRandom: ace || options.seedRandom,
+      seed: ace ? "" : options.seed,
       voiceModelId: inputs.voice?.id,
       title: options.songTitle,
     }
@@ -198,49 +206,65 @@ export function AdvancedCreationForm({
         <div className="flex items-center justify-between">
           <Label htmlFor="adv-lyrics">Lyrics</Label>
           <div className="flex gap-1.5">
-            {(["manual", "auto"] as const).map((mode) => (
-              <Button
-                key={mode}
-                type="button"
-                size="xs"
-                variant={lyricsMode === mode ? "default" : "outline"}
-                aria-pressed={lyricsMode === mode}
-                className="capitalize"
-                onClick={() => setLyricsMode(mode)}
-              >
-                {mode}
-              </Button>
-            ))}
+            {/* ACE Music writes no lyrics, so it has no Auto. */}
+            {(ace ? (["manual"] as const) : (["manual", "auto"] as const)).map(
+              (m) => (
+                <Button
+                  key={m}
+                  type="button"
+                  size="xs"
+                  variant={mode === m ? "default" : "outline"}
+                  aria-pressed={mode === m}
+                  className="capitalize"
+                  onClick={() => setLyricsMode(m)}
+                >
+                  {m}
+                </Button>
+              )
+            )}
           </div>
         </div>
         <Textarea
           id="adv-lyrics"
           rows={6}
           placeholder={"[Verse 1]\nYour lyrics here...\n\n[Chorus]\n..."}
-          disabled={lyricsMode === "auto"}
+          disabled={mode === "auto"}
           value={lyricsField.value}
           onChange={(e) => {
             lyricsField.setValue(e.target.value)
             clearProblem("lyrics")
           }}
           aria-invalid={!!lyricsError}
-          aria-describedby={lyricsError ? "adv-lyrics-error" : undefined}
+          aria-describedby={
+            lyricsError
+              ? "adv-lyrics-error"
+              : needsLyrics
+                ? "adv-lyrics-needed"
+                : undefined
+          }
         />
         <FieldError id="adv-lyrics-error" message={lyricsError} />
+        {needsLyrics && !lyricsError && (
+          <p id="adv-lyrics-needed" className="text-sm text-muted-foreground">
+            {ACE_LYRICS_NEEDED}
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Vocal language"
-            className={`${SELECT_CLASS} w-auto`}
-            value={vocalLanguage}
-            onChange={(e) => setVocalLanguage(e.target.value)}
-          >
-            <option value="">Auto language</option>
-            {VOCAL_LANGUAGES.map((lang) => (
-              <option key={lang} value={lang}>
-                {lang}
-              </option>
-            ))}
-          </select>
+          {!ace && (
+            <select
+              aria-label="Vocal language"
+              className={`${SELECT_CLASS} w-auto`}
+              value={vocalLanguage}
+              onChange={(e) => setVocalLanguage(e.target.value)}
+            >
+              <option value="">Auto language</option>
+              {VOCAL_LANGUAGES.map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}
+                </option>
+              ))}
+            </select>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -364,6 +388,7 @@ export function AdvancedCreationForm({
         value={options}
         onChange={updateOptions}
         errors={{ bpm: messageFor("bpm"), duration: messageFor("duration") }}
+        musicControls={!ace}
       />
 
       {notice && (
@@ -402,7 +427,13 @@ export function AdvancedCreationForm({
           type="button"
           className="w-fit"
           disabled={!canSubmit || busy || modelLoading}
-          aria-describedby={stylesError ? "adv-styles-error" : undefined}
+          aria-describedby={
+            stylesError
+              ? "adv-styles-error"
+              : needsLyrics
+                ? "adv-lyrics-needed"
+                : undefined
+          }
           onClick={handleCreate}
         >
           {busy ? "Creating..." : "Create"}
