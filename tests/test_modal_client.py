@@ -16,6 +16,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from beanie import PydanticObjectId
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
@@ -226,6 +228,35 @@ async def _balance(user) -> float:
     return (await User.get(user.id)).credits_balance
 
 
+async def _race_for_the_days_first_place(settings, monkeypatch, *, cap: int) -> bool:
+    """One song takes a place while another makes the day's counter first, between its read and its insert.
+
+    True when the song got its place."""
+    real = modal_songs._counts()
+    raced = []
+
+    class _Raced:
+        async def find_one_and_update(self, query, update, upsert=False):
+            if upsert and not raced:
+                raced.append(query["_id"])
+                await real.insert_one({"_id": query["_id"], "sent": 1})
+                raise DuplicateKeyError("E11000 duplicate key error")
+            return await real.find_one_and_update(query, update, upsert=upsert)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    monkeypatch.setattr(modal_songs, "_counts", _Raced)
+    try:
+        async with modal_songs.daily_place(settings.model_copy(update={"modal_daily_job_cap": cap})):
+            pass
+    except HTTPException as exc:
+        assert exc.status_code == 503
+        return False
+    assert raced, "the race was not run"
+    return True
+
+
 @pytest.mark.integration
 class TestRoute:
     async def test_a_listed_users_song_goes_to_modal_at_the_usual_price(self, settings):
@@ -266,6 +297,14 @@ class TestRoute:
         assert sorted(resp.status_code for resp in answers) == [202, 202, 503, 503, 503, 503]
         assert await modal_songs.sent_today() == 2
         assert await Job.find(Job.user_id == user.id).count() == 2
+
+    async def test_the_days_first_two_songs_racing_both_get_a_place(self, settings, monkeypatch):
+        assert await _race_for_the_days_first_place(settings, monkeypatch, cap=40)
+        assert await modal_songs.sent_today() == 2
+
+    async def test_a_song_losing_that_race_at_the_cap_is_still_refused(self, settings, monkeypatch):
+        assert not await _race_for_the_days_first_place(settings, monkeypatch, cap=1)
+        assert await modal_songs.sent_today() == 1
 
     async def test_a_refused_charge_gives_its_place_back(self, settings):
         broke = await make_user("modal-broke@example.com", tier=PRO, credits_balance=0.0)

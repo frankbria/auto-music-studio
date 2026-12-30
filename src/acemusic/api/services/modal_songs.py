@@ -81,12 +81,18 @@ def refuse_unless_available(settings: ApiSettings, model: str | None) -> None:
 
 
 async def _reserve(cap: int) -> str | None:
-    """Take one of today's places, atomically; the day it was taken on, or None when the cap is reached."""
+    """Take one of today's places, atomically; the day it was taken on, or None when the cap is reached.
+
+    The upsert collides with the day's document either at the cap or when another song made that document first (the
+    day's first songs arriving together). One update without the upsert tells them apart.
+    """
     day = _today()
+    under_cap = {"_id": day, "sent": {"$lt": cap}}
     try:
-        await _counts().find_one_and_update({"_id": day, "sent": {"$lt": cap}}, {"$inc": {"sent": 1}}, upsert=True)
+        await _counts().find_one_and_update(under_cap, {"$inc": {"sent": 1}}, upsert=True)
     except DuplicateKeyError:
-        return None
+        if await _counts().find_one_and_update(under_cap, {"$inc": {"sent": 1}}) is None:
+            return None
     return day
 
 
