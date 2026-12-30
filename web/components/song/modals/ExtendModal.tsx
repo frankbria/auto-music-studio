@@ -36,7 +36,7 @@ export function ExtendModal({
     clip.duration != null ? Math.round(clip.duration * 1000) : 0
   const fromPointId = useId()
 
-  const [duration, setDuration] = useState("")
+  const [duration, setDuration] = useState("30s")
   const [mode, setMode] = useState<"end" | "timestamp">("end")
   const [timestamp, setTimestamp] = useState("")
   const [styleOverride, setStyleOverride] = useState("")

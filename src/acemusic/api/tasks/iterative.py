@@ -126,6 +126,11 @@ def _source_prompt(clip: Clip, fallback: str) -> str:
     return clip.title or fallback
 
 
+def _child_title(source_title: str | None, label: str) -> str | None:
+    """A child's title: the source's with what was done to it, as the CLI names them ("<title> (extended)")."""
+    return f"{source_title} ({label})" if source_title else None
+
+
 def _style_tags(style: str | None) -> list[str] | None:
     """Effective ``style_tags`` for a child: ``[style]`` when set, else inherit (None)."""
     return [style] if style else None
@@ -270,6 +275,7 @@ async def process_extend_job(job: Job, *, storage: StorageBackend, client: AceSt
         parent_ids=[source.id],
         primary=source,
         storage=storage,
+        title=_child_title(source.title, "extended"),
         style_tags=_style_tags(params.get("style_override")),
         lyrics=extend_lyrics if extend_lyrics is not None else _INHERIT,
     )
@@ -284,6 +290,7 @@ async def _process_restyle_job(
     poll: PollFn,
     style: str,
     lyrics: str | None,
+    label: str,
 ) -> dict:
     """Shared cover/remix path: ACE-Step ``cover`` at the source's length."""
     params = dict(job.input_params or {})
@@ -319,6 +326,7 @@ async def _process_restyle_job(
         parent_ids=[source.id],
         primary=source,
         storage=storage,
+        title=_child_title(source.title, label),
         # The restyle changed the style (and possibly lyrics); record the
         # effective values so a chained op reads the new style, not the source's.
         style_tags=[style],
@@ -337,6 +345,7 @@ async def process_cover_job(job: Job, *, storage: StorageBackend, client: AceSte
         poll=poll,
         style=params["style"],
         lyrics=params.get("lyrics_override"),
+        label="cover",
     )
 
 
@@ -350,6 +359,7 @@ async def process_remix_job(job: Job, *, storage: StorageBackend, client: AceSte
         poll=poll,
         style=params["style"],
         lyrics=None,
+        label="remix",
     )
 
 
@@ -389,6 +399,7 @@ async def process_add_vocal_job(job: Job, *, storage: StorageBackend, client: Ac
         parent_ids=[source.id],
         primary=source,
         storage=storage,
+        title=_child_title(source.title, "vocal"),
         # Record the vocal style and the added lyrics so they survive chaining.
         style_tags=_style_tags(params.get("vocal_style")),
         lyrics=params["lyrics"],
@@ -451,6 +462,7 @@ async def process_repaint_job(job: Job, *, storage: StorageBackend, client: AceS
         parent_ids=[source.id],
         primary=source,
         storage=storage,
+        title=_child_title(source.title, "repaint"),
         # A repaint may restyle the window; record the style when given, else
         # inherit. Lyrics are unchanged, so inherit the source's.
         style_tags=_style_tags(params.get("style")),
@@ -518,6 +530,7 @@ async def process_mashup_job(job: Job, *, storage: StorageBackend, client: AceSt
         parent_ids=[s.id for s in sources],
         primary=primary,
         storage=storage,
+        title=f"{' + '.join(titles)} (mashup)" if titles else None,
         # Match what was generated: a key-mismatched mashup was submitted
         # unconstrained, so its child must not claim the primary's key.
         key=submitted_key,
@@ -651,6 +664,7 @@ async def process_sample_job(job: Job, *, storage: StorageBackend, client: AceSt
                     parent_ids=[source.id],
                     primary=source,
                     storage=storage,
+                    title=_child_title(source.title, f"sample, {role}"),
                 )
                 clip_ids.append(clip_id)
         except BaseException:
