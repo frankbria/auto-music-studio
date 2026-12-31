@@ -5,6 +5,10 @@ import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { COMING_SOON_LABEL } from "@/lib/coming-soon"
+import { fetchLiveTools } from "@/lib/live-tools"
+
+/** The page is rebuilt at most once a minute, so a tool the API switches on or off reaches it as it reaches the menus. */
+export const revalidate = 60
 
 const steps = [
   {
@@ -21,7 +25,8 @@ const steps = [
   },
 ]
 
-type Tool = { title: string; text: string; pro?: boolean; comingSoon?: boolean }
+/** `needs`: the API's names for what the card promises; it shows "Coming soon" until the API lists every one. */
+type Tool = { title: string; text: string; pro?: boolean; needs?: string[] }
 
 const tools: Tool[] = [
   {
@@ -52,11 +57,13 @@ const tools: Tool[] = [
   },
   {
     title: "Rework it",
+    needs: ["extend", "cover", "remix", "repaint"],
     text: "Extend a song, cover it in another style, remix it or repaint a section.",
   },
   {
     title: "Stems",
     pro: true,
+    needs: ["stems"],
     text: "Split a song into vocals, drums, bass and other for your own editor.",
   },
 ]
@@ -148,7 +155,8 @@ function CellView({ cell, inline = false }: { cell: Cell; inline?: boolean }) {
   )
 }
 
-export default function HomePage() {
+export default async function HomePage() {
+  const live = await fetchLiveTools()
   return (
     <div className="flex min-h-full flex-col">
       <section
@@ -233,7 +241,7 @@ export default function HomePage() {
                 <h3 className="flex flex-wrap items-center gap-2 font-semibold">
                   {tool.title}
                   {tool.pro && <Badge variant="secondary">Pro</Badge>}
-                  {tool.comingSoon && (
+                  {tool.needs?.some((name) => !live.has(name)) && (
                     <Badge variant="outline">{COMING_SOON_LABEL}</Badge>
                   )}
                 </h3>
