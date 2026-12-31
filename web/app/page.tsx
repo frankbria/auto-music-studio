@@ -4,11 +4,7 @@ import { SignInLink } from "@/components/layout/SignInLink"
 import { SiteFooter } from "@/components/layout/SiteFooter"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  COMING_SOON_LABEL,
-  EDITING_TOOLS_COMING_SOON,
-  PAID_EXTRAS_COMING_SOON,
-} from "@/lib/coming-soon"
+import { COMING_SOON_LABEL } from "@/lib/coming-soon"
 
 const steps = [
   {
@@ -56,14 +52,12 @@ const tools: Tool[] = [
   },
   {
     title: "Rework it",
-    comingSoon: EDITING_TOOLS_COMING_SOON,
     text: "Extend a song, cover it in another style, remix it or repaint a section.",
   },
   {
-    title: "Stems and MIDI",
+    title: "Stems",
     pro: true,
-    comingSoon: PAID_EXTRAS_COMING_SOON,
-    text: "Split a song into parts for your own editor.",
+    text: "Split a song into vocals, drums, bass and other for your own editor.",
   },
 ]
 

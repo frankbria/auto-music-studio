@@ -13,8 +13,8 @@ import {
 } from "@/lib/tiers"
 
 describe("plan lists sell only what runs live", () => {
-  it("mark stems, MIDI, distribution and video coming soon", () => {
-    expect(PRO_FEATURES).toContain("Stems and MIDI (coming soon)")
+  it("mark MIDI, distribution and video coming soon", () => {
+    expect(PRO_FEATURES).toContain("MIDI export (coming soon)")
     expect(PRO_FEATURES).toContain(
       "Distribution to streaming platforms (coming soon)"
     )
@@ -23,11 +23,16 @@ describe("plan lists sell only what runs live", () => {
     )
     expect(FREE_FEATURES).toContain("720p video with a watermark (coming soon)")
     expect(ENTERPRISE_FEATURES).toContain("4K video (coming soon)")
-    expect(LOCKED_FEATURES.stems.benefit).toMatch(/\(coming soon\)$/)
     expect(LOCKED_FEATURES.midi.benefit).toMatch(/\(coming soon\)$/)
   })
 
   it("keep what works without a mark", () => {
+    expect(PRO_FEATURES).toContain(
+      "Stems: split a song into vocals, drums, bass and other (1 credit per song)"
+    )
+    expect(LOCKED_FEATURES.stems.benefit).toBe(
+      "split a track into vocals, drums, bass and other"
+    )
     expect(PRO_FEATURES).toContain(
       "Mastering to a professional loudness target"
     )
