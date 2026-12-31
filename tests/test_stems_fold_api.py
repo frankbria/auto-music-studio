@@ -15,7 +15,7 @@ from beanie import PydanticObjectId
 
 from acemusic.api.auth.tokens import create_access_token
 from acemusic.api.main import API_V1_PREFIX, create_app
-from acemusic.api.models import Clip, VisibilityState, Workspace
+from acemusic.api.models import Clip, Job, User, VisibilityState, Workspace
 from acemusic.api.services import extraction as extraction_service
 from acemusic.api.services.tiers import PRO
 from acemusic.api.settings import ApiSettings
@@ -256,3 +256,10 @@ class TestFold:
         resp = await client.get(f"{CLIPS_URL}/{song.id}/stems", headers=_auth(user, settings))
         assert resp.status_code == 200
         assert sorted(resp.json()["labels"]) == sorted(STEM_LABELS)
+
+        balance = (await User.get(user.id)).credits_balance
+        again = await client.post(f"{CLIPS_URL}/{song.id}/stems", headers=_auth(user, settings))
+        assert again.status_code == 200
+        assert set(again.json()["stem_clip_ids"]) == {str(clip.id) for clip in legacy}
+        assert (await User.get(user.id)).credits_balance == balance
+        assert await Job.find(Job.user_id == user.id).count() == 0
