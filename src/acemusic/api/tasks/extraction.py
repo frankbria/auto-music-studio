@@ -161,6 +161,7 @@ async def _delete_existing_stems(source: Clip, storage: StorageBackend) -> None:
             await asyncio.to_thread(storage.delete, clip.file_path)
         except Exception:  # pragma: no cover - cleanup is best-effort
             logger.exception("Failed to delete stale stem object %s", clip.file_path)
+        await Clip.find({"stems_of": clip.id}).update({"$set": {"stems_of": None}})
         await clip.delete()
         await Clip.find({"stems_of": clip.id}).update({"$set": {"stems_of": None}})
 
