@@ -519,7 +519,7 @@ class TestLifecycleEndToEnd:
 
         # Extraction ran: 4 stem children linked to the source, midi_paths populated.
         stem_children = await Clip.find(Clip.generation_mode == "stems").to_list()
-        assert {c.title for c in stem_children} == set(STEM_LABELS)
+        assert {c.stem_label for c in stem_children} == set(STEM_LABELS)
         assert all(c.parent_clip_ids == [clip.id] for c in stem_children)
         reloaded = await Clip.get(clip.id)
         assert set(reloaded.midi_paths or {}) == set(MIDI_OUTPUT_LABELS)

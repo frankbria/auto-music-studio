@@ -473,7 +473,7 @@ class TestStemsLifecycleEndToEnd:
         assert len(status_body["clip_ids"]) == 4
         assert len(status_body["audio_urls"]) == 4
         children = [await Clip.get(PydanticObjectId(cid)) for cid in status_body["clip_ids"]]
-        assert {c.title for c in children} == set(STEM_LABELS)
+        assert {c.stem_label for c in children} == set(STEM_LABELS)
         for child in children:
             assert child.parent_clip_ids == [clip.id]
             assert child.generation_mode == "stems"

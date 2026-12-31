@@ -46,7 +46,7 @@ from acemusic.storage import StorageBackend
 from ..models import Clip, Job
 from ..services.audio_conversion import convert_audio_format
 from ..services.clips import native_format
-from ..services.extraction import MIDI_JOB_TYPE, STEMS_JOB_TYPE
+from ..services.extraction import MIDI_JOB_TYPE, STEMS_JOB_TYPE, stem_label, stem_title
 from .common import JobProcessingError, download_clip, load_source_clip, rollback_clips, store_clip
 
 logger = logging.getLogger(__name__)
@@ -182,7 +182,9 @@ async def _store_stem_clips(
                 user_id=job.user_id,
                 workspace_id=job.workspace_id,
                 file_path=f"{job.user_id}/{job.workspace_id}/clips/{clip_id}.wav",
-                title=label,
+                title=stem_title(source.title, label),
+                stem_label=label,
+                stems_of=source.id,
                 format="wav",
                 # Stems are the same length as the source mix (time-aligned).
                 duration=source.duration,
@@ -205,7 +207,7 @@ async def _bought_stems(source: Clip) -> dict[str, Clip]:
         In(Clip.parent_clip_ids, [source.id]),
         Clip.generation_mode == STEMS_JOB_TYPE,
     ).to_list()
-    by_label = {clip.title: clip for clip in stems if clip.title in STEM_LABELS}
+    by_label = {stem_label(clip): clip for clip in stems if stem_label(clip) in STEM_LABELS}
     return by_label if len(by_label) == len(STEM_LABELS) else {}
 
 

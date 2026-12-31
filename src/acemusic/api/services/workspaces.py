@@ -97,10 +97,14 @@ async def create_workspace(user_id: str, name: str) -> Workspace:
     return workspace
 
 
-#: The owner's clips their Library lists: all but the sections folded under a full song. A folded section that
-#: moderation flagged or took down is listed anyway, since the appeal is on its card.
+#: The owner's clips their Library lists: all but the sections folded under a full song and the stems folded under
+#: their song. A folded clip that moderation flagged or took down is listed anyway, since the appeal is on its card.
 LISTED_IN_LIBRARY: dict = {
-    "$or": [{"full_song_of": None}, {"flagged_at": {"$ne": None}}, {"removed_at": {"$ne": None}}]
+    "$or": [
+        {"full_song_of": None, "stems_of": None},
+        {"flagged_at": {"$ne": None}},
+        {"removed_at": {"$ne": None}},
+    ]
 }
 
 

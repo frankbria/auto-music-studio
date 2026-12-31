@@ -185,7 +185,7 @@ async def find_similar_clips(
             scope_clause,
             {"$or": similarity_clauses},
             {"_id": {"$ne": seed.id}},
-            {"full_song_of": None},
+            {"full_song_of": None, "stems_of": None},
         ]
     }
     candidates = await Clip.find(query).to_list()
@@ -255,6 +255,7 @@ async def public_clip_filter() -> dict:
         "removed_at": None,
         "owner_banned_at": None,
         "full_song_of": None,
+        "stems_of": None,
     }
 
 
@@ -660,6 +661,8 @@ async def delete_clip(clip_id: str, user_id: str) -> None:
     clip = await get_owned_clip(clip_id, user_id)
     song_id = clip.full_song_of or clip.id
     await Clip.find({"full_song_of": song_id}).update({"$set": {"full_song_of": None}})
+    stems_song_id = clip.stems_of or clip.id
+    await Clip.find({"stems_of": stems_song_id}).update({"$set": {"stems_of": None}})
     storage = get_storage_backend()
     # delete() does file/network I/O via the sync backend; keep it off the
     # event loop. Storage goes first so a crash between the two steps leaves a
