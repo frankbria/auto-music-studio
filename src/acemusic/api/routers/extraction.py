@@ -119,13 +119,13 @@ async def _existing_stems(clip: Clip) -> list[Clip]:
         Clip.generation_mode == extraction_service.STEMS_JOB_TYPE,
     ).to_list()
     # Stable, predictable order regardless of insertion/scan order.
-    return sorted(stems, key=lambda c: c.title or "")
+    return sorted(stems, key=lambda c: extraction_service.stem_label(c) or "")
 
 
 def _stems_result(parent: Clip, stems: list[Clip]) -> StemsResult:
     return StemsResult(
         stem_clip_ids=[str(c.id) for c in stems],
-        labels=[c.title or "" for c in stems],
+        labels=[extraction_service.stem_label(c) or "" for c in stems],
         parent_clip_id=str(parent.id),
     )
 
@@ -154,7 +154,7 @@ async def separate_stems(
     clip = await clip_service.get_owned_clip(clip_id, current.user_id)
 
     existing = await _existing_stems(clip)
-    if _EXPECTED_STEM_LABELS.issubset({c.title or "" for c in existing}):
+    if _EXPECTED_STEM_LABELS.issubset({extraction_service.stem_label(c) for c in existing}):
         response.status_code = status.HTTP_200_OK
         return _stems_result(clip, existing)
 
@@ -192,7 +192,7 @@ async def get_stems(
     """
     clip = await clip_service.get_owned_clip(clip_id, current.user_id)
     existing = await _existing_stems(clip)
-    if not _EXPECTED_STEM_LABELS.issubset({c.title or "" for c in existing}):
+    if not _EXPECTED_STEM_LABELS.issubset({extraction_service.stem_label(c) for c in existing}):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No stems for this clip.")
     return _stems_result(clip, existing)
 

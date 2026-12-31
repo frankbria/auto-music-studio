@@ -46,7 +46,7 @@ from acemusic.storage import StorageBackend
 from ..models import Clip, Job
 from ..services.audio_conversion import convert_audio_format
 from ..services.clips import native_format
-from ..services.extraction import MIDI_JOB_TYPE, STEMS_JOB_TYPE
+from ..services.extraction import MIDI_JOB_TYPE, STEMS_JOB_TYPE, stem_label, stem_title
 from .common import JobProcessingError, download_clip, load_source_clip, rollback_clips, store_clip
 
 logger = logging.getLogger(__name__)
@@ -148,7 +148,10 @@ async def process_stems_job(
 
 
 async def _delete_existing_stems(source: Clip, storage: StorageBackend) -> None:
-    """Remove any prior stem children of ``source`` (clip docs + audio objects)."""
+    """Remove any prior stem children of ``source`` (clip docs + audio objects).
+
+    Stems separated from a removed stem come back to the Library, as when that stem is deleted.
+    """
     existing = await Clip.find(
         In(Clip.parent_clip_ids, [source.id]),
         Clip.generation_mode == STEMS_JOB_TYPE,
@@ -158,7 +161,9 @@ async def _delete_existing_stems(source: Clip, storage: StorageBackend) -> None:
             await asyncio.to_thread(storage.delete, clip.file_path)
         except Exception:  # pragma: no cover - cleanup is best-effort
             logger.exception("Failed to delete stale stem object %s", clip.file_path)
+        await Clip.find({"stems_of": clip.id}).update({"$set": {"stems_of": None}})
         await clip.delete()
+        await Clip.find({"stems_of": clip.id}).update({"$set": {"stems_of": None}})
 
 
 async def _store_stem_clips(
@@ -172,6 +177,9 @@ async def _store_stem_clips(
     ``store_clip`` rolls back a stem whose own insert fails (its object is removed
     before raising); on that failure the already-inserted earlier stems are rolled
     back here, so a ``failed`` job leaves no orphaned clips or objects behind.
+
+    The stems are folded under the source. If the source was deleted while they were made, they are left unfolded,
+    so they stay in the Library rather than hidden under a song that is gone.
     """
     clip_ids: list[str] = []
     try:
@@ -182,7 +190,9 @@ async def _store_stem_clips(
                 user_id=job.user_id,
                 workspace_id=job.workspace_id,
                 file_path=f"{job.user_id}/{job.workspace_id}/clips/{clip_id}.wav",
-                title=label,
+                title=stem_title(source.title, label),
+                stem_label=label,
+                stems_of=source.id,
                 format="wav",
                 # Stems are the same length as the source mix (time-aligned).
                 duration=source.duration,
@@ -196,6 +206,10 @@ async def _store_stem_clips(
     except Exception:
         await rollback_clips(storage, clip_ids)
         raise
+    if await Clip.get(source.id) is None:
+        await Clip.find(In(Clip.id, [PydanticObjectId(clip_id) for clip_id in clip_ids])).update(
+            {"$set": {"stems_of": None}}
+        )
     return clip_ids
 
 
@@ -205,7 +219,7 @@ async def _bought_stems(source: Clip) -> dict[str, Clip]:
         In(Clip.parent_clip_ids, [source.id]),
         Clip.generation_mode == STEMS_JOB_TYPE,
     ).to_list()
-    by_label = {clip.title: clip for clip in stems if clip.title in STEM_LABELS}
+    by_label = {stem_label(clip): clip for clip in stems if stem_label(clip) in STEM_LABELS}
     return by_label if len(by_label) == len(STEM_LABELS) else {}
 
 

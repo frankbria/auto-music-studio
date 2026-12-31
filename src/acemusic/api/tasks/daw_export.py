@@ -34,7 +34,7 @@ from ..models import Clip, Job
 from ..services.clips import native_format
 from ..services.credits import MIDI_COST, STEMS_COST
 from ..services.daw_export import DAW_EXPORT_JOB_TYPE, export_storage_path
-from ..services.extraction import STEMS_JOB_TYPE
+from ..services.extraction import STEMS_JOB_TYPE, stem_label
 from .common import download_clip, load_clip, load_source_clip
 from .extraction import RemoteExtraction, process_midi_job, process_stems_job
 
@@ -52,8 +52,9 @@ async def stem_children(clip_id: object) -> dict[str, Clip]:
     )
     by_label: dict[str, Clip] = {}
     for child in children:
-        if child.title in STEM_LABELS and child.title not in by_label:
-            by_label[child.title] = child
+        label = stem_label(child)
+        if label in STEM_LABELS and label not in by_label:
+            by_label[label] = child
     return by_label
 
 

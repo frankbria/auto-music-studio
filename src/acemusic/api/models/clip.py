@@ -54,6 +54,11 @@ class Clip(Document):
     #: A section a Get Full Song build made on the way to its finished song: that song's id. Every clip list leaves
     #: it out, so one full song is one song; its song page and the finished song's history still reach it.
     full_song_of: PydanticObjectId | None = None
+    #: A stem: the song it was separated from. Every clip list leaves it out, like ``full_song_of``; the song's Stems
+    #: dialog and the stem's own page still reach it.
+    stems_of: PydanticObjectId | None = None
+    #: A stem's part ("vocals", "drums", "bass" or "other"), now that its title carries the song's name.
+    stem_label: str | None = None
     generation_mode: str | None = None
     # The request parameters that produced this clip (US-10.3 iterative
     # generation), stored verbatim so an operation can be reproduced from its

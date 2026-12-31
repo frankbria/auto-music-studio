@@ -382,8 +382,10 @@ class TestStemsJob:
         out = await extraction_tasks.process_stems_job(job, storage, remote=remote)
         assert len(out["clip_ids"]) == 4
         stems = await _stem_children(clip)
-        assert sorted(s.title for s in stems) == sorted(STEMS)
-        assert storage.download(next(s for s in stems if s.title == "vocals").file_path) == b"stems:vocals"
+        assert sorted(s.stem_label for s in stems) == sorted(STEMS)
+        # The song is untitled, so each stem is named for its part alone.
+        assert {s.title for s in stems} == {"Vocals", "Drums", "Bass", "Other"}
+        assert storage.download(next(s for s in stems if s.stem_label == "vocals").file_path) == b"stems:vocals"
         task, inputs = remote.calls[0]
         assert task == "stems" and inputs["src_audio_path"].endswith(".wav")
 
