@@ -20,8 +20,9 @@ export const XL_MODELS_COMING_SOON = true
  * the live deployment doesn't have yet, and the API refuses them before charging (`services/availability.py`,
  * `video_enabled`). While this is true, the plan lists mark them "coming soon" and the song menus show their actions
  * as coming soon. Remaster, which runs on the API itself, is not one of them. Set this to false once they run live.
- * Stems no longer waits on this: the song menus show it once the API lists `stems` under `extraction`, and the plan
- * lists and home page sell it as live.
+ * Stems no longer waits on this: the song menus and the home page's Stems card show it once the API lists `stems`
+ * under `extraction` (the home page's Rework it card likewise waits for its editing modes), and the plan lists sell it
+ * as live.
  */
 export const PAID_EXTRAS_COMING_SOON = true
 
