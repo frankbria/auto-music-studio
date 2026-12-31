@@ -301,3 +301,21 @@ class TestDeletesAroundStems:
         result = await extraction_tasks.process_stems_job(job, get_storage_backend(), remote=_DeletesTheSongMidway())
 
         assert await _listed_ids(client, settings, user) == set(result["clip_ids"])
+
+    async def test_replacing_an_incomplete_set_brings_back_stems_of_a_replaced_stem(
+        self, client, settings, local_storage
+    ) -> None:
+        user, _, song = await _song("stems-replace-nested@example.com")
+        stems = await _separate(user, song)
+        vocals = next(stem for stem in stems if stem.stem_label == "vocals")
+        drums = next(stem for stem in stems if stem.stem_label == "drums")
+        get_storage_backend().upload(vocals.file_path, b"RIFF-vocals")
+        nested = await _separate(user, vocals)
+        await drums.delete()
+
+        replacement = await _separate(user, song)
+
+        assert await Clip.get(vocals.id) is None
+        listed = await _listed_ids(client, settings, user)
+        assert {str(stem.id) for stem in nested} <= listed
+        assert not {str(stem.id) for stem in replacement} & listed

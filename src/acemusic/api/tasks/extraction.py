@@ -148,7 +148,10 @@ async def process_stems_job(
 
 
 async def _delete_existing_stems(source: Clip, storage: StorageBackend) -> None:
-    """Remove any prior stem children of ``source`` (clip docs + audio objects)."""
+    """Remove any prior stem children of ``source`` (clip docs + audio objects).
+
+    Stems separated from a removed stem come back to the Library, as when that stem is deleted.
+    """
     existing = await Clip.find(
         In(Clip.parent_clip_ids, [source.id]),
         Clip.generation_mode == STEMS_JOB_TYPE,
@@ -159,6 +162,7 @@ async def _delete_existing_stems(source: Clip, storage: StorageBackend) -> None:
         except Exception:  # pragma: no cover - cleanup is best-effort
             logger.exception("Failed to delete stale stem object %s", clip.file_path)
         await clip.delete()
+        await Clip.find({"stems_of": clip.id}).update({"$set": {"stems_of": None}})
 
 
 async def _store_stem_clips(
