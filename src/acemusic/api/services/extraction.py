@@ -12,7 +12,7 @@ from beanie import PydanticObjectId
 
 from acemusic.storage import get_storage_backend
 
-from ..models import Job, JobStatus
+from ..models import Clip, Job, JobStatus
 from .jobs import create_job
 from .routing import ComputeTarget
 
@@ -20,6 +20,23 @@ STEMS_JOB_TYPE = "stems"
 MIDI_JOB_TYPE = "midi"
 
 EXTRACTION_JOB_TYPES = (STEMS_JOB_TYPE, MIDI_JOB_TYPE)
+
+#: The title each stem part gets after its song's name: "<song> - Vocals".
+STEM_TITLES = {"vocals": "Vocals", "drums": "Drums", "bass": "Bass", "other": "Other"}
+
+
+def stem_label(clip: Clip) -> str | None:
+    """A stem clip's part. Stems made before ``stem_label`` existed carry the part as their whole title."""
+    if clip.stem_label:
+        return clip.stem_label
+    return clip.title if clip.title in STEM_TITLES else None
+
+
+def stem_title(song_title: str | None, label: str) -> str:
+    """A stem's title: "<song> - Vocals", or just "Vocals" for an untitled song."""
+    name = STEM_TITLES.get(label, label.capitalize())
+    return f"{song_title} - {name}" if song_title else name
+
 
 # A job is still "in flight" (a worker may pick it up or already has) in these
 # states; a second request for the same clip rides it rather than competing.
