@@ -4,7 +4,7 @@ import type { SongActionId } from "@/lib/song-actions"
  * Custom voices hand the engine a file on its own disk, so they only work where the engine runs beside the API; until
  * the API's `editing_tools_enabled` is on they show "Coming soon" (and the plan lists say so). The editing tools
  * themselves no longer follow this flag: each shows as soon as the API lists it (`GET /api/v1/editing/modes`, from
- * `ACEMUSIC_API_EDITING_MODES`), and stays "Coming soon" otherwise. The marketing pages still read this flag.
+ * `ACEMUSIC_API_EDITING_MODES`), and stays "Coming soon" otherwise.
  */
 export const EDITING_TOOLS_COMING_SOON = true
 
@@ -20,7 +20,8 @@ export const XL_MODELS_COMING_SOON = true
  * the live deployment doesn't have yet, and the API refuses them before charging (`services/availability.py`,
  * `video_enabled`). While this is true, the plan lists mark them "coming soon" and the song menus show their actions
  * as coming soon. Remaster, which runs on the API itself, is not one of them. Set this to false once they run live.
- * The song menus' Stems no longer waits on this: it shows once the API lists `stems` under `extraction`.
+ * Stems no longer waits on this: the song menus show it once the API lists `stems` under `extraction`, and the plan
+ * lists and home page sell it as live.
  */
 export const PAID_EXTRAS_COMING_SOON = true
 

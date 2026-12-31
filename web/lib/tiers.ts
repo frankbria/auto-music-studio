@@ -51,7 +51,7 @@ export type LockedFeature = {
 export const LOCKED_FEATURES: Record<string, LockedFeature> = {
   stems: {
     name: "Stem separation",
-    benefit: `split a track into vocals, drums, bass and other${PAID_EXTRA_SUFFIX}`,
+    benefit: "split a track into vocals, drums, bass and other",
   },
   midi: {
     name: "MIDI extraction",
@@ -106,7 +106,8 @@ export const FREE_FEATURES = [
 export const PRO_FEATURES = [
   "Lossless WAV and FLAC export",
   "Mastering to a professional loudness target",
-  `Stems and MIDI${PAID_EXTRA_SUFFIX}`,
+  "Stems: split a song into vocals, drums, bass and other (1 credit per song)",
+  `MIDI export${PAID_EXTRA_SUFFIX}`,
   `Distribution to streaming platforms${PAID_EXTRA_SUFFIX}`,
   `Custom voice models trained on your own recordings${EDITING_TOOLS_COMING_SOON ? " (coming soon)" : ""}`,
   "Full multi-track Studio editing",

@@ -119,8 +119,9 @@ describe("home page (#722)", () => {
       .map((h) => h.textContent)
     expect(titles).toContain("Master itPro")
     expect(titles).toContain("Mix it in the StudioPro")
-    expect(titles).toContain("Rework itComing soon")
-    expect(titles).toContain("Stems and MIDIProComing soon")
+    expect(titles).toContain("Rework it")
+    expect(titles).toContain("StemsPro")
+    expect(screen.queryByText(/MIDI/)).toBeNull()
     expect(screen.queryByText(/SoundCloud|cover art|mobile app/i)).toBeNull()
   })
 
