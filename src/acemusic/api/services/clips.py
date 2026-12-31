@@ -657,12 +657,16 @@ async def delete_clip(clip_id: str, user_id: str) -> None:
     ``ArtworkOption`` and its image), and the DAW-export bundle (US-14.1), which
     live under their own storage keys rather than ``file_path`` and would
     otherwise be orphaned with the parent clip.
+
+    Clips folded under it come back to the Library: a full song's sections, a song's stems (also any that a running
+    stems job stores while it is being deleted), and a stem's siblings and own stems.
     """
     clip = await get_owned_clip(clip_id, user_id)
     song_id = clip.full_song_of or clip.id
     await Clip.find({"full_song_of": song_id}).update({"$set": {"full_song_of": None}})
-    stems_song_id = clip.stems_of or clip.id
-    await Clip.find({"stems_of": stems_song_id}).update({"$set": {"stems_of": None}})
+    await Clip.find({"stems_of": {"$in": list({clip.stems_of or clip.id, clip.id})}}).update(
+        {"$set": {"stems_of": None}}
+    )
     storage = get_storage_backend()
     # delete() does file/network I/O via the sync backend; keep it off the
     # event loop. Storage goes first so a crash between the two steps leaves a
@@ -686,6 +690,7 @@ async def delete_clip(clip_id: str, user_id: str) -> None:
     except Exception:  # pragma: no cover - cleanup is best-effort
         logger.warning("Failed to delete DAW export object %s while deleting clip %s", export_key, clip.id)
     await clip.delete()
+    await Clip.find({"stems_of": clip.id}).update({"$set": {"stems_of": None}})
 
 
 async def _delete_artwork(storage, clip: Clip) -> None:

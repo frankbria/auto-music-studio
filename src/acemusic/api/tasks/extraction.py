@@ -172,6 +172,9 @@ async def _store_stem_clips(
     ``store_clip`` rolls back a stem whose own insert fails (its object is removed
     before raising); on that failure the already-inserted earlier stems are rolled
     back here, so a ``failed`` job leaves no orphaned clips or objects behind.
+
+    The stems are folded under the source. If the source was deleted while they were made, they are left unfolded,
+    so they stay in the Library rather than hidden under a song that is gone.
     """
     clip_ids: list[str] = []
     try:
@@ -198,6 +201,10 @@ async def _store_stem_clips(
     except Exception:
         await rollback_clips(storage, clip_ids)
         raise
+    if await Clip.get(source.id) is None:
+        await Clip.find(In(Clip.id, [PydanticObjectId(clip_id) for clip_id in clip_ids])).update(
+            {"$set": {"stems_of": None}}
+        )
     return clip_ids
 
 

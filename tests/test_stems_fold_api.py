@@ -263,3 +263,41 @@ class TestFold:
         assert set(again.json()["stem_clip_ids"]) == {str(clip.id) for clip in legacy}
         assert (await User.get(user.id)).credits_balance == balance
         assert await Job.find(Job.user_id == user.id).count() == 0
+
+
+@pytest.mark.integration
+class TestDeletesAroundStems:
+    async def test_deleting_a_stem_brings_back_its_own_stems_too(self, client, settings, local_storage) -> None:
+        user, _, song = await _song("stems-nested@example.com")
+        stems = await _separate(user, song)
+        vocals = next(stem for stem in stems if stem.stem_label == "vocals")
+        get_storage_backend().upload(vocals.file_path, b"RIFF-vocals")
+        nested = await _separate(user, vocals)
+
+        resp = await client.delete(f"{CLIPS_URL}/{vocals.id}", headers=_auth(user, settings))
+
+        assert resp.status_code == 204
+        listed = await _listed_ids(client, settings, user)
+        assert {str(stem.id) for stem in nested} <= listed
+        assert {str(stem.id) for stem in stems if stem.id != vocals.id} <= listed
+
+    async def test_stems_finished_after_their_song_was_deleted_stay_listed(
+        self, client, settings, local_storage
+    ) -> None:
+        user, _, song = await _song("stems-orphan@example.com")
+        job = await extraction_service.create_extraction_job(
+            user_id=user.id,
+            workspace_id=song.workspace_id,
+            job_type=extraction_service.STEMS_JOB_TYPE,
+            clip_id=song.id,
+        )
+
+        class _DeletesTheSongMidway:
+            async def run(self, job_type, labels, **inputs):
+                resp = await client.delete(f"{CLIPS_URL}/{song.id}", headers=_auth(user, settings))
+                assert resp.status_code == 204
+                return [(label, f"stems:{label}".encode()) for label in labels]
+
+        result = await extraction_tasks.process_stems_job(job, get_storage_backend(), remote=_DeletesTheSongMidway())
+
+        assert await _listed_ids(client, settings, user) == set(result["clip_ids"])
