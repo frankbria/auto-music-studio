@@ -6,6 +6,11 @@ import path from "node:path"
 const VALUES: Record<string, () => string | undefined> = {
   OPERATOR_LEGAL_NAME: () =>
     process.env.LEGAL_OPERATOR_NAME?.trim() || "Auto Music Studio",
+  POSTAL_ADDRESS: () =>
+    process.env.LEGAL_POSTAL_ADDRESS?.split(";")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join("\n"),
   CONTACT_EMAIL: () => process.env.LEGAL_CONTACT_EMAIL?.trim(),
   GOVERNING_LAW: () => process.env.LEGAL_GOVERNING_LAW?.trim(),
   EFFECTIVE_DATE: () => process.env.LEGAL_EFFECTIVE_DATE?.trim(),

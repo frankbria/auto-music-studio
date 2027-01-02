@@ -83,9 +83,10 @@ services:
       # Who runs the site, as named in /terms and /privacy (#805). The defaults are the owner's published details; set
       # any of them in .env.docker to override it on one host.
       LEGAL_OPERATOR_NAME: "${LEGAL_OPERATOR_NAME:-Noatak Enterprises, LLC}"
+      LEGAL_POSTAL_ADDRESS: "${LEGAL_POSTAL_ADDRESS:-2501 W Happy Valley Rd Suite 4; #1054; Phoenix, AZ 85085; United States}"
       LEGAL_CONTACT_EMAIL: "${LEGAL_CONTACT_EMAIL:-support@automusicstudio.com}"
       LEGAL_GOVERNING_LAW: "${LEGAL_GOVERNING_LAW:-the State of Arizona, USA}"
-      LEGAL_EFFECTIVE_DATE: "${LEGAL_EFFECTIVE_DATE:-December 7, 2026}"
+      LEGAL_EFFECTIVE_DATE: "${LEGAL_EFFECTIVE_DATE:-January 2, 2027}"
       # Server-side error tracking for the web app (#342): unset, it is off. Browser errors use the DSN baked in at build.
       SENTRY_DSN: ${WEB_SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${WEB_SENTRY_ENVIRONMENT:-production}

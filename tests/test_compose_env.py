@@ -83,3 +83,18 @@ def test_a_host_can_still_set_its_own_support_contact(tmp_path: Path) -> None:
     environment = _environment("web", tmp_path, "--env-file", str(tmp_path / ".env.docker"))
 
     assert environment["SUPPORT_CONTACT"] == "https://help.example.com"
+
+
+ADDRESS = "2501 W Happy Valley Rd Suite 4; #1054; Phoenix, AZ 85085; United States"
+
+
+def test_the_postal_address_defaults_to_the_business_address_in_full(tmp_path: Path) -> None:
+    assert _environment("web", tmp_path)["LEGAL_POSTAL_ADDRESS"] == ADDRESS
+
+
+def test_a_quoted_postal_address_in_the_env_file_keeps_its_suite_number(tmp_path: Path) -> None:
+    (tmp_path / ".env.docker").write_text(f'ACEMUSIC_API_JWT_SECRET_KEY=k\nLEGAL_POSTAL_ADDRESS="{ADDRESS}"\n')
+
+    environment = _environment("web", tmp_path, "--env-file", str(tmp_path / ".env.docker"))
+
+    assert environment["LEGAL_POSTAL_ADDRESS"] == ADDRESS

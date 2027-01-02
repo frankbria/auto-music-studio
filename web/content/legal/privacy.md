@@ -57,3 +57,8 @@ The Service is not for children under 13 (or the minimum age of digital consent 
 
 ## 9. Changes
 We will post any changes here and update the date above. If a change is material, we will tell you by email or in the app.
+
+## 10. Contact
+{{OPERATOR_LEGAL_NAME}}
+{{POSTAL_ADDRESS}}
+{{CONTACT_EMAIL}}

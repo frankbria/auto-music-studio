@@ -310,17 +310,21 @@ compose (the dev server, tests), unset, the page still explains how to get help.
 ### Terms and Privacy Policy (#805)
 
 `/terms` and `/privacy` render `web/content/legal/*.md`. The details of who runs the site are set in `compose.yaml`
-(Noatak Enterprises, LLC; support@automusicstudio.com; the State of Arizona, USA; December 7, 2026), so every deploy
-carries them. A value in `.env.docker` overrides one on that host, read per request like the support contact
-([apply a change](#applying-a-change-to-envdocker) to the `web` service). When the text changes, update
-`LEGAL_EFFECTIVE_DATE` in `compose.yaml` in the same PR:
+(Noatak Enterprises, LLC; its business address in Phoenix; support@automusicstudio.com; the State of Arizona, USA;
+January 2, 2027), so every deploy carries them. A value in `.env.docker` overrides one on that host, read per request
+like the support contact ([apply a change](#applying-a-change-to-envdocker) to the `web` service). When the text
+changes, update `LEGAL_EFFECTIVE_DATE` in `compose.yaml` in the same PR:
 
 | Variable | Shown as | Example |
 | --- | --- | --- |
 | `LEGAL_OPERATOR_NAME` | the operator; "Auto Music Studio" when unset | `Example Music LLC` |
+| `LEGAL_POSTAL_ADDRESS` | the postal address under the operator's name in both Contact sections, one line per `;` | `2501 W Happy Valley Rd Suite 4; #1054; Phoenix, AZ 85085; United States` |
 | `LEGAL_CONTACT_EMAIL` | the contact for legal, copyright and privacy requests | `legal@example.com` |
 | `LEGAL_GOVERNING_LAW` | "governed by the laws of ..." | `the State of Arizona, USA` |
 | `LEGAL_EFFECTIVE_DATE` | "Last updated" on both pages | `January 1, 2027` |
+
+To override `LEGAL_POSTAL_ADDRESS` in `.env.docker`, put the value in double quotes: unquoted, everything from ` #`
+on is read as a comment.
 
 **Have the text checked before launch**: the sign-in page links to both pages as binding. Outside compose (the dev
 server, tests), unset values show as "[to be confirmed]" and the operator as "Auto Music Studio". To change the text itself, edit the Markdown and deploy. The renderer knows
