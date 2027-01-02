@@ -7,6 +7,7 @@ import TermsPage from "@/app/terms/page"
 beforeEach(() => {
   for (const name of [
     "LEGAL_OPERATOR_NAME",
+    "LEGAL_POSTAL_ADDRESS",
     "LEGAL_CONTACT_EMAIL",
     "LEGAL_GOVERNING_LAW",
     "LEGAL_EFFECTIVE_DATE",
@@ -14,6 +15,9 @@ beforeEach(() => {
     vi.stubEnv(name, "")
 })
 afterEach(() => vi.unstubAllEnvs())
+
+const ADDRESS =
+  "2501 W Happy Valley Rd Suite 4; #1054; Phoenix, AZ 85085; United States"
 
 describe("legal pages (#805)", () => {
   it("marks every unset detail, and names the product as the operator", async () => {
@@ -51,6 +55,7 @@ describe("legal pages (#805)", () => {
 
   it("fills in what the deployment sets", async () => {
     vi.stubEnv("LEGAL_OPERATOR_NAME", "Example Music LLC")
+    vi.stubEnv("LEGAL_POSTAL_ADDRESS", ADDRESS)
     vi.stubEnv("LEGAL_CONTACT_EMAIL", "legal@example.com")
     vi.stubEnv("LEGAL_GOVERNING_LAW", "Exampleland")
     vi.stubEnv("LEGAL_EFFECTIVE_DATE", "January 1, 2027")
@@ -64,6 +69,43 @@ describe("legal pages (#805)", () => {
     }))
       expect(link).toHaveAttribute("href", "mailto:legal@example.com")
     expect(container).not.toHaveTextContent("[to be confirmed]")
+  })
+
+  it.each([
+    ["terms", TermsPage],
+    ["privacy", PrivacyPage],
+  ])(
+    "gives the business address in the %s contact, one line each",
+    async (_, Page) => {
+      vi.stubEnv("LEGAL_OPERATOR_NAME", "Noatak Enterprises, LLC")
+      vi.stubEnv("LEGAL_POSTAL_ADDRESS", ADDRESS)
+      vi.stubEnv("LEGAL_CONTACT_EMAIL", "support@automusicstudio.com")
+      const { container } = render(await Page())
+
+      const lines = [...container.querySelectorAll("p")].map(
+        (p) => p.textContent
+      )
+      const start = lines.indexOf("Noatak Enterprises, LLC")
+      expect(lines.slice(start, start + 6)).toEqual([
+        "Noatak Enterprises, LLC",
+        "2501 W Happy Valley Rd Suite 4",
+        "#1054",
+        "Phoenix, AZ 85085",
+        "United States",
+        "support@automusicstudio.com",
+      ])
+    }
+  )
+
+  it("marks an unset address", async () => {
+    const { container } = render(await PrivacyPage())
+
+    const lines = [...container.querySelectorAll("p")].map((p) => p.textContent)
+    const start = lines.indexOf("Auto Music Studio")
+    expect(lines.slice(start, start + 2)).toEqual([
+      "Auto Music Studio",
+      "[to be confirmed]",
+    ])
   })
 
   it("names the open-source music model and its licences", async () => {
@@ -105,7 +147,7 @@ describe("legal pages (#805)", () => {
 
   it.each([
     ["terms", TermsPage, 13],
-    ["privacy", PrivacyPage, 9],
+    ["privacy", PrivacyPage, 10],
   ])("renders all of %s with no raw Markdown", async (_, Page, sections) => {
     const { container } = render(await Page())
 

@@ -65,4 +65,6 @@ You agree to indemnify us against claims arising from Your Input, your use of Yo
 We may update these Terms. If a change is material, we will tell you by email or in the app before it takes effect. Continuing to use the Service after that means you accept the updated Terms.
 
 ## 13. Contact
-{{OPERATOR_LEGAL_NAME}} · {{CONTACT_EMAIL}}
+{{OPERATOR_LEGAL_NAME}}
+{{POSTAL_ADDRESS}}
+{{CONTACT_EMAIL}}
